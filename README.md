@@ -4,7 +4,7 @@ SolidCraft plugins that take the cabinets built with the Woodwork plugin (or blo
 
 | Plugin | Zip | What it adds |
 |---|---|---|
-| **Layflat Nest** (`layflat-nest`) | `dist/layflat-nest-0.1.0.zip` | Commands: **Cut body along section lines**, **List panels**, **Lay panels flat**, **Nest panels on sheets**, **Nest parts onto sheets in the model**, **Write CIX files**, under **Plugins › Layflat Nest** and in one **Layflat** dropdown on the ribbon |
+| **Layflat Nest** (`layflat-nest`) | `dist/layflat-nest-0.2.0.zip` | Commands: **Cut body along section lines**, **List panels**, **Lay panels flat**, **Nest panels on sheets**, **Nest parts onto sheets in the model**, **Write CIX files**, under **Plugins › Layflat Nest** and in one **Layflat** dropdown on the ribbon |
 | **Layflat CIX** (`layflat-cix`) | `dist/layflat-cix-0.1.0.zip` | An exporter: **Biesse CIX** (a zip of CIX programs, operator nest sheets and part labels). No longer needed: **Write CIX files** in Layflat Nest does the same into a folder |
 
 The exporter had to be a plugin of its own because a SolidCraft plugin can only have one kind of entry: commands, importers or exporters. **Write CIX files** writes the same files as a command, so the exporter is no longer needed. Both share the same Rust code. `cix-export/` is only a thin wasm wrapper around `src/cix.rs`.
@@ -41,13 +41,13 @@ You need `cargo` with the `wasm32-unknown-unknown` target, `wasm-tools`, and `so
 
 ```
 rustup target add wasm32-unknown-unknown
-python build.py        # cargo test, wasm build, dist/layflat-nest-0.1.0.zip, solidcraft-cli plugin check
+python build.py        # cargo test, wasm build, dist/layflat-nest-0.2.0.zip, solidcraft-cli plugin check
 python build_cix.py    # same for dist/layflat-cix-0.1.0.zip
 ```
 
 `cargo test` runs on its own without SolidCraft, because every module is plain Rust over the app's JSON commands.
 
-Install `dist/layflat-nest-0.1.0.zip` in SolidCraft and choose its **output** folder (where Write CIX files writes) when it asks. The Layflat CIX zip is optional: it carries its own copy of the code and needs nothing from Layflat Nest.
+Install `dist/layflat-nest-0.2.0.zip` in SolidCraft and choose its **output** folder (where Write CIX files writes) when it asks. The Layflat CIX zip is optional: it carries its own copy of the code and needs nothing from Layflat Nest.
 
 ## Layout
 
@@ -168,3 +168,7 @@ Open the HTML files in a browser to print them.
 - **Paperwork guesses:** Letter landscape nest sheets, 2 × 2 in labels, sizes length-first (grain direction first), sheet origin lower left, and program # = CIX file name. Confirm these with the shop.
 - **Woodwork settings** (sheet size, router) can't be read by an app command, so they are inputs here.
 - **True-shape nesting** keeps parts at least `spacing` apart by their exact outlines (each layout is checked before it is used; a failed check falls back to boxes with a warning). Curved outlines are thinned by up to 0.25 mm for speed, and that much is added to the gap. It does not nest small parts inside another part's cut-outs yet.
+
+## Licence
+
+MIT, see `LICENSE`. The icons in `icons/` are original to this repository and under the same licence.

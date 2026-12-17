@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "id": "layflat-nest",
+  "name": "Layflat Nest",
+  "kind": "plugin",
+  "version": "0.2.0",
+  "licence": "MIT",
+  "min_app_version": "0.65.0",
+  "summary": "Lays cabinet panels flat, nests them on sheets (drawn in the model, PYTHA style) and writes Biesse CIX programs with an S2M-style worklist, nest sheets and part labels. CIX output is not yet proven on a machine: simulate first.",
+  "description": "README.md",
+  "category": "productivity",
+  "tags": [
+    "woodworking",
+    "cabinets",
+    "cnc",
+    "nesting",
+    "biesse",
+    "cix",
+    "flat parts",
+    "cut list"
+  ],
+  "permissions": [
+    "files:write",
+    "commands:inspect",
+    "commands:model",
+    "commands:component",
+    "commands:sketch",
+    "commands:solid",
+    "commands:body",
+    "commands:sheet"
+  ],
+  "files": [
+    {
+      "asset": "layflat-nest-0.2.0.zip",
+      "role": "package"
+    },
+    {
+      "path": "docs/images/nest-in-model.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/ribbon.png",
+      "role": "image"
+    }
+  ]
+}
