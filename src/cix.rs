@@ -133,7 +133,7 @@ impl Place<'_> {
 }
 
 /// A placement from `nest`'s JSON (`id`, `x`, `y`, `rotation`, `length`, `width`, `origin`).
-fn placement(v: &Value) -> Option<nest::Placement> {
+pub(crate) fn placement(v: &Value) -> Option<nest::Placement> {
     Some(nest::Placement {
         id: v["id"].as_str()?.to_string(),
         x: v["x"].as_f64()?,

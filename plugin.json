@@ -16,6 +16,7 @@
           "panels",
           "layflat",
           "nest",
+          "nest-model",
           "cix"
         ]
       }
@@ -228,6 +229,112 @@
               "default": true
             }
           }
+        }
+      },
+      {
+        "name": "nest-model",
+        "effect": "edit",
+        "slots": [
+          {
+            "kind": "menu",
+            "name": "Nest parts onto sheets in the model"
+          }
+        ],
+        "input_schema": {
+          "x-solidcraft-icon": "icons/nest.svg",
+          "type": "object",
+          "required": [],
+          "properties": {
+            "match": {
+              "type": "string",
+              "title": "Name contains",
+              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
+              "default": ""
+            },
+            "tolerance": {
+              "type": "number",
+              "title": "Curve tolerance",
+              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
+              "default": 0.05,
+              "minimum": 0.01,
+              "maximum": 10
+            },
+            "face_up": {
+              "type": "string",
+              "title": "Face up",
+              "description": "Which face lies up on the machine. auto turns each board so the face with most of its drilling is up; ref and back force the larger or the other face.",
+              "enum": [
+                "auto",
+                "ref",
+                "back"
+              ],
+              "default": "auto"
+            },
+            "up_faces": {
+              "type": "array",
+              "title": "Faces up",
+              "description": "Click the face that should lie up on the machine, one per board. Boards with no pick follow Face up.",
+              "x-solidcraft-selection": {
+                "version": 1,
+                "accept": [
+                  "face"
+                ]
+              }
+            },
+            "sheet_length": {
+              "type": "number",
+              "title": "Sheet length",
+              "description": "The sheet's side along its grain, in mm.",
+              "default": 2438.4,
+              "minimum": 100,
+              "maximum": 10000
+            },
+            "sheet_width": {
+              "type": "number",
+              "title": "Sheet width",
+              "description": "The sheet's side across its grain, in mm.",
+              "default": 1219.2,
+              "minimum": 100,
+              "maximum": 10000
+            },
+            "margin": {
+              "type": "number",
+              "title": "Edge trim",
+              "description": "Kept clear at every edge of the sheet, in mm.",
+              "default": 10,
+              "minimum": 0,
+              "maximum": 200
+            },
+            "spacing": {
+              "type": "number",
+              "title": "Part spacing",
+              "description": "The gap between parts, in mm: the cutter's diameter for a router, the kerf for a saw.",
+              "default": 12.7,
+              "minimum": 0,
+              "maximum": 50
+            },
+            "rotate": {
+              "type": "boolean",
+              "title": "Turn parts",
+              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
+              "default": true
+            },
+            "true_shape": {
+              "type": "boolean",
+              "title": "True-shape nesting",
+              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
+              "default": true
+            },
+            "gap": {
+              "type": "number",
+              "title": "Gap between sheets",
+              "description": "In mm: between the model and the first sheet, and between sheets.",
+              "default": 300,
+              "minimum": 0,
+              "maximum": 5000
+            }
+          },
+          "description": "Nests the panels as Nest panels on sheets does, then draws each sheet below the model with its material written over it and lays a copy of each part flat on it, as PYTHA does. The copies are named NEST S01 <part>; delete the NEST bodies and sketches before nesting again."
         }
       },
       {
@@ -456,7 +563,12 @@
       "solid.split_body",
       "body.rename",
       "sheet.measure_body",
-      "model.faces"
+      "model.faces",
+      "sketch.create",
+      "sketch.line",
+      "sketch.text",
+      "sketch.finish",
+      "solid.move"
     ],
     "permissions": {
       "clock": true,

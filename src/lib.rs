@@ -3,6 +3,7 @@
 
 pub mod cix;
 mod geom;
+mod model;
 mod nest;
 pub mod paper;
 mod role;
@@ -18,7 +19,7 @@ pub type Run<'a> = &'a mut dyn FnMut(&str, Value) -> Result<Value, String>;
 /// Hardware models (hinges, slides) are not panels, nor a Woodwork face frame's parts: solid
 /// wood cut on the saw from timber (Woodwork's cut list buys them by length), never on a sheet.
 fn is_hardware(name: &str) -> bool {
-    name.starts_with("HW ") || name.contains(" Face frame ")
+    name.starts_with("HW ") || name.contains(" Face frame ") || name.starts_with(model::PREFIX)
 }
 
 /// A body's box from `inspect.measure`'s `bbox`, as its three sides, longest first.
@@ -195,6 +196,48 @@ fn body_turns<'a>(list: &'a Value) -> HashMap<String, role::Turn> {
     out
 }
 
+/// Each body's placement in the world, from `component.list`: (turn, shift), so a point of its
+/// mesh `p` is at `turn · p + shift`. Left out as `body_turns` leaves them out.
+fn body_places<'a>(list: &'a Value) -> HashMap<String, (role::Turn, [f64; 3])> {
+    const ONE: role::Turn = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let comps: Vec<&'a Value> = list["components"].as_array().into_iter().flatten().collect();
+    let by_id: HashMap<i64, &'a Value> = comps.iter().filter_map(|c| Some((c["id"].as_i64()?, *c))).collect();
+    let place_of = |mut c: &'a Value| -> Option<(role::Turn, [f64; 3])> {
+        let (mut r, mut t) = (ONE, [0.0; 3]);
+        for _ in 0..64 {
+            let occ = c["occurrences"].as_array()?;
+            match occ.len() {
+                0 => return Some((r, t)),
+                1 => {}
+                _ => return None,
+            }
+            let m = &occ[0]["transform"];
+            let (mut lr, mut lt) = (ONE, [0.0; 3]);
+            if m.is_array() {
+                for (row, line) in lr.iter_mut().enumerate() {
+                    for (col, v) in line.iter_mut().enumerate() {
+                        *v = m[col][row].as_f64()?;
+                    }
+                }
+                lt = [0, 1, 2].map(|i| m[3][i].as_f64().unwrap_or(0.0));
+            }
+            // the parent's placement after this one's: local first
+            t = [0, 1, 2].map(|i| (0..3).map(|k| lr[i][k] * t[k]).sum::<f64>() + lt[i]);
+            r = [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|k| lr[i][k] * r[k][j]).sum()));
+            c = by_id.get(&occ[0]["parent"].as_i64()?)?;
+        }
+        None
+    };
+    let mut out = HashMap::new();
+    for c in &comps {
+        let names: Vec<&str> = c["bodies"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if let (false, Some(p)) = (names.is_empty(), place_of(c)) {
+            out.extend(names.into_iter().map(|n| (n.to_string(), p)));
+        }
+    }
+    out
+}
+
 /// The faces picked to lie up (`up_faces`, selection references `{type: face, body, index}`),
 /// as each picked body's face normal, read with `model.faces`. A pick that is not a flat face,
 /// or names a body twice, says why instead. Only bodies in `keep` are looked at.
@@ -284,13 +327,13 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
         .collect();
     let cabinets = role::cabinet_names(&boxes);
     // how each cabinet is turned in the design; without it a turned cabinet's fronts are unknown
-    let turns = if keep.is_empty() {
-        HashMap::new()
+    let list = if keep.is_empty() {
+        Value::Null
     } else {
-        run("component.list", json!({"compact": true, "bodies": true}))
-            .map(|l| body_turns(&l))
-            .unwrap_or_default()
+        run("component.list", json!({"compact": true, "bodies": true})).unwrap_or(Value::Null)
     };
+    let turns = body_turns(&list);
+    let places = body_places(&list);
     let picks = up_picks(params, &keep, run)?;
     let material = |name: &str| {
         (measured["bodies"].as_array().into_iter().flatten())
@@ -301,10 +344,10 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
     for name in &keep {
         let laid = mesh_of(name, tolerance, run).and_then(|mesh| {
             let size = mesh_size(&mesh);
-            geom::lay(&mesh).map(|l| (l, size))
+            geom::lay(&mesh).map(|l| (l, size, mesh))
         });
         match laid {
-            Ok((mut l, mesh_size)) => {
+            Ok((mut l, mesh_size, mesh)) => {
                 let (top, back) = geom::faces_used(&l);
                 // which face goes up: the one picked, else the one most of the drilling opens on
                 let picked = match picks.get(name.as_str()) {
@@ -342,6 +385,7 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                     "flipped": flipped, "up_picked": picked.is_some(), "other_side_cuts": under,
                     "grain": grain.0, "no_turn": grain.1, "banding": banding,
                     "ops": l.ops.iter().map(cut).collect::<Vec<_>>(), "warnings": l.warnings,
+                    "frame": model::frame(&mesh, &l), "place": places.get(name.as_str()).map(|(r, t)| json!({"turn": r, "shift": t})),
                 }));
             }
             Err(reason) => failed.push(json!({"name": name, "reason": reason})),
@@ -408,6 +452,7 @@ pub fn execute(entry: &str, params: &Value, run: Run) -> Result<Value, String> {
         "panels" => panels(params, run),
         "layflat" => layflat(params, run),
         "nest" => nest::entry(params, run),
+        "nest-model" => model::entry(params, run),
         "section" => section::entry(params, run),
         "cix" => Err("`cix` writes files: call write_cix".into()),
         other => Err(format!("unknown entry `{other}`")),
