@@ -41,7 +41,7 @@
               "type": "string",
               "title": "Router tool",
               "description": "The router's name in the machine's tool table (TNM). Empty leaves it out.",
-              "default": "1_2CS"
+              "default": ""
             },
             "router_dia": {
               "type": "number",
@@ -55,7 +55,7 @@
               "type": "string",
               "title": "Groove routers",
               "description": "Smaller routers for grooves narrower than the main router, as NAME:DIA in mm, comma separated. A groove is cut with the largest router not wider than it, in passes side by side; a groove narrower than every router is left out and listed in report.txt.",
-              "default": "1_4DS:6.35"
+              "default": ""
             },
             "v_tool": {
               "type": "string",
@@ -82,8 +82,8 @@
             "bore_map": {
               "type": "string",
               "title": "Bore map",
-              "description": "Bore diameters drilled with another bit, as MODEL=MACHINE in mm, comma separated. 7=8: 7 mm Confirmat holes are drilled 8 mm (no 7 mm drill on the CNC).",
-              "default": "7=8"
+              "description": "Bore diameters drilled with another bit, as MODEL=MACHINE in mm, comma separated; for example 7=8 drills 7 mm holes with an 8 mm bit. Empty drills every hole as drawn.",
+              "default": ""
             },
             "match": {
               "type": "string",
@@ -156,7 +156,7 @@
             },
             "paperwork": {
               "type": "boolean",
-              "title": "Shop paperwork",
+              "title": "Paperwork",
               "description": "Add nest_sheets.html (one page per sheet for the CNC operator: program #, layout, parts list) and labels.html (a label per part) to the zip. Open them in a browser to print.",
               "default": true
             },

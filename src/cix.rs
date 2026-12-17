@@ -96,17 +96,17 @@ pub fn parse_bore_map(s: &str) -> Result<Vec<(f64, f64)>, String> {
 }
 
 impl Opts {
-    /// From the export form, with the shop's defaults (TM 2026-12-17: 1/2 in main router `1_2CS`).
+    /// From the export form. No tool names or bore map by default: they belong to each machine's tool table.
     pub fn from_options(options: &Value) -> Result<Opts, String> {
         let text = |k: &str, d: &str| options[k].as_str().unwrap_or(d).trim().to_string();
         Ok(Opts {
-            router_tool: text("router_tool", "1_2CS"),
+            router_tool: text("router_tool", ""),
             router_dia: options["router_dia"].as_f64().unwrap_or(12.7),
-            groove_tools: parse_tools(&text("groove_tools", "1_4DS:6.35"))?,
+            groove_tools: parse_tools(&text("groove_tools", ""))?,
             v_tool: text("v_tool", ""),
             v_angle: options["v_angle"].as_f64().unwrap_or(90.0),
             v_extra: options["v_extra"].as_f64().unwrap_or(0.3).max(0.0),
-            bore_map: parse_bore_map(&text("bore_map", "7=8"))?,
+            bore_map: parse_bore_map(&text("bore_map", ""))?,
         })
     }
 
@@ -813,7 +813,7 @@ pub fn files(options: &Value, run: crate::Run) -> Result<Vec<(String, Vec<u8>)>,
     Ok(files)
 }
 
-/// The machine PC's folder that bSuite loads programs from, as the shop's worklists name it.
+/// The machine PC's folder that bSuite loads programs from by default.
 pub const WORKLIST_FOLDER: &str = "C:/WNC/home/d_xnc/P_P/";
 
 fn xml_attr(s: &str) -> String {
@@ -841,7 +841,7 @@ fn item_id(name: &str, k: usize) -> String {
     )
 }
 
-/// A bSuite worklist (`.wlist`, Version 5, as the shop's Rover keeps in `p_p/dstn`): one item
+/// A bSuite worklist (`.wlist`, Version 5, as a Rover keeps in `p_p/dstn`): one item
 /// per CIX, in order, quantity 1, each pointing at `folder` + its file name, with its panel size
 /// from the file's `MAINDATA` and its material as the description. UTF-8 with a BOM, CRLF.
 pub fn worklist(programs: &[(String, String)], folder: &str) -> String {
@@ -1124,7 +1124,7 @@ mod tests {
         let text = String::from_utf8_lossy(&z);
         assert!(text.contains("Sheet01_MDF_18.cix"), "sheets is the default layout");
         assert!(text.contains("LPX=2438.4000") && text.contains("LPY=1219.2000"), "a 4 x 8 sheet by default");
-        assert!(text.contains("PARAM,NAME=TNM,VALUE=\"1_2CS\""), "the 1/2 in main router by default");
+        assert!(!text.contains("PARAM,NAME=TNM,VALUE=\"1_2CS\""), "no tool names by default");
         assert!(text.contains("PARAM,NAME=CRC,VALUE=2"), "the top is routed out of the sheet");
         assert!(text.contains("nest_sheets.html") && text.contains("labels.html"));
         assert!(text.contains("Program #</small>Sheet01_MDF_18"));
@@ -1147,7 +1147,7 @@ mod tests {
     }
 
     fn shop() -> Opts {
-        Opts::from_options(&json!({})).unwrap()
+        Opts::from_options(&json!({"router_tool": "1_2CS", "groove_tools": "1_4DS:6.35", "bore_map": "7=8"})).unwrap()
     }
 
     fn routs(cix: &str) -> Vec<&str> {
