@@ -426,6 +426,18 @@
               "title": "One zip",
               "description": "Write everything as one zip instead of separate files.",
               "default": false
+            },
+            "worklist": {
+              "type": "boolean",
+              "title": "Worklist",
+              "description": "Also write a bSuite worklist (.wlist, named for the job) that loads every CIX in order, quantity 1 each.",
+              "default": true
+            },
+            "worklist_folder": {
+              "type": "string",
+              "title": "Worklist folder",
+              "description": "The folder on the machine's PC the CIX files are copied to. The worklist points each program there.",
+              "default": "C:/WNC/home/d_xnc/P_P/"
             }
           }
         }

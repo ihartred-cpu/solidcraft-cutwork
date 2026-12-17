@@ -813,6 +813,82 @@ pub fn files(options: &Value, run: crate::Run) -> Result<Vec<(String, Vec<u8>)>,
     Ok(files)
 }
 
+/// The machine PC's folder that bSuite loads programs from, as the shop's worklists name it.
+pub const WORKLIST_FOLDER: &str = "C:/WNC/home/d_xnc/P_P/";
+
+fn xml_attr(s: &str) -> String {
+    s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// A `MAINDATA` value of a CIX file we wrote (`LPX`, `MATERIAL`), unquoted.
+fn maindata(cix: &str, key: &str) -> String {
+    cix.lines()
+        .map(str::trim)
+        .find_map(|l| l.strip_prefix(&format!("{key}=")))
+        .map(|v| v.trim_matches('"').replace("\"\"", "\""))
+        .unwrap_or_default()
+}
+
+/// A GUID-shaped id that is the same for the same name and place in the list.
+fn item_id(name: &str, k: usize) -> String {
+    let a = crc32(format!("{k}:{name}").as_bytes());
+    let b = crc32(format!("{name}:{k}:b").as_bytes());
+    let c = crc32(format!("c:{name}:{k}").as_bytes());
+    let d = crc32(format!("{k}:d:{name}").as_bytes());
+    format!(
+        "{a:08x}-{:04x}-4{:03x}-{:04x}-{:04x}{d:08x}",
+        b >> 16, b & 0x0fff, 0x8000 | (c >> 16 & 0x3fff), c & 0xffff
+    )
+}
+
+/// A bSuite worklist (`.wlist`, Version 5, as the shop's Rover keeps in `p_p/dstn`): one item
+/// per CIX, in order, quantity 1, each pointing at `folder` + its file name, with its panel size
+/// from the file's `MAINDATA` and its material as the description. UTF-8 with a BOM, CRLF.
+pub fn worklist(programs: &[(String, String)], folder: &str) -> String {
+    let mut folder = folder.trim().replace('\\', "/");
+    if !folder.is_empty() && !folder.ends_with('/') {
+        folder.push('/');
+    }
+    let mut x = String::from("\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Worklist Description=\"\" Version=\"5\">\n  <Items>\n");
+    for (k, (name, cix)) in programs.iter().enumerate() {
+        let var = |v: &str| {
+            let e = maindata(cix, v);
+            let value = e.parse::<f64>().map(|f| format!("{f}")).unwrap_or_else(|_| e.clone());
+            format!(
+                "              <ParametricVariable TypeCode=\"String\" VariableName=\"{v}\" Expression=\"{}\" ExpressionValue=\"{}\" MeasureUnit=\"\" />\n",
+                xml_attr(&e), xml_attr(&value)
+            )
+        };
+        let _ = write!(
+            x,
+            "    <CadProgramWorklistItem Id=\"{}\" Name=\"{}\" Counter=\"0\" Label=\"\" Quantity=\"1\" Description=\"{}\" UsingDefaultOrigins=\"true\" LastAccess=\"01/01/0001 00:00:00\" ProgramUri=\"file:///{}{}\">\n\
+             \x20     <ExecutionTimeData ExecutionTime=\"00:00:00\" DateTime=\"01/01/0001 00:00:00\" Quantity=\"0\" />\n\
+             \x20     <Origins />\n\
+             \x20     <ProgramDocumentNode Id=\"document\" Name=\"document\">\n\
+             \x20       <Variables />\n\
+             \x20       <Children>\n\
+             \x20         <ProgramPanelNode Id=\"1001\" Name=\"P1001\">\n\
+             \x20           <Variables>\n{}{}{}\
+             \x20           </Variables>\n\
+             \x20           <ExecutionParameters />\n\
+             \x20           <Children />\n\
+             \x20         </ProgramPanelNode>\n\
+             \x20       </Children>\n\
+             \x20     </ProgramDocumentNode>\n\
+             \x20     <PropertyBags />\n\
+             \x20   </CadProgramWorklistItem>\n",
+            item_id(name, k),
+            xml_attr(name),
+            xml_attr(&maindata(cix, "MATERIAL")),
+            xml_attr(folder.trim_start_matches("file:///")),
+            xml_attr(name),
+            var("LPX"), var("LPY"), var("LPZ"),
+        );
+    }
+    x.push_str("  </Items>\n  <Variables />\n</Worklist>");
+    x.replace('\n', "\r\n")
+}
+
 /// A thickness for a file name: `18`, `18.5`.
 fn num_short(v: f64) -> String {
     let s = format!("{v:.2}");
@@ -1144,5 +1220,22 @@ mod tests {
         let (cix, skipped) = sheet_cix(&apart, [2438.4, 2438.4], &[skin()], &opts).unwrap();
         assert!(!skipped.iter().any(|s| s.contains("neighbouring")), "{skipped:?}");
         assert_eq!(cix.matches("TNM,VALUE=\"VBIT\"").count(), 2);
+    }
+
+    #[test]
+    fn a_worklist_lists_each_cix_like_the_rovers_own() {
+        let (cix, _) = panel_cix(&dado(6.731), &shop());
+        let x = worklist(&[("Smith_Sheet01_ACX_19.05.cix".into(), cix.clone()), ("B&W.cix".into(), cix)], "C:\\WNC\\home\\d_xnc\\P_P");
+        assert!(x.starts_with("\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Worklist Description=\"\" Version=\"5\">\r\n"));
+        assert!(!x.replace("\r\n", "").contains('\n'), "CRLF throughout");
+        assert_eq!(x.matches("<CadProgramWorklistItem ").count(), 2);
+        assert!(x.contains("Name=\"Smith_Sheet01_ACX_19.05.cix\" Counter=\"0\" Label=\"\" Quantity=\"1\" Description=\"3/4 Prefinished Maple Plywood\""));
+        assert!(x.contains("ProgramUri=\"file:///C:/WNC/home/d_xnc/P_P/Smith_Sheet01_ACX_19.05.cix\""));
+        assert!(x.contains("VariableName=\"LPX\" Expression=\"762.0000\" ExpressionValue=\"762\""));
+        assert!(x.contains("VariableName=\"LPZ\" Expression=\"19.0500\" ExpressionValue=\"19.05\""));
+        assert!(x.contains("Name=\"B&amp;W.cix\""));
+        let ids: Vec<&str> = x.split("CadProgramWorklistItem Id=\"").skip(1).map(|r| &r[..36]).collect();
+        assert!(ids[0] != ids[1] && ids.iter().all(|i| i.as_bytes()[14] == b'4' && i.matches('-').count() == 4));
+        assert!(x.ends_with("</Items>\r\n  <Variables />\r\n</Worklist>"), "no newline at the end, as the Rover writes it");
     }
 }

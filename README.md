@@ -75,6 +75,8 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`...,
 
 **Write CIX files** (`cix`): the `nest` inputs, plus the export inputs below, and:
 - `zip`, default false: write one `cix.zip` instead of separate files.
+- `worklist`, default true: also write a bSuite worklist, `<job>.wlist` (or `worklist.wlist`), that loads every CIX in order, quantity 1 each. It matches the Rover's own worklists in `p_p/dstn` (Version 5, UTF-8 with BOM, CRLF).
+- `worklist_folder`, default `C:/WNC/home/d_xnc/P_P/`: where the CIX files are copied on the machine's PC. Each worklist item points there.
 
 It writes straight into the plugin's **output** folder, which you choose when you install the plugin (Preferences › Plugins). When `job` is set it leads every file name: `Smith_12_Sheet01_MDF_18.cix`, `Smith_12_report.txt`. It is an `edit` entry only because SolidCraft refuses file writes from `read` entries; it changes nothing in the design.
 
