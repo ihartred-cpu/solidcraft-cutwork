@@ -361,10 +361,32 @@ pub fn write_cix(params: &Value, run: Run, write: Write) -> Result<Value, String
     let files = cix::files(params, run)?;
     let job = params["job"].as_str().unwrap_or("").trim();
     let prefix = if job.is_empty() { String::new() } else { format!("{}_", cix::file_stem(job)) };
+    let mut files: Vec<(String, Vec<u8>)> = files.into_iter().map(|(name, bytes)| (format!("{prefix}{name}"), bytes)).collect();
+    // the worklist that loads every CIX in order, named for the job: S2M's `.bwkl` (what the
+    // shop loads today), or the Rover's own `.wlist`
+    let format = match &params["worklist"] {
+        Value::Bool(false) => "none",
+        Value::String(f) => f.as_str(),
+        _ => "bwkl",
+    };
+    if !matches!(format, "bwkl" | "wlist" | "none") {
+        return Err(format!("unknown worklist `{format}`: bwkl, wlist or none"));
+    }
+    if format != "none" {
+        let programs: Vec<(String, String)> = files
+            .iter()
+            .filter(|(n, _)| n.ends_with(".cix"))
+            .map(|(n, b)| (n.clone(), String::from_utf8_lossy(b).into_owned()))
+            .collect();
+        let folder = params["worklist_folder"].as_str().unwrap_or(cix::WORKLIST_FOLDER);
+        let name = if job.is_empty() { "worklist".to_string() } else { cix::file_stem(job) };
+        let text = if format == "wlist" { cix::worklist(&programs, folder) } else { cix::bwkl(&programs, folder) };
+        files.push((format!("{name}.{format}"), text.into_bytes()));
+    }
     let written: Vec<(String, Vec<u8>)> = if params["zip"].as_bool().unwrap_or(false) {
         vec![(format!("{prefix}cix.zip"), cix::zip(&files))]
     } else {
-        files.into_iter().map(|(name, bytes)| (format!("{prefix}{name}"), bytes)).collect()
+        files
     };
     let mut names = Vec::new();
     for (name, bytes) in &written {
