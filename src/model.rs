@@ -68,7 +68,7 @@ pub fn part_move(panel: &Value, pl: &nest::Placement, corner: [f64; 2], thicknes
     ((det - 1.0).abs() < 1e-6).then_some(m)
 }
 
-/// The `nest_model` entry: nests as `nest` does, then draws each sheet below the model and lays
+/// The `nest-model` entry: nests as `nest` does, then draws each sheet below the model and lays
 /// a copy of each of its parts on it. Refuses while an earlier nest is still in the design, and
 /// when the run would need more app commands than one run may send.
 pub fn entry(params: &Value, run: Run) -> Result<Value, String> {

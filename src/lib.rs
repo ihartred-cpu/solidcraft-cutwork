@@ -452,7 +452,7 @@ pub fn execute(entry: &str, params: &Value, run: Run) -> Result<Value, String> {
         "panels" => panels(params, run),
         "layflat" => layflat(params, run),
         "nest" => nest::entry(params, run),
-        "nest_model" => model::entry(params, run),
+        "nest-model" => model::entry(params, run),
         "section" => section::entry(params, run),
         "cix" => Err("`cix` writes files: call write_cix".into()),
         other => Err(format!("unknown entry `{other}`")),

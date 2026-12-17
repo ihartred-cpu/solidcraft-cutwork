@@ -97,7 +97,7 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`...,
 - `rotate`, default true: parts with no locked grain may turn 90°. Every material is grained now, so in practice parts keep their grain along the sheet.
 - `true_shape`, default true: a group with a shaped or curved part is also nested by the parts' outlines, and the better of the two layouts is kept. Off nests every part by its box.
 
-**Nest parts onto sheets in the model** (`nest_model`): the `nest` inputs, plus:
+**Nest parts onto sheets in the model** (`nest-model`): the `nest` inputs, plus:
 - `gap`, default 300: mm between the model and the first sheet, and between sheets.
 
 It nests as **Nest panels on sheets** does, then draws the nest in the design, as PYTHA does. Each sheet is a sketch (`NEST Sheet 01`) on the XY plane below the model: the sheet's outline with its number, material, thickness and part count written over it. A copy of each part (`NEST S01 <part>`) is laid flat on its sheet where the nest put it, face up as it will be cut. The originals don't move. Lay flat and nest skip `NEST` bodies, and the command refuses to run while an earlier nest is still in the design. Delete the `NEST` bodies and sketches first. One run may send 256 app commands: each sheet takes 4 and each part 1.

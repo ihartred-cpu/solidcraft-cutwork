@@ -16,7 +16,7 @@
           "panels",
           "layflat",
           "nest",
-          "nest_model",
+          "nest-model",
           "cix"
         ]
       }
@@ -232,7 +232,7 @@
         }
       },
       {
-        "name": "nest_model",
+        "name": "nest-model",
         "effect": "edit",
         "slots": [
           {
