@@ -13,9 +13,10 @@ use std::collections::HashMap;
 /// Runs one app command with its JSON arguments and returns its JSON reply.
 pub type Run<'a> = &'a mut dyn FnMut(&str, Value) -> Result<Value, String>;
 
-/// Hardware models (hinges, slides) are not panels.
+/// Hardware models (hinges, slides) are not panels, nor a Woodwork face frame's parts: solid
+/// wood cut on the saw from timber (Woodwork's cut list buys them by length), never on a sheet.
 fn is_hardware(name: &str) -> bool {
-    name.starts_with("HW ")
+    name.starts_with("HW ") || name.contains(" Face frame ")
 }
 
 /// A body's box from `inspect.measure`'s `bbox`, as its three sides, longest first.
@@ -295,10 +296,10 @@ mod tests {
     fn fake(command: &str, args: Value) -> Result<Value, String> {
         assert_eq!(command, "inspect.measure");
         if args["names_only"] == true {
-            return Ok(json!({"bodies": [{"name": "Box Side L"}, {"name": "HW hinge"}, {"name": "Top"}]}));
+            return Ok(json!({"bodies": [{"name": "Box Side L"}, {"name": "HW hinge"}, {"name": "Box Face frame stile L"}, {"name": "Top"}]}));
         }
         let wanted = args["bodies"].as_array().unwrap();
-        assert!(wanted.iter().all(|w| w != "HW hinge"));
+        assert!(wanted.iter().all(|w| w != "HW hinge" && w != "Box Face frame stile L"));
         Ok(json!({"bodies": wanted.iter().map(|n| json!({
             "name": n, "material": "Birch plywood",
             "bbox": {"min": [0, 0, 0], "max": [18, 560, 720]}})).collect::<Vec<_>>()}))
