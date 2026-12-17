@@ -63,11 +63,11 @@ fn panels(params: &Value, run: Run) -> Result<Value, String> {
 
 /// A coordinate triple or pair, as JSON.
 fn cut(op: &geom::Op) -> Value {
-    if op.kind == "bore" {
-        json!({"kind": "bore", "face": op.face, "center": op.center, "diameter": op.diameter,
+    if op.kind == "bore" || op.kind == "countersink" {
+        json!({"kind": op.kind, "face": op.face, "center": op.center, "diameter": op.diameter,
                "depth": op.depth, "through": op.through, "axis": op.axis})
     } else {
-        json!({"kind": "pocket", "face": op.face, "center": op.center, "outline": op.outline,
+        json!({"kind": op.kind, "face": op.face, "center": op.center, "outline": op.outline,
                "depth": op.depth, "through": op.through, "axis": op.axis})
     }
 }
@@ -84,9 +84,6 @@ fn mesh_of(name: &str, tolerance: f64, run: Run) -> Result<Value, String> {
     }
     Err(last)
 }
-
-/// The sheet materials whose grain must run along the length (Woodwork's `GRAINED`).
-const GRAINED: [&str; 2] = ["Birch plywood", "Oak"];
 
 /// The sides of a mesh's box along its own axes.
 fn mesh_size(mesh: &Value) -> [f64; 3] {
@@ -113,9 +110,13 @@ fn grain_and_banding(
     cabinets: &[&str],
     turn: Option<&role::Turn>,
 ) -> ((Value, bool), Value) {
-    let grained = material.as_str().is_some_and(|m| GRAINED.contains(&m));
+    // Every material is grained (TM, M-020): no part may be turned on the sheet. A part whose
+    // grain axis is not known has its grain along its longest side, as laid (x).
+    let _ = material;
+    let grained = true;
     let Some(plan) = role::plan(name, boxes, cabinets) else {
-        return ((Value::Null, false), json!({"note": "the part is in no cabinet: no banding"}));
+        let note = "the part is in no cabinet: no banding; grain along its longest side";
+        return ((json!("x"), true), json!({"note": note}));
     };
     // the board's axes in the design's: from its component's placement, else by matching the
     // mesh's sides to the body's box (which cannot tell a turned board's directions)
@@ -128,8 +129,8 @@ fn grain_and_banding(
         None => {
             let world = boxes.iter().find(|b| b.name == name).map(|b| [0, 1, 2].map(|i| b.hi[i] - b.lo[i]));
             let Some((perm, signed)) = world.and_then(|w| role::mesh_axes(mesh_size, w)) else {
-                let note = "the mesh's axes could not be matched to the design's";
-                return ((Value::Null, false), json!({"cabinet": plan.cabinet, "part": plan.part, "note": note}));
+                let note = "the mesh's axes could not be matched to the design's: grain along its longest side";
+                return ((json!("x"), true), json!({"cabinet": plan.cabinet, "part": plan.part, "note": note}));
             };
             role::frame(laid.x_axis, laid.y_axis, perm, signed)
         }
@@ -426,7 +427,7 @@ mod tests {
             "inspect.measure" if args["names_only"] == true => {
                 Ok(json!({"bodies": [{"name": "Side"}, {"name": "Broken"}, {"name": "HW hinge"}]}))
             }
-            "inspect.measure" => Ok(json!({"bodies": [{"name": "Side", "material": "Birch plywood"}]})),
+            "inspect.measure" => Ok(json!({"bodies": [{"name": "Side", "material": "3/4 ACX Plywood"}]})),
             "model.mesh" if args["body"] == "Side" => Ok(json!({
                 "positions": [[0,0,0],[600,0,0],[600,300,0],[0,300,0],[0,0,18],[600,0,18],[600,300,18],[0,300,18]],
                 "triangles": [[0,2,1],[0,3,2],[4,5,6],[4,6,7]]})),
@@ -435,9 +436,12 @@ mod tests {
         let out = execute("layflat", &json!({"match": ""}), &mut run).unwrap();
         assert_eq!(out["count"], 1);
         assert_eq!(out["panels"][0]["size"], json!([600.0, 300.0]));
-        assert_eq!(out["panels"][0]["material"], "Birch plywood");
+        assert_eq!(out["panels"][0]["material"], "3/4 ACX Plywood");
         assert_eq!(out["failed"][0]["name"], "Broken");
         assert_eq!(out["panels"][0]["ops"], json!([]));
+        // every material is grained: a part of no cabinet keeps its grain along its length
+        assert_eq!(out["panels"][0]["grain"], "x");
+        assert_eq!(out["panels"][0]["no_turn"], true);
     }
 
     #[test]

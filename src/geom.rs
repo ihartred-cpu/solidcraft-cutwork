@@ -602,14 +602,17 @@ fn face_ops(
     let axis = round3_p3(p.dir(w));
     for ri in cuts {
         let deep = depth.get(&ri).copied().unwrap_or(0.0);
-        if deep < 0.05 {
-            continue;
-        }
         let ring = found.ring(ri);
-        let through = deep >= span - 0.05;
         let round = fit_circle(&ring).filter(|(c, r)| {
             *r > 0.1 && ring.iter().all(|q| ((q[0] - c[0]).hypot(q[1] - c[1]) - r).abs() < 0.02)
         });
+        // No straight wall under the ring: a round one is the mouth of a countersink (its wall is a
+        // cone), whose depth `ops_of` takes from the hole under it. Anything else is left out.
+        let countersink = deep < 0.05;
+        if countersink && round.is_none() {
+            continue;
+        }
+        let through = !countersink && deep >= span - 0.05;
         match round {
             Some((c, r)) => {
                 let c3 = [
@@ -618,7 +621,7 @@ fn face_ops(
                     m[2] * d + u2[2] * c[0] + v2[2] * c[1],
                 ];
                 out.push(Op {
-                    kind: "bore",
+                    kind: if countersink { "countersink" } else { "bore" },
                     face: name,
                     center: round3_p3(p.panel(c3)),
                     diameter: round3(2.0 * r),
@@ -645,7 +648,7 @@ fn face_ops(
     }
 }
 
-fn ops_of(p: &Prep) -> Vec<Op> {
+fn ops_of(p: &Prep, warnings: &mut Vec<String>) -> Vec<Op> {
     let centroid = mean(&p.pts);
     let mut out = Vec::new();
     let flat_frame = (p.u, p.v);
@@ -672,6 +675,8 @@ fn ops_of(p: &Prep) -> Vec<Op> {
         let m = unit(cross(sub(b, a), sub(c, a)));
         face_ops(p, &tris, m, frame(m), dot(a, m), "edge", centroid, &mut out);
     }
+    bevels(p, centroid, &mut out, warnings);
+    countersinks(p, &mut out, warnings);
     // a hole through the board shows on both faces: it counts once
     let mut keep: Vec<Op> = Vec::new();
     for op in out {
@@ -693,6 +698,118 @@ fn ops_of(p: &Prep) -> Vec<Op> {
     keep
 }
 
+/// Gives each countersink the depth of its cone and makes the hole under it go through: the
+/// hole opens on the other face, `thickness - cone` deep, and meets the cone. Without this the
+/// countersink's mouth was taken for a cut-out and routed right through the board, and the hole
+/// was a blind bore. A countersink with no hole under it is kept, 0 deep, and flagged.
+fn countersinks(p: &Prep, out: &mut [Op], warnings: &mut Vec<String>) {
+    let t = round3(p.thickness);
+    for i in 0..out.len() {
+        if out[i].kind != "countersink" {
+            continue;
+        }
+        let (face, c, dia) = (out[i].face, out[i].center, out[i].diameter);
+        let other = if face == "ref" { "back" } else { "ref" };
+        let hole = (0..out.len()).find(|&j| {
+            let o = &out[j];
+            o.kind == "bore"
+                && o.face == other
+                && o.diameter < dia
+                && (o.center[0] - c[0]).hypot(o.center[1] - c[1]) < 0.05
+        });
+        match hole {
+            Some(j) => {
+                out[i].depth = round3((t - out[j].depth).max(0.0));
+                out[j].depth = t;
+                out[j].through = true;
+            }
+            None => warnings.push(format!(
+                "a Ø{} countersink-like opening at ({}, {}) has no hole under it: not cut",
+                round3(dia), c[0], c[1]
+            )),
+        }
+    }
+}
+
+/// Planar faces at a slant to the board that run from face to face: mitred or bevelled ends.
+/// Each is a `bevel` op on the face where it reaches furthest out (the long face, which a V-bit
+/// needs underneath): its `outline` is that face's edge line (two points) then the other face's
+/// edge line, in the same order. A slanted face that does not reach both faces is flagged.
+fn bevels(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<String>) {
+    let t = p.thickness;
+    let mut groups: BTreeMap<([i64; 3], i64), Vec<[usize; 3]>> = BTreeMap::new();
+    for &tr in &p.tris {
+        let Some((a, b, c)) = corners(&p.pts, tr) else { continue };
+        let m = cross(sub(b, a), sub(c, a));
+        let len = dot(m, m).sqrt();
+        if len == 0.0 {
+            continue;
+        }
+        let m = m.map(|x| x / len);
+        let k = dot(m, p.n).abs();
+        if k <= 0.02 || k >= 0.98 {
+            continue;
+        }
+        let key = (m.map(|x| (x * 1000.0).round() as i64), (dot(a, m) * 100.0).round() as i64);
+        groups.entry(key).or_default().push(tr);
+    }
+    let mid = [p.size[0] / 2.0, p.size[1] / 2.0];
+    for tris in groups.into_values() {
+        let idx: BTreeSet<usize> = tris.iter().flatten().copied().collect();
+        let q: Vec<P3> = idx.iter().map(|&i| p.panel(p.pts[i])).collect();
+        let span = |pts: &[P3]| {
+            let mut best = (0.0, 0, 0);
+            for i in 0..pts.len() {
+                for j in i + 1..pts.len() {
+                    let d = (pts[i][0] - pts[j][0]).hypot(pts[i][1] - pts[j][1]);
+                    if d > best.0 {
+                        best = (d, i, j);
+                    }
+                }
+            }
+            best
+        };
+        let top: Vec<P3> = q.iter().copied().filter(|z| z[2].abs() < 0.05).collect();
+        let bottom: Vec<P3> = q.iter().copied().filter(|z| (z[2] - t).abs() < 0.05).collect();
+        let (st, sb) = (span(&top), span(&bottom));
+        if st.0 < 1.0 || sb.0 < 1.0 {
+            if span(&q).0 >= 25.0 {
+                let c = mean(&q);
+                warnings.push(format!(
+                    "a slanted face near ({}, {}) does not run from face to face: not cut",
+                    round3(c[0]), round3(c[1])
+                ));
+            }
+            continue;
+        }
+        let line = |pts: &[P3], s: (f64, usize, usize)| [pts[s.1], pts[s.2]];
+        let (lt, lb) = (line(&top, st), line(&bottom, sb));
+        let far = |l: [P3; 2]| {
+            let c = [(l[0][0] + l[1][0]) / 2.0 - mid[0], (l[0][1] + l[1][1]) / 2.0 - mid[1]];
+            c[0].hypot(c[1])
+        };
+        // the long face's line is the one further from the middle of the board
+        let (face, long, short) = if far(lt) >= far(lb) { ("ref", lt, lb) } else { ("back", lb, lt) };
+        // the short line in the same order as the long one
+        let d = |a: P3, b: P3| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let short = if d(long[0], short[0]) <= d(long[0], short[1]) { short } else { [short[1], short[0]] };
+        let Some((a, b, c)) = corners(&p.pts, tris[0]) else { continue };
+        let m = unit(cross(sub(b, a), sub(c, a)));
+        let w = if dot(m, centroid) - dot(a, m) > 0.0 { m } else { m.map(|x| -x) };
+        let outline: Vec<P3> = [long[0], long[1], short[1], short[0]].into_iter().map(round3_p3).collect();
+        out.push(Op {
+            kind: "bevel",
+            face,
+            center: round3_p3(mean(&outline)),
+            diameter: 0.0,
+            outline,
+            depth: round3(t),
+            through: true,
+            axis: round3_p3(p.dir(w)),
+        });
+    }
+}
+
 /// A board laid flat with what is cut into it. An error says what the mesh lacked.
 pub fn lay(mesh: &Value) -> Result<Laid, String> {
     let p = prep(mesh)?;
@@ -703,7 +820,7 @@ pub fn lay(mesh: &Value) -> Result<Laid, String> {
             p.pieces + 1
         ));
     }
-    let ops = ops_of(&p);
+    let ops = ops_of(&p, &mut warnings);
     let mut flat = flat_of(&p);
     // An opening in the reference face that a bore or a blind pocket already describes is not a
     // cut-out to route: `holes` keeps only what goes through and has no bore of its own.
@@ -711,7 +828,7 @@ pub fn lay(mesh: &Value) -> Result<Laid, String> {
         let n = h.len().max(1) as f64;
         let c = [h.iter().map(|q| q[0]).sum::<f64>() / n, h.iter().map(|q| q[1]).sum::<f64>() / n];
         !ops.iter().filter(|o| o.face == "ref").any(|o| {
-            if o.kind == "bore" {
+            if o.kind == "bore" || o.kind == "countersink" {
                 (o.center[0] - c[0]).hypot(o.center[1] - c[1]) < o.diameter / 2.0 + 0.05
             } else {
                 !o.through && {
@@ -733,7 +850,8 @@ pub fn lay(mesh: &Value) -> Result<Laid, String> {
 /// How many cuts open on the reference face and how many on the back face (edge cuts are
 /// horizontal and never need the board turned over).
 pub fn faces_used(laid: &Laid) -> (usize, usize) {
-    let on = |f: &str| laid.ops.iter().filter(|o| o.face == f).count();
+    // countersinks and bevels do not count: they come with a hole, or decide the face themselves
+    let on = |f: &str| laid.ops.iter().filter(|o| o.face == f && o.kind != "countersink" && o.kind != "bevel").count();
     (on("ref"), on("back"))
 }
 
@@ -742,6 +860,21 @@ pub fn faces_used(laid: &Laid) -> (usize, usize) {
 /// the larger cut and the one that has to sit true; the warning says what is left underneath.
 /// (A guess for drawer sides: two slide-screw holes on one face, the bottom groove on the other.)
 pub fn auto_flip(laid: &Laid) -> (bool, Option<String>) {
+    // A mitred or bevelled end is cut with a V-bit from above, so its long face (the show face of
+    // a mitre) must lie down: that decides before the drilling does.
+    let bevel_on = |f: &str| laid.ops.iter().filter(|o| o.kind == "bevel" && o.face == f).count();
+    let (long_ref, long_back) = (bevel_on("ref"), bevel_on("back"));
+    if long_ref + long_back > 0 {
+        let flipped = long_ref >= long_back;
+        let mut note = String::from("mitred end(s): the long (show) face is laid down for the V-bit");
+        if long_ref > 0 && long_back > 0 {
+            note.push_str(&format!(
+                "; {} mitre(s) slope the other way and cannot be V-cut from this side",
+                long_ref.min(long_back)
+            ));
+        }
+        return (flipped, Some(note));
+    }
     let (top, back) = faces_used(laid);
     let pockets = |f: &str| laid.ops.iter().filter(|o| o.face == f && o.kind == "pocket").count();
     let (pt, pb) = (pockets("ref"), pockets("back"));
@@ -991,6 +1124,138 @@ mod tests {
         // bores only: the face with more goes up, no guess
         laid.ops = vec![op("bore", "ref"), op("bore", "back"), op("bore", "back")];
         assert_eq!(auto_flip(&laid), (true, None));
+    }
+
+    /// Triangles from quads (a, b, c, d in turn round the quad), each turned so its normal points
+    /// along `out(centre of the quad)`.
+    fn faces(pos: &[P3], quads: &[([usize; 4], P3)]) -> Value {
+        let mut tri = Vec::new();
+        for (q, out) in quads {
+            for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                let (a, b, c) = (pos[t[0]], pos[t[1]], pos[t[2]]);
+                if t[1] == t[2] || t[0] == t[2] {
+                    continue;
+                }
+                let n = cross(sub(b, a), sub(c, a));
+                if dot(n, n) < 1e-12 {
+                    continue;
+                }
+                tri.push(if dot(n, *out) >= 0.0 { json!(t) } else { json!([t[0], t[2], t[1]]) });
+            }
+        }
+        json!({"positions": pos.iter().map(|p| json!(p)).collect::<Vec<_>>(), "triangles": tri})
+    }
+
+    /// A round board `t` thick (radius `top_r` on top, `bottom_r` underneath) with a Confirmat
+    /// hole at its middle: a Ø7 hole from underneath meeting a Ø10, 90° countersink on top.
+    fn countersunk(top_r: f64, bottom_r: f64, t: f64) -> Value {
+        let n = 24;
+        let (mouth, hole) = (5.0, 3.5);
+        let cone = mouth - hole;
+        let ring = |r: f64, z: f64| -> Vec<P3> {
+            (0..n).map(|i| {
+                let a = (i as f64 * 360.0 / n as f64).to_radians();
+                [60.0 + r * a.cos(), 60.0 + r * a.sin(), z]
+            }).collect()
+        };
+        let mut pos: Vec<P3> = Vec::new();
+        for (r, z) in [(top_r, t), (mouth, t), (hole, t - cone), (hole, 0.0), (bottom_r, 0.0)] {
+            pos.extend(ring(r, z));
+        }
+        let mut quads = Vec::new();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let inward = |k: usize| {
+                let p = pos[k];
+                [60.0 - p[0], 60.0 - p[1], 0.0]
+            };
+            quads.push(([i, j, n + j, n + i], [0.0, 0.0, 1.0]));
+            let w = inward(n + i);
+            quads.push(([n + i, n + j, 2 * n + j, 2 * n + i], [w[0], w[1], 1.0]));
+            quads.push(([2 * n + i, 2 * n + j, 3 * n + j, 3 * n + i], inward(2 * n + i)));
+            quads.push(([3 * n + i, 3 * n + j, 4 * n + j, 4 * n + i], [0.0, 0.0, -1.0]));
+        }
+        faces(&pos, &quads)
+    }
+
+    #[test]
+    fn a_countersink_on_the_larger_face_is_not_a_cut_out() {
+        // the handoff's CNC BC2 Left Side: the countersunk face is the reference face
+        let laid = lay(&countersunk(50.0, 49.0, 19.05)).unwrap();
+        assert!(laid.flat.holes.is_empty(), "the countersink's mouth was a cut-out: {:?}", laid.flat.holes);
+        let sink = laid.ops.iter().find(|o| o.kind == "countersink").expect("a countersink");
+        assert_eq!(sink.face, "ref");
+        assert!(near(sink.diameter, 10.0) && near(sink.depth, 1.5), "{sink:?}");
+        let bore = laid.ops.iter().find(|o| o.kind == "bore").expect("the hole under it");
+        assert_eq!(bore.face, "back");
+        assert!(near(bore.diameter, 7.0) && near(bore.depth, 19.05) && bore.through, "{bore:?}");
+        assert_eq!(laid.ops.len(), 2, "{:?}", laid.ops);
+        // the countersink does not pull its face up
+        assert_eq!(faces_used(&laid), (0, 1));
+        assert!(laid.warnings.is_empty(), "{:?}", laid.warnings);
+    }
+
+    #[test]
+    fn a_countersink_on_the_smaller_face_makes_the_hole_go_through() {
+        let laid = lay(&countersunk(48.0, 50.0, 19.05)).unwrap();
+        assert!(laid.flat.holes.is_empty());
+        let bore = laid.ops.iter().find(|o| o.kind == "bore").unwrap();
+        assert_eq!(bore.face, "ref");
+        assert!(near(bore.diameter, 7.0) && bore.through && near(bore.depth, 19.05), "was blind: {bore:?}");
+        let sink = laid.ops.iter().find(|o| o.kind == "countersink").unwrap();
+        assert_eq!(sink.face, "back");
+        assert!(near(sink.depth, 1.5));
+    }
+
+    /// A toe kick skin `l` long, `w` wide, `t` thick, its end at x = `l` mitred 45°: the face
+    /// at z 0 is the long (show) face, the face at z `t` is `t` shorter.
+    fn mitred(l: f64, w: f64, t: f64) -> Value {
+        let pos: Vec<P3> = vec![
+            [0.0, 0.0, 0.0], [l, 0.0, 0.0], [l, w, 0.0], [0.0, w, 0.0],
+            [0.0, 0.0, t], [l - t, 0.0, t], [l - t, w, t], [0.0, w, t],
+        ];
+        let c = [l / 2.0, w / 2.0, t / 2.0];
+        let quads: Vec<([usize; 4], P3)> = [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [3, 2, 6, 7], [0, 3, 7, 4], [1, 2, 6, 5]]
+            .into_iter()
+            .map(|q| {
+                let m = mean(&q.map(|i| pos[i]));
+                (q, sub(m, c))
+            })
+            .collect();
+        faces(&pos, &quads)
+    }
+
+    #[test]
+    fn a_mitred_end_is_a_bevel_and_its_show_face_goes_down() {
+        let (l, w, t) = (1200.0, 101.6, 19.05);
+        let mut laid = lay(&mitred(l, w, t)).unwrap();
+        assert!(near(laid.flat.size[0], l) && near(laid.flat.size[1], w));
+        let bevels: Vec<&Op> = laid.ops.iter().filter(|o| o.kind == "bevel").collect();
+        assert_eq!(bevels.len(), 1, "the mitre was dropped: {:?}", laid.ops);
+        let b = bevels[0];
+        // on the long face, which is the reference face (the larger)
+        assert_eq!(b.face, "ref");
+        assert!(near(b.depth, t) && b.through);
+        // the long line runs across the board at one end, the short line t further in
+        let (lo, sh) = (&b.outline[..2], &b.outline[2..]);
+        assert!(lo.iter().all(|q| near(q[2], 0.0)) && sh.iter().all(|q| near(q[2], t)));
+        assert!(near((lo[0][1] - lo[1][1]).abs(), w));
+        assert!(near((lo[0][0] - sh[1][0]).abs(), t), "{:?}", b.outline);
+        let (flip_it, note) = auto_flip(&laid);
+        assert!(flip_it, "the show face must lie down for the V-bit");
+        assert!(note.unwrap().contains("V-bit"));
+        flip(&mut laid);
+        assert_eq!(laid.ops[0].face, "back");
+        assert!(laid.ops[0].outline[..2].iter().all(|q| near(q[2], t)));
+    }
+
+    #[test]
+    fn a_square_board_has_no_bevel() {
+        let plain = lay(&prism(&[[0.0, 0.0, 600.0, 300.0]], 18.0)).unwrap();
+        assert!(plain.ops.iter().all(|o| o.kind != "bevel"));
+        // the countersink's cone is slanted too, but it is no bevel
+        let sunk = lay(&countersunk(50.0, 49.0, 19.05)).unwrap();
+        assert!(sunk.ops.iter().all(|o| o.kind != "bevel"));
     }
 
 }

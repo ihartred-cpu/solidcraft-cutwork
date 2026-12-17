@@ -66,11 +66,11 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`...,
 - `up_faces` (**Faces up**), optional: click the face that should lie up, one per board. A picked board ignores `face_up`. A pick on an edge or a curved face is ignored with a warning. Reads each picked body's faces with `model.faces`, so picked bodies count toward the 240-command limit.
 
 **Nest panels on sheets** (`nest`): the `layflat` inputs, plus:
-- `sheet_length`, default 2800: the sheet's side along its grain.
-- `sheet_width`, default 2070.
+- `sheet_length`, default 2438.4 (8 ft): the sheet's side along its grain. The shop's prefinished ply is 2451.1 x 1231.9, and MDF and VP-1 are 2463.8 x 1244.6.
+- `sheet_width`, default 1219.2 (4 ft).
 - `margin`, default 10: kept clear at every edge.
-- `spacing`, default 12: the gap between parts. Use the router's diameter, or the kerf for a saw.
-- `rotate`, default true: parts with no locked grain may turn 90°.
+- `spacing`, default 12.7: the gap between parts. Use the router's diameter, or the kerf for a saw.
+- `rotate`, default true: parts with no locked grain may turn 90°. Every material is grained now, so in practice parts keep their grain along the sheet.
 - `true_shape`, default true: a group with a shaped or curved part is also nested by the parts' outlines, and the better of the two layouts is kept. Off nests every part by its box.
 
 **Write CIX files** (`cix`): the `nest` inputs, plus the export inputs below, and:
@@ -80,8 +80,13 @@ It writes straight into the plugin's **output** folder, which you choose when yo
 
 **Biesse CIX** export (the older Layflat CIX plugin, still built by `build_cix.py`): the `nest` inputs, plus:
 - `layout`, default `sheets`. `sheets` writes one CIX per nested sheet with every outline routed. `panels` writes one CIX per panel, cut to size, for the machine's own nesting.
-- `router_tool`, default empty: the router's TNM name in the tool table. Empty leaves TNM out.
-- `router_dia`, default 12: a groove no wider than this is cut in one pass down its middle.
+- `router_tool`, default `1_2CS`: the main router's TNM name in the tool table. Empty leaves TNM out.
+- `router_dia`, default 12.7: the main router, for outlines and grooves at least this wide.
+- `groove_tools`, default `1_4DS:6.35`: smaller routers as `NAME:DIA`, comma separated. Each straight groove is cut with the largest router that is not wider than it, in passes side by side. A groove narrower than every router is left out and listed as NOT CUT. A stopped groove's passes stop half a cutter short of its ends, and its ends stay round.
+- `v_tool`, default empty: the V-bit for mitred ends (the machine's is `VBIT`). Empty writes no V cuts, and mitred ends are routed square and listed.
+- `v_angle`, default 90: the V-bit's included angle. A mitre at another angle is not V-cut.
+- `v_extra`, default 0.3: how far the V-bit's tip goes below the board. The line moves out to match. A V cut that would reach a neighbouring part on the sheet is left out and listed.
+- `bore_map`, default `7=8`: bore diameters drilled with another bit, as `MODEL=MACHINE`. The CNC has no 7 mm drill, so 7 mm Confirmat holes are drilled 8 mm.
 - `paperwork`, default true: adds `nest_sheets.html` and `labels.html` to the zip.
 - `units`, default `in`: units for the paperwork, either `in` (to 1/32) or `mm`. The CIX files are always in mm.
 - `job`, default empty: the job name printed on the sheets and labels.
@@ -92,10 +97,10 @@ It writes straight into the plugin's **output** folder, which you choose when yo
 **layflat** returns one entry per panel with these fields:
 - `outline`: a CCW polygon, long side on x, rounded to 0.001 mm.
 - `holes`: through cut-outs only.
-- `ops`: bores and pockets, with z measured from the face that is up.
+- `ops`: bores, pockets, countersinks and bevels, with z measured from the face that is up. A countersink has its cone's depth, and the hole under it goes through. It is listed in `report.txt`, not written. A `bevel` is a mitred end: its outline is the long face's edge line, then the short face's. `auto` lays a mitred board long (show) face down, for the V-bit.
 - `flipped`: true when the back face is up.
 - `other_side_cuts`: cuts on the face that is down.
-- `grain`: `"x"`, `"y"` or null. Only Birch plywood and Oak have grain.
+- `grain`: `"x"`, `"y"` or null. Every material is grained (TM, M-020). A part with no cabinet role has its grain along its longest side.
 - `no_turn`.
 - `banding`: `{cabinet, part, sides x0/x1/y0/y1, notes}`.
 - `warnings`.
@@ -124,9 +129,8 @@ Open the HTML files in a browser to print them.
 
 ## Open items
 
-- **CIX not run on the machine yet.** These need checking against a known-good CIX sample (for example a Cabinet Vision export): `ROUT` with its own `START_POINT`/`LINE_EP` path, `CRC` 1 = left / 2 = right, and grooves as a centreline pass.
+- **CIX not run on the machine yet.** S2M is the production route today. Its CIX files differ from these: `CRN "2"`, negative `DP` with Z on each path point, `TCL=1`, `BFC`, lead-in and lead-out parameters. Match them before anything runs, and run every file in bSuite simulation first.
 - **Edge bores and underside cuts** are not written. They are listed in `report.txt`.
-- **Stock size:** the 2800 × 2070 default is metric, but Woodwork parts are in inches. Confirm the shop's sheet size.
 - **Paperwork guesses:** Letter landscape nest sheets, 2 × 2 in labels, sizes length-first (grain direction first), sheet origin lower left, and program # = CIX file name. Confirm these with the shop.
 - **Woodwork settings** (sheet size, router) can't be read by an app command, so they are inputs here.
 - **True-shape nesting** keeps parts at least `spacing` apart by their exact outlines (each layout is checked before it is used; a failed check falls back to boxes with a warning). Curved outlines are thinned by up to 0.25 mm for speed, and that much is added to the gap. It does not nest small parts inside another part's cut-outs yet.
