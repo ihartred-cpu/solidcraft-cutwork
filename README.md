@@ -18,7 +18,7 @@ Hardware (bodies named `HW ...`) and Woodwork face frame parts (`... Face frame 
 1. **Lay panels flat.** Each board is laid with its long side along x. The face with most of the drilling goes up, and a mitred board's show face goes down for the V-bit. It reads bores, grooves, countersinks, cut-outs and mitred ends from the board's own shape.
 2. **Nest.** Boards are grouped by material and thickness and nested on sheets, 4 x 8 ft by default. Every material is treated as grained, so parts keep their grain along the sheet.
 3. **See the nest in the model.** As in PYTHA, each sheet is drawn below the model with its material written over it, and a copy of every part lies on it where it will be cut.
-4. **Write CIX files.** One Biesse CIX per sheet, with an S2M-style `.bwkl` worklist that loads them in order. It also writes the operator's nest sheets, part labels and a `report.txt` of everything it left out.
+4. **Write CIX files.** One Biesse CIX per sheet,  `.bwkl` worklist that loads them in order. It also writes the operator's nest sheets, part labels and a `report.txt` of everything it left out.
 
 ![A run of base cabinets nested on 4 x 8 sheets below the model](docs/images/nest-in-model.png)
 
@@ -31,7 +31,7 @@ These were fixed after a review of a real cabinet run (December 2026):
 - **Mitred ends** (the toe kick skin) are cut with a V-bit pass before the outlines, show face down. With no V tool named, or when the V-bit would reach a neighbouring part, the end is routed square and flagged.
 - **7 mm Confirmat holes** are drilled with the 8 mm bit (`bore_map` `7=8`), since there is no 7 mm drill on the CNC.
 
-Nothing it writes has run on the machine yet. Run every file through bSuite simulation first. S2M is still the production route.
+Nothing it writes has run on the machine yet. Run every file through bSuite simulation first.
 
 ![report.txt after a run, with what was left out](docs/images/report.png)
 
