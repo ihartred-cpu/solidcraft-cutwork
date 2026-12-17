@@ -31,38 +31,41 @@ pub fn frame(mesh: &Value, laid: &geom::Laid) -> Value {
            "low": [low(laid.x_axis), low(laid.y_axis)], "top": top})
 }
 
-/// The rigid move, rows of a 3 × 4 matrix in world coordinates, that takes a part from where it
-/// is in the design to where the nest put it: lying flat on the sheet whose corner is `corner`,
-/// its up face at the sheet's `thickness`. None when the part has no frame or placement, or
-/// the move would mirror it.
+/// The rigid move, rows of a 3 × 4 matrix, that takes a part from where it is in the design to
+/// where the nest put it: lying flat on the sheet whose corner is `corner` (world), its up face at
+/// the sheet's `thickness`. It is given in the part's own component's frame, which is how
+/// SolidCraft reads a move a plugin sends (a world move is only mapped for the outermost command):
+/// with the component placed at `P`, the move is `P⁻¹ · S`, where `S` takes a point of the mesh
+/// (component-local) to the sheet. None when the part has no frame or placement, or the move
+/// would mirror it.
 pub fn part_move(panel: &Value, pl: &nest::Placement, corner: [f64; 2], thickness: f64) -> Option<[[f64; 4]; 3]> {
     let f = &panel["frame"];
     let (x, y, up) = (p3(&f["x"])?, p3(&f["y"])?, p3(&f["up"])?);
     let (x0, y0, top) = (f["low"][0].as_f64()?, f["low"][1].as_f64()?, f["top"].as_f64()?);
     let place = &panel["place"];
-    let turn: [P3; 3] = if place.is_null() {
-        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
-    } else {
-        [p3(&place["turn"][0])?, p3(&place["turn"][1])?, p3(&place["turn"][2])?]
-    };
-    let shift = if place.is_null() { [0.0; 3] } else { p3(&place["shift"])? };
-    // the board's directions in the world
-    let world = |a: P3| [0, 1, 2].map(|i| dot(turn[i], a));
-    let (xw, yw, uw) = (world(x), world(y), world(up));
-    // panel x, y and depth below the up face, each as (direction, constant) of a world point
-    let px = (xw, -dot(xw, shift) - x0);
-    let py = (yw, -dot(yw, shift) - y0);
-    let h = (uw, -dot(uw, shift) - top);
-    // the sheet's own placement of a panel point is affine: from three points
+    if place.is_null() {
+        return None;
+    }
+    let turn: [P3; 3] = [p3(&place["turn"][0])?, p3(&place["turn"][1])?, p3(&place["turn"][2])?];
+    let shift = p3(&place["shift"])?;
+    // S: a mesh point p to the sheet, as rows (direction, constant)
     let o = nest::to_sheet(pl, [0.0, 0.0]);
     let ex = nest::to_sheet(pl, [1.0, 0.0]);
     let ey = nest::to_sheet(pl, [0.0, 1.0]);
     let a = [[ex[0] - o[0], ey[0] - o[0]], [ex[1] - o[1], ey[1] - o[1]]];
-    let row = |i: usize, off: f64| {
-        let d = [0, 1, 2].map(|k| a[i][0] * px.0[k] + a[i][1] * py.0[k]);
-        [d[0], d[1], d[2], a[i][0] * px.1 + a[i][1] * py.1 + o[i] + off]
+    let srow = |i: usize, off: f64| -> [f64; 4] {
+        let d = [0, 1, 2].map(|k| a[i][0] * x[k] + a[i][1] * y[k]);
+        [d[0], d[1], d[2], a[i][0] * -x0 + a[i][1] * -y0 + o[i] + off]
     };
-    let m = [row(0, corner[0]), row(1, corner[1]), [h.0[0], h.0[1], h.0[2], h.1 + thickness]];
+    // the up face lands at the sheet's thickness, the board below it
+    let sm = [srow(0, corner[0]), srow(1, corner[1]), [up[0], up[1], up[2], thickness - top]];
+    // P⁻¹ · S: turnᵀ · (S(p) − shift)
+    let mut m = [[0.0; 4]; 3];
+    for (i, row) in m.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate() {
+            *cell = (0..3).map(|k| turn[k][i] * (sm[k][j] - if j == 3 { shift[k] } else { 0.0 })).sum();
+        }
+    }
     let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
     ((det - 1.0).abs() < 1e-6).then_some(m)
@@ -133,10 +136,10 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
             let Some(panel) = panels.iter().find(|p| p["name"] == pl.id.as_str()) else { continue };
             let copy = format!("{PREFIX}S{index:02} {}", pl.id);
             let Some(m) = part_move(panel, &pl, corner, t) else {
-                warnings.push(format!("{}: its place in the design is not known (a component placed more than once?): not copied", pl.id));
+                warnings.push(format!("{}: its place in the design is not known (its component is placed more than once?): not copied", pl.id));
                 continue;
             };
-            match run("solid.move", json!({"bodies": [pl.id], "copy": true, "matrix": m, "body_name": copy})) {
+            match run("solid.move", json!({"bodies": [pl.id], "copy": true, "matrix": m, "tolerance": 1e-6, "body_name": copy})) {
                 Ok(_) => copies.push(copy),
                 Err(e) => warnings.push(format!("{}: not copied: {e}", pl.id)),
             }
@@ -179,7 +182,7 @@ mod tests {
     fn a_standing_side_lies_flat_where_the_nest_put_it() {
         let mesh = board(18.0, 500.0, 700.0, [100.0, 50.0, 0.0]);
         let laid = geom::lay(&mesh).unwrap();
-        let panel = json!({"frame": frame(&mesh, &laid), "place": null, "size": laid.flat.size});
+        let panel = json!({"frame": frame(&mesh, &laid), "place": {"turn": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], "shift": [0.0, 0.0, 0.0]}, "size": laid.flat.size});
         let (l, w) = (laid.flat.size[0], laid.flat.size[1]);
         assert!((l - 700.0).abs() < 1e-6 && (w - 500.0).abs() < 1e-6);
         for rotation in [0, 90, 180, 270] {
@@ -209,8 +212,9 @@ mod tests {
         let panel = json!({"frame": frame(&mesh, &laid), "place": place});
         let pl = nest::Placement { id: "B".into(), x: 10.0, y: 10.0, rotation: 0, length: 600.0, width: 300.0, origin: [0.0, 0.0] };
         let m = part_move(&panel, &pl, [0.0, 0.0], 18.0).unwrap();
+        // the move acts in the component's frame; the component's placement then puts it in the world
         let world = |p: P3| [-p[1] + 5000.0, p[0] + 200.0, p[2] + 900.0];
-        let moved: Vec<P3> = mesh["positions"].as_array().unwrap().iter().map(|p| apply(&m, world(p3(p).unwrap()))).collect();
+        let moved: Vec<P3> = mesh["positions"].as_array().unwrap().iter().map(|p| world(apply(&m, p3(p).unwrap()))).collect();
         let lo = |i: usize| moved.iter().map(|p| p[i]).fold(f64::MAX, f64::min);
         let hi = |i: usize| moved.iter().map(|p| p[i]).fold(f64::MIN, f64::max);
         assert!((lo(0) - 10.0).abs() < 1e-6 && (hi(0) - 610.0).abs() < 1e-6);
@@ -229,7 +233,7 @@ mod tests {
                 "inspect.measure" => Ok(json!({"bodies": a["bodies"].as_array().unwrap().iter().map(|n| json!({
                     "name": n, "material": "3/4 ACX Plywood", "bbox": {"min": [0, 0, 0], "max": [600, 300, 18]}})).collect::<Vec<_>>()})),
                 "model.mesh" => Ok(mesh.clone()),
-                "component.list" => Ok(json!({"components": []})),
+                "component.list" => Ok(json!({"components": [{"id": 0, "bodies": ["Top", "Deck"], "occurrences": []}]})),
                 _ => Ok(json!({})),
             }
         };
@@ -259,5 +263,38 @@ mod tests {
         };
         let e = entry(&json!({}), &mut run).unwrap_err();
         assert!(e.contains("earlier nest"), "{e}");
+    }
+}
+#[cfg(test)]
+mod frame_check {
+    use super::*;
+    fn l_board(turn_deg: f64, tilt: bool) -> Value {
+        // an L in x-y, 18 thick, turned about z, optionally stood up (y -> z)
+        let ring = [[0.0,0.0],[600.0,0.0],[600.0,200.0],[200.0,200.0],[200.0,450.0],[0.0,450.0]];
+        let (s,c) = turn_deg.to_radians().sin_cos();
+        let mut pos = Vec::new();
+        for z in [0.0, 18.0] { for p in ring { let (x,y) = (p[0]*c - p[1]*s + 37.0, p[0]*s + p[1]*c - 11.0);
+            let q = if tilt { [x, z, y] } else { [x, y, z] }; pos.push(json!(q)); } }
+        // fan triangles: L as 4 tris per face
+        let t = [[0,1,2],[0,2,3],[0,3,4],[0,4,5]];
+        let mut tri = Vec::new();
+        for f in t { tri.push(json!([f[0],f[2],f[1]])); tri.push(json!([6+f[0],6+f[1],6+f[2]])); }
+        json!({"positions": pos, "triangles": tri})
+    }
+    #[test]
+    fn frame_maps_mesh_points_onto_the_outline() {
+        for (deg, tilt, flip) in [(0.0,false,false),(30.0,false,false),(123.0,true,false),(0.0,false,true),(77.0,true,true)] {
+            let mesh = l_board(deg, tilt);
+            let mut laid = geom::lay(&mesh).unwrap();
+            if flip { geom::flip(&mut laid); }
+            let f = frame(&mesh, &laid);
+            let x = p3(&f["x"]).unwrap(); let y = p3(&f["y"]).unwrap(); let up = p3(&f["up"]).unwrap();
+            let (x0, y0, top) = (f["low"][0].as_f64().unwrap(), f["low"][1].as_f64().unwrap(), f["top"].as_f64().unwrap());
+            let pts: Vec<P3> = mesh["positions"].as_array().unwrap().iter().filter_map(p3).collect();
+            for o in &laid.flat.outline {
+                let hit = pts.iter().any(|&p| (dot(x,p)-x0-o[0]).abs() < 0.01 && (dot(y,p)-y0-o[1]).abs() < 0.01 && (top - dot(up,p)).abs() < 0.01);
+                assert!(hit, "deg {deg} tilt {tilt} flip {flip}: outline point {o:?} has no mesh point on the up face");
+            }
+        }
     }
 }
