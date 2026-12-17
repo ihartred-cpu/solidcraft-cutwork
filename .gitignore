@@ -1,3 +1,10 @@
 target/
 __pycache__/
 dist/
+# local safety copies made while editing; not source
+backup/
+*.tgz
+*.tar
+*.tmp
+*.pre-*
+*.before-*
