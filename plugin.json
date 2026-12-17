@@ -428,10 +428,15 @@
               "default": false
             },
             "worklist": {
-              "type": "boolean",
+              "type": "string",
               "title": "Worklist",
-              "description": "Also write a bSuite worklist (.wlist, named for the job) that loads every CIX in order, quantity 1 each.",
-              "default": true
+              "description": "Also write a worklist, named for the job, that loads every CIX in order, quantity 1 each. bwkl: as S2M writes it (what the shop loads today). wlist: the Rover's own worklist format. none: no worklist.",
+              "enum": [
+                "bwkl",
+                "wlist",
+                "none"
+              ],
+              "default": "bwkl"
             },
             "worklist_folder": {
               "type": "string",

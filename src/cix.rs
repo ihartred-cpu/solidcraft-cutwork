@@ -889,6 +889,40 @@ pub fn worklist(programs: &[(String, String)], folder: &str) -> String {
     x.replace('\n', "\r\n")
 }
 
+/// A material as S2M writes it in a worklist's Description: spaces and slashes to `_`.
+fn s2m_material(m: &str) -> String {
+    m.chars().map(|c| if c == ' ' || c == '/' || c == '\\' { '_' } else { c }).collect()
+}
+
+/// The worklist S2M writes beside its CIX files (`.bwkl`), which the shop loads on the Rover:
+/// one `ProgramWorklistItem` per CIX, in order, quantity 1, `File` the program's path on the
+/// machine's PC, its panel size from the file's `MAINDATA` and its material as S2M spells it.
+/// Every item carries the same ID, as S2M's do. ASCII XML, no BOM, CRLF, ending in a newline.
+pub fn bwkl(programs: &[(String, String)], folder: &str) -> String {
+    let mut folder = folder.trim().trim_start_matches("file:///").replace('/', "\\");
+    if !folder.is_empty() && !folder.ends_with('\\') {
+        folder.push('\\');
+    }
+    let mut x = String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Worklist Description=\"\">\n  <RowCollection>\n");
+    for (name, cix) in programs {
+        let _ = writeln!(
+            x,
+            "    <ProgramWorklistItem File=\"{}{}\" Quantity=\"1\" Counter=\"0\" ExecutionTime=\"--:--:--\" IsExecutionTimeDirty=\"true\" HashCode=\"\" Description=\"{}\" OriginId=\"-1\" ID=\"ca68af6b-43ec-486a-af61-f591dc6abcf9\" Label=\"\">\n      <Parameters>",
+            xml_attr(&folder), xml_attr(name), xml_attr(&s2m_material(&maindata(cix, "MATERIAL")))
+        );
+        for v in ["LPX", "LPY", "LPZ"] {
+            let _ = writeln!(
+                x,
+                "        <Parameter Name=\"{v}\" Value=\"{}\" Scope=\"P1001\" Type=\"System.String\" />",
+                xml_attr(&maindata(cix, v))
+            );
+        }
+        x.push_str("      </Parameters>\n    </ProgramWorklistItem>\n");
+    }
+    x.push_str("  </RowCollection>\n</Worklist>\n");
+    x.replace('\n', "\r\n")
+}
+
 /// A thickness for a file name: `18`, `18.5`.
 fn num_short(v: f64) -> String {
     let s = format!("{v:.2}");
@@ -1237,5 +1271,23 @@ mod tests {
         let ids: Vec<&str> = x.split("CadProgramWorklistItem Id=\"").skip(1).map(|r| &r[..36]).collect();
         assert!(ids[0] != ids[1] && ids.iter().all(|i| i.as_bytes()[14] == b'4' && i.matches('-').count() == 4));
         assert!(x.ends_with("</Items>\r\n  <Variables />\r\n</Worklist>"), "no newline at the end, as the Rover writes it");
+    }
+
+    #[test]
+    fn a_bwkl_is_what_s2m_writes() {
+        let mut p = dado(6.731);
+        p["material"] = json!("3/4 THK (.73) Prefinished Ply");
+        let (cix, _) = panel_cix(&p, &shop());
+        let x = bwkl(&[("R620101N.cix".into(), cix.clone()), ("R620102N.cix".into(), cix)], WORKLIST_FOLDER);
+        let want = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<Worklist Description=\"\">\r\n  <RowCollection>\r\n    \
+<ProgramWorklistItem File=\"C:\\WNC\\home\\d_xnc\\P_P\\R620101N.cix\" Quantity=\"1\" Counter=\"0\" ExecutionTime=\"--:--:--\" \
+IsExecutionTimeDirty=\"true\" HashCode=\"\" Description=\"3_4_THK_(.73)_Prefinished_Ply\" OriginId=\"-1\" \
+ID=\"ca68af6b-43ec-486a-af61-f591dc6abcf9\" Label=\"\">\r\n      <Parameters>\r\n        \
+<Parameter Name=\"LPX\" Value=\"762.0000\" Scope=\"P1001\" Type=\"System.String\" />\r\n        \
+<Parameter Name=\"LPY\" Value=\"584.2000\" Scope=\"P1001\" Type=\"System.String\" />\r\n        \
+<Parameter Name=\"LPZ\" Value=\"19.0500\" Scope=\"P1001\" Type=\"System.String\" />\r\n      </Parameters>\r\n    </ProgramWorklistItem>\r\n";
+        assert!(x.starts_with(want), "{x}");
+        assert_eq!(x.matches("<ProgramWorklistItem ").count(), 2);
+        assert!(x.ends_with("    </ProgramWorklistItem>\r\n  </RowCollection>\r\n</Worklist>\r\n"));
     }
 }
