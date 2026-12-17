@@ -6,7 +6,7 @@
   "version": "0.2.0",
   "licence": "MIT",
   "min_app_version": "0.65.0",
-  "summary": "Lays cabinet panels flat, nests them on sheets in the model and writes Biesse CIX with a worklist. CIX not yet proven on a machine: simulate first.",
+  "summary": "Lays Woodwork cabinet panels flat, nests them on sheets in the model and writes Biesse CIX with a worklist. CIX not yet proven on a machine: simulate first.",
   "description": "README.md",
   "category": "productivity",
   "tags": [
