@@ -4,12 +4,36 @@ SolidCraft plugins that take the cabinets built with the Woodwork plugin (or blo
 
 | Plugin | Zip | What it adds |
 |---|---|---|
-| **Layflat Nest** (`layflat-nest`) | `dist/layflat-nest-0.1.0.zip` | Commands: **Cut body along section lines**, **List panels**, **Lay panels flat**, **Nest panels on sheets**, **Write CIX files**, under **Plugins › Layflat Nest** and in one **Layflat** dropdown on the ribbon |
+| **Layflat Nest** (`layflat-nest`) | `dist/layflat-nest-0.1.0.zip` | Commands: **Cut body along section lines**, **List panels**, **Lay panels flat**, **Nest panels on sheets**, **Nest parts onto sheets in the model**, **Write CIX files**, under **Plugins › Layflat Nest** and in one **Layflat** dropdown on the ribbon |
 | **Layflat CIX** (`layflat-cix`) | `dist/layflat-cix-0.1.0.zip` | An exporter: **Biesse CIX** (a zip of CIX programs, operator nest sheets and part labels). No longer needed: **Write CIX files** in Layflat Nest does the same into a folder |
 
 The exporter had to be a plugin of its own because a SolidCraft plugin can only have one kind of entry: commands, importers or exporters. **Write CIX files** writes the same files as a command, so the exporter is no longer needed. Both share the same Rust code. `cix-export/` is only a thin wasm wrapper around `src/cix.rs`.
 
-Hardware (bodies named `HW ...`) and Woodwork face frame parts (`... Face frame ...`) are left out. Face frames are solid wood cut on the saw, so they are never put on a sheet.
+Hardware (bodies named `HW ...`) and Woodwork face frame parts (`... Face frame ...`) are left out. Face frames are solid wood cut on the saw, so they are never put on a sheet. Copies made by **Nest parts onto sheets in the model** (`NEST ...`) are left out too.
+
+![The Layflat dropdown on the ribbon](docs/images/ribbon.png)
+
+## What it does
+
+1. **Lay panels flat.** Each board is laid with its long side along x. The face with most of the drilling goes up, and a mitred board's show face goes down for the V-bit. It reads bores, grooves, countersinks, cut-outs and mitred ends from the board's own shape.
+2. **Nest.** Boards are grouped by material and thickness and nested on sheets, 4 x 8 ft by default. Every material is treated as grained, so parts keep their grain along the sheet.
+3. **See the nest in the model.** As in PYTHA, each sheet is drawn below the model with its material written over it, and a copy of every part lies on it where it will be cut.
+4. **Write CIX files.** One Biesse CIX per sheet, with an S2M-style `.bwkl` worklist that loads them in order. It also writes the operator's nest sheets, part labels and a `report.txt` of everything it left out.
+
+![A run of base cabinets nested on 4 x 8 sheets below the model](docs/images/nest-in-model.png)
+
+### Kept safe for the machine
+
+These were fixed after a review of a real cabinet run (December 2026):
+
+- **Countersunk holes** are not routed out as cut-outs. The hole under the countersink goes through, and the countersink is listed in `report.txt`, since there is no countersink tool.
+- **Grooves narrower than the main router** (the 1/4 in + 0.015 back dado) are cut with a smaller router in side-by-side passes. A groove narrower than every named router is left out and flagged `NOT CUT`. It is never cut wider than drawn.
+- **Mitred ends** (the toe kick skin) are cut with a V-bit pass before the outlines, show face down. With no V tool named, or when the V-bit would reach a neighbouring part, the end is routed square and flagged.
+- **7 mm Confirmat holes** are drilled with the 8 mm bit (`bore_map` `7=8`), since there is no 7 mm drill on the CNC.
+
+Nothing it writes has run on the machine yet. Run every file through bSuite simulation first. S2M is still the production route.
+
+![report.txt after a run, with what was left out](docs/images/report.png)
 
 ## Build
 
@@ -79,6 +103,9 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`...,
 It nests as **Nest panels on sheets** does, then draws the nest in the design, as PYTHA does. Each sheet is a sketch (`NEST Sheet 01`) on the XY plane below the model: the sheet's outline with its number, material, thickness and part count written over it. A copy of each part (`NEST S01 <part>`) is laid flat on its sheet where the nest put it, face up as it will be cut. The originals don't move. Lay flat and nest skip `NEST` bodies, and the command refuses to run while an earlier nest is still in the design. Delete the `NEST` bodies and sketches first. One run may send 256 app commands: each sheet takes 4 and each part 1.
 
 **Write CIX files** (`cix`): the `nest` inputs, plus the export inputs below, and:
+
+![The Write CIX files form with the shop's defaults](docs/images/cix-form.png)
+
 - `zip`, default false: write one `cix.zip` instead of separate files.
 - `worklist`, default `bwkl`: also write a worklist named for the job (`<job>.bwkl`, or `worklist.bwkl`) that loads every CIX in order, quantity 1 each. `bwkl` matches what S2M writes and the shop loads today. `wlist` is the Rover's own format, as in its `p_p/dstn` folder. `none` writes no worklist.
 - `worklist_folder`, default `C:/WNC/home/d_xnc/P_P/`: where the CIX files are copied on the machine's PC. Each worklist item points there.
