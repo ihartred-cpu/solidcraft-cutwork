@@ -31,23 +31,17 @@ pub fn frame(mesh: &Value, laid: &geom::Laid) -> Value {
            "low": [low(laid.x_axis), low(laid.y_axis)], "top": top})
 }
 
-/// The rigid move, rows of a 3 × 4 matrix, that takes a part from where it is in the design to
-/// where the nest put it: lying flat on the sheet whose corner is `corner` (world), its up face at
-/// the sheet's `thickness`. It is given in the part's own component's frame, which is how
-/// SolidCraft reads a move a plugin sends (a world move is only mapped for the outermost command):
-/// with the component placed at `P`, the move is `P⁻¹ · S`, where `S` takes a point of the mesh
-/// (component-local) to the sheet. None when the part has no frame or placement, or the move
-/// would mirror it.
+/// The rigid move, rows of a 3 × 4 matrix, that takes a part's copy to where the nest put it:
+/// lying flat on the sheet whose corner is `corner` (world), its up face at the sheet's
+/// `thickness`. Measured in SolidCraft 0.66 on a Woodwork kitchen (2026-12-17): a copy a plugin
+/// makes with `solid.move` lands in the design itself, built from the body's component-local
+/// geometry, and the move is then applied to that. So the move is `S`, which takes a point of the
+/// mesh (component-local) straight to the sheet; the component's own placement plays no part.
+/// None when the part has no frame, or the move would mirror it.
 pub fn part_move(panel: &Value, pl: &nest::Placement, corner: [f64; 2], thickness: f64) -> Option<[[f64; 4]; 3]> {
     let f = &panel["frame"];
     let (x, y, up) = (p3(&f["x"])?, p3(&f["y"])?, p3(&f["up"])?);
     let (x0, y0, top) = (f["low"][0].as_f64()?, f["low"][1].as_f64()?, f["top"].as_f64()?);
-    let place = &panel["place"];
-    if place.is_null() {
-        return None;
-    }
-    let turn: [P3; 3] = [p3(&place["turn"][0])?, p3(&place["turn"][1])?, p3(&place["turn"][2])?];
-    let shift = p3(&place["shift"])?;
     // S: a mesh point p to the sheet, as rows (direction, constant)
     let o = nest::to_sheet(pl, [0.0, 0.0]);
     let ex = nest::to_sheet(pl, [1.0, 0.0]);
@@ -58,14 +52,7 @@ pub fn part_move(panel: &Value, pl: &nest::Placement, corner: [f64; 2], thicknes
         [d[0], d[1], d[2], a[i][0] * -x0 + a[i][1] * -y0 + o[i] + off]
     };
     // the up face lands at the sheet's thickness, the board below it
-    let sm = [srow(0, corner[0]), srow(1, corner[1]), [up[0], up[1], up[2], thickness - top]];
-    // P⁻¹ · S: turnᵀ · (S(p) − shift)
-    let mut m = [[0.0; 4]; 3];
-    for (i, row) in m.iter_mut().enumerate() {
-        for (j, cell) in row.iter_mut().enumerate() {
-            *cell = (0..3).map(|k| turn[k][i] * (sm[k][j] - if j == 3 { shift[k] } else { 0.0 })).sum();
-        }
-    }
+    let m = [srow(0, corner[0]), srow(1, corner[1]), [up[0], up[1], up[2], thickness - top]];
     let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
     ((det - 1.0).abs() < 1e-6).then_some(m)
@@ -136,7 +123,7 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
             let Some(panel) = panels.iter().find(|p| p["name"] == pl.id.as_str()) else { continue };
             let copy = format!("{PREFIX}S{index:02} {}", pl.id);
             let Some(m) = part_move(panel, &pl, corner, t) else {
-                warnings.push(format!("{}: its place in the design is not known (its component is placed more than once?): not copied", pl.id));
+                warnings.push(format!("{}: it could not be laid flat without mirroring it: not copied", pl.id));
                 continue;
             };
             match run("solid.move", json!({"bodies": [pl.id], "copy": true, "matrix": m, "tolerance": 1e-6, "body_name": copy})) {
@@ -212,9 +199,9 @@ mod tests {
         let panel = json!({"frame": frame(&mesh, &laid), "place": place});
         let pl = nest::Placement { id: "B".into(), x: 10.0, y: 10.0, rotation: 0, length: 600.0, width: 300.0, origin: [0.0, 0.0] };
         let m = part_move(&panel, &pl, [0.0, 0.0], 18.0).unwrap();
-        // the move acts in the component's frame; the component's placement then puts it in the world
-        let world = |p: P3| [-p[1] + 5000.0, p[0] + 200.0, p[2] + 900.0];
-        let moved: Vec<P3> = mesh["positions"].as_array().unwrap().iter().map(|p| world(apply(&m, p3(p).unwrap()))).collect();
+        // the copy is built from the component-local mesh in the design itself, then moved: the
+        // component's placement does not count
+        let moved: Vec<P3> = mesh["positions"].as_array().unwrap().iter().map(|p| apply(&m, p3(p).unwrap())).collect();
         let lo = |i: usize| moved.iter().map(|p| p[i]).fold(f64::MAX, f64::min);
         let hi = |i: usize| moved.iter().map(|p| p[i]).fold(f64::MIN, f64::max);
         assert!((lo(0) - 10.0).abs() < 1e-6 && (hi(0) - 610.0).abs() < 1e-6);
