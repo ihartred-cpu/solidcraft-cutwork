@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent
 PKG = ROOT / "dist" / "layflat-nest"
-ICONS = ("panels.svg", "layflat.svg", "nest.svg")  # named by x-solidcraft-icon in plugin.json
+ICONS = ("section.svg", "panels.svg", "layflat.svg", "nest.svg", "cix.svg")  # named by x-solidcraft-icon in plugin.json
 os.environ["PATH"] += os.pathsep + str(Path.home() / ".cargo" / "bin")
 CLI = os.environ.get("SOLIDCRAFT_CLI") or shutil.which("solidcraft-cli") or r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
 

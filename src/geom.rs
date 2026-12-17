@@ -48,6 +48,9 @@ pub struct Laid {
     /// The directions of the panel's x and y in the mesh's own axes (unit vectors).
     pub x_axis: P3,
     pub y_axis: P3,
+    /// The way the face lying up looks, in the mesh's own axes (unit vector): the reference
+    /// face's outward direction, or the back's once turned over.
+    pub up: P3,
     pub ops: Vec<Op>,
     pub warnings: Vec<String>,
 }
@@ -724,7 +727,7 @@ pub fn lay(mesh: &Value) -> Result<Laid, String> {
         [0, 1, 2].map(|i| c[0] * p.u[i] + c[1] * p.v[i])
     };
     let (x_axis, y_axis) = (mix(0), mix(1));
-    Ok(Laid { flat, x_axis, y_axis, ops, warnings })
+    Ok(Laid { flat, x_axis, y_axis, up: p.up, ops, warnings })
 }
 
 /// How many cuts open on the reference face and how many on the back face (edge cuts are
@@ -749,7 +752,7 @@ pub fn auto_flip(laid: &Laid) -> (bool, Option<String>) {
     let under = if flipped { top } else { back };
     let note = format!(
         "face up is a guess: the groove side is up and {under} cut(s) are left underneath; \
-         set face_up to change it"
+         pick its up face or set face_up to change it"
     );
     (flipped, Some(note))
 }
@@ -763,6 +766,7 @@ pub fn flip(laid: &mut Laid) {
     let mz = |z: f64| round3(t - z);
     let mp = |q: &P2| [q[0], my(q[1])];
     laid.y_axis = laid.y_axis.map(|c| -c + 0.0);
+    laid.up = laid.up.map(|c| -c + 0.0);
     laid.flat.outline = laid.flat.outline.iter().rev().map(mp).collect();
     laid.flat.holes = laid
         .flat

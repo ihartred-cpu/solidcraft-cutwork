@@ -345,8 +345,8 @@ pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Resu
     let mut placed = Vec::new();
     for v in sheet["parts"].as_array().into_iter().flatten() {
         let pl = placement(v).ok_or_else(|| format!("a part on the sheet is not a placement: {v}"))?;
-        if pl.rotation != 0 && pl.rotation != 90 {
-            return Err(format!("`{}` is turned {}°: only 0 and 90 are written", pl.id, pl.rotation));
+        if ![0, 90, 180, 270].contains(&pl.rotation) {
+            return Err(format!("`{}` is turned {}°: only 0, 90, 180 and 270 are written", pl.id, pl.rotation));
         }
         let panel = panels
             .iter()
@@ -368,7 +368,7 @@ pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Resu
 }
 
 /// A file name the machine's PC takes: letters, digits, `-` and `_`.
-fn file_stem(name: &str) -> String {
+pub(crate) fn file_stem(name: &str) -> String {
     let s: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
@@ -391,6 +391,12 @@ fn unique(stem: String, taken: &mut Vec<String>) -> String {
 /// (`layout` `sheets`, one CIX per sheet), or lays them flat only (`panels`, one CIX per panel),
 /// and zips the files with `report.txt`.
 pub fn export(options: &Value, run: crate::Run) -> Result<Vec<u8>, String> {
+    Ok(zip(&files(options, run)?))
+}
+
+/// What `export` zips, as (file name, bytes): the CIX files, the paperwork and `report.txt`.
+/// The command plugin's `cix` entry writes them straight into its output folder.
+pub fn files(options: &Value, run: crate::Run) -> Result<Vec<(String, Vec<u8>)>, String> {
     let layout = options["layout"].as_str().unwrap_or("sheets");
     let opts = Opts {
         router_tool: options["router_tool"].as_str().unwrap_or("").trim().to_string(),
@@ -487,7 +493,7 @@ pub fn export(options: &Value, run: crate::Run) -> Result<Vec<u8>, String> {
         files.push(("labels.html".into(), crate::paper::labels(&labels, &panels, &paper_opts).into_bytes()));
     }
     files.push(("report.txt".into(), report.into_bytes()));
-    Ok(zip(&files))
+    Ok(files)
 }
 
 /// A thickness for a file name: `18`, `18.5`.

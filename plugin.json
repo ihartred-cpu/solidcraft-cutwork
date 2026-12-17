@@ -7,8 +7,56 @@
     "commands@0.2"
   ],
   "runtime": {
+    "ribbon_groups": [
+      {
+        "label": "Layflat",
+        "icon": "icons/layflat.svg",
+        "entries": [
+          "section",
+          "panels",
+          "layflat",
+          "nest",
+          "cix"
+        ]
+      }
+    ],
     "module": "layflat-nest.wasm",
     "entries": [
+      {
+        "name": "section",
+        "effect": "edit",
+        "slots": [
+          {
+            "kind": "menu",
+            "name": "Cut body along section lines"
+          }
+        ],
+        "input_schema": {
+          "x-solidcraft-icon": "icons/section.svg",
+          "type": "object",
+          "required": [],
+          "properties": {
+            "sketch": {
+              "type": "string",
+              "title": "Sketch",
+              "description": "The sketch with the section lines, by name. Empty uses the sketch being edited. Each chain of joined lines cuts right through every body it is drawn over; construction lines are left out.",
+              "default": ""
+            },
+            "match": {
+              "type": "string",
+              "title": "Name contains",
+              "description": "Only cut bodies whose name contains this text. Empty cuts every body the lines are drawn over.",
+              "default": ""
+            },
+            "extend": {
+              "type": "boolean",
+              "title": "Extend lines",
+              "description": "Continue each line past its ends along its direction, so a line that stops short still cuts right across. Off: a line must reach the edge, or another line that has cut, since an end carried on also cuts pieces it was never drawn over.",
+              "default": false
+            }
+          }
+        }
+      },
       {
         "name": "panels",
         "effect": "read",
@@ -70,6 +118,17 @@
                 "back"
               ],
               "default": "auto"
+            },
+            "up_faces": {
+              "type": "array",
+              "title": "Faces up",
+              "description": "Click the face that should lie up on the machine, one per board. Boards with no pick follow Face up.",
+              "x-solidcraft-selection": {
+                "version": 1,
+                "accept": [
+                  "face"
+                ]
+              }
             }
           }
         }
@@ -113,6 +172,17 @@
               ],
               "default": "auto"
             },
+            "up_faces": {
+              "type": "array",
+              "title": "Faces up",
+              "description": "Click the face that should lie up on the machine, one per board. Boards with no pick follow Face up.",
+              "x-solidcraft-selection": {
+                "version": 1,
+                "accept": [
+                  "face"
+                ]
+              }
+            },
             "sheet_length": {
               "type": "number",
               "title": "Sheet length",
@@ -150,6 +220,178 @@
               "title": "Turn parts",
               "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
               "default": true
+            },
+            "true_shape": {
+              "type": "boolean",
+              "title": "True-shape nesting",
+              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
+              "default": true
+            }
+          }
+        }
+      },
+      {
+        "name": "cix",
+        "effect": "edit",
+        "slots": [
+          {
+            "kind": "menu",
+            "name": "Write CIX files"
+          }
+        ],
+        "input_schema": {
+          "x-solidcraft-icon": "icons/cix.svg",
+          "type": "object",
+          "description": "Writes a Biesse CIX per sheet (or per panel), the shop paperwork and report.txt straight into the output folder chosen when the plugin was installed.",
+          "required": [],
+          "properties": {
+            "layout": {
+              "type": "string",
+              "title": "Files",
+              "description": "sheets: the panels nested, one CIX per sheet with every outline routed. panels: one CIX per panel, cut to size, for the machine's own nesting.",
+              "enum": [
+                "sheets",
+                "panels"
+              ],
+              "default": "sheets"
+            },
+            "router_tool": {
+              "type": "string",
+              "title": "Router tool",
+              "description": "The router's name in the machine's tool table (TNM). Empty leaves it out.",
+              "default": ""
+            },
+            "router_dia": {
+              "type": "number",
+              "title": "Router diameter",
+              "description": "In mm. A groove no wider than this is one pass down its middle.",
+              "default": 12,
+              "minimum": 1,
+              "maximum": 50
+            },
+            "match": {
+              "type": "string",
+              "title": "Name contains",
+              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
+              "default": ""
+            },
+            "tolerance": {
+              "type": "number",
+              "title": "Curve tolerance",
+              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
+              "default": 0.05,
+              "minimum": 0.01,
+              "maximum": 10
+            },
+            "face_up": {
+              "type": "string",
+              "title": "Face up",
+              "description": "Which face lies up on the machine. auto turns each board so the face with most of its drilling is up; ref and back force the larger or the other face.",
+              "enum": [
+                "auto",
+                "ref",
+                "back"
+              ],
+              "default": "auto"
+            },
+            "up_faces": {
+              "type": "array",
+              "title": "Faces up",
+              "description": "Click the face that should lie up on the machine, one per board. Boards with no pick follow Face up.",
+              "x-solidcraft-selection": {
+                "version": 1,
+                "accept": [
+                  "face"
+                ]
+              }
+            },
+            "sheet_length": {
+              "type": "number",
+              "title": "Sheet length",
+              "description": "The sheet's side along its grain, in mm.",
+              "default": 2800,
+              "minimum": 100,
+              "maximum": 10000
+            },
+            "sheet_width": {
+              "type": "number",
+              "title": "Sheet width",
+              "description": "The sheet's side across its grain, in mm.",
+              "default": 2070,
+              "minimum": 100,
+              "maximum": 10000
+            },
+            "margin": {
+              "type": "number",
+              "title": "Edge trim",
+              "description": "Kept clear at every edge of the sheet, in mm.",
+              "default": 10,
+              "minimum": 0,
+              "maximum": 200
+            },
+            "spacing": {
+              "type": "number",
+              "title": "Part spacing",
+              "description": "The gap between parts, in mm: the cutter's diameter for a router, the kerf for a saw.",
+              "default": 12,
+              "minimum": 0,
+              "maximum": 50
+            },
+            "rotate": {
+              "type": "boolean",
+              "title": "Turn parts",
+              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
+              "default": true
+            },
+            "true_shape": {
+              "type": "boolean",
+              "title": "True-shape nesting",
+              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
+              "default": true
+            },
+            "paperwork": {
+              "type": "boolean",
+              "title": "Shop paperwork",
+              "description": "Write nest_sheets.html (one page per sheet for the CNC operator: program #, layout, parts list) and labels.html (a label per part) beside the CIX files. Open them in a browser to print.",
+              "default": true
+            },
+            "units": {
+              "type": "string",
+              "title": "Paperwork units",
+              "description": "Sizes on the nest sheets and labels: in (fractions to 1/32) or mm. The CIX files are always mm.",
+              "enum": [
+                "in",
+                "mm"
+              ],
+              "default": "in"
+            },
+            "job": {
+              "type": "string",
+              "title": "Job",
+              "description": "Job name or number: it leads every file name (Smith_12_Sheet01_MDF_18.cix) and is printed on every nest sheet and label. Empty leaves it off.",
+              "default": ""
+            },
+            "label_width": {
+              "type": "number",
+              "title": "Label width",
+              "description": "In inches.",
+              "default": 2,
+              "minimum": 0.75,
+              "maximum": 8
+            },
+            "label_height": {
+              "type": "number",
+              "title": "Label height",
+              "description": "In inches.",
+              "default": 2,
+              "minimum": 0.75,
+              "maximum": 8
+            },
+            "zip": {
+              "type": "boolean",
+              "title": "One zip",
+              "description": "Write everything as one zip instead of separate files.",
+              "default": false
             }
           }
         }
@@ -158,14 +400,25 @@
     "commands": [
       "inspect.measure",
       "model.mesh",
-      "component.list"
+      "component.list",
+      "sketch.inspect",
+      "solid.split_body",
+      "body.rename",
+      "sheet.measure_body",
+      "model.faces"
     ],
     "permissions": {
-      "clock": true
+      "clock": true,
+      "files": [
+        {
+          "name": "output",
+          "write": true
+        }
+      ]
     },
     "limits": {
       "fuel": 20000000000,
-      "memory_mib": 64,
+      "memory_mib": 128,
       "deadline_ms": 30000
     }
   }

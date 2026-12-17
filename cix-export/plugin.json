@@ -114,6 +114,12 @@
               "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
               "default": true
             },
+            "true_shape": {
+              "type": "boolean",
+              "title": "True-shape nesting",
+              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
+              "default": true
+            },
             "paperwork": {
               "type": "boolean",
               "title": "Shop paperwork",

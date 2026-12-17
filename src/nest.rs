@@ -1,11 +1,14 @@
-//! Rectangular nesting: the laid-flat panels packed onto sheets by their boxes (MaxRects, best
-//! short side fit), kept `spacing` apart (the cutter's diameter) and inside the sheet's `margin`.
-//! The sheet's grain runs along its length (x). A part whose grain must not turn keeps it along
-//! the sheet's length; any other part may be turned 90°. A curved part nests by its box.
+//! Nesting: the laid-flat panels packed onto sheets, kept `spacing` apart (the cutter's diameter)
+//! and inside the sheet's `margin`. The sheet's grain runs along its length (x). A part whose
+//! grain must not turn keeps it along the sheet's length; any other part may be turned 90°.
+//!
+//! Rectangular parts nest by their boxes (MaxRects, best short side fit). A group with a shaped or
+//! curved part is also nested by true shape (`shape`), and the better of the two is kept.
 //!
 //! A placement says where a part's box lands: `(x, y)` is the sheet corner of the part's footprint
-//! and `rotation` 0 or 90 (counter-clockwise). `to_sheet` maps a point of the part's laid-flat
-//! frame onto the sheet, for the CIX writer.
+//! and `rotation` 0, 90, 180 or 270 (counter-clockwise; 180 and 270 only from true-shape
+//! nesting, where a part may turn half way round and keep its grain). `to_sheet` maps a point of
+//! the part's laid-flat frame onto the sheet, for the CIX writer.
 
 use serde_json::{json, Value};
 
@@ -61,14 +64,14 @@ pub struct Nesting {
 }
 
 /// A point of a part, in its laid-flat frame, on the sheet.
-#[allow(dead_code)] // for the CIX writer
 pub fn to_sheet(pl: &Placement, p: [f64; 2]) -> [f64; 2] {
     let (u, v) = (p[0] - pl.origin[0], p[1] - pl.origin[1]);
-    if pl.rotation == 90 {
-        // turned counter-clockwise: (u, v) -> (-v, u), then back onto the footprint
-        [pl.x + pl.length - v, pl.y + u]
-    } else {
-        [pl.x + u, pl.y + v]
+    // turned counter-clockwise about the box corner, then back onto the footprint
+    match pl.rotation % 360 {
+        90 => [pl.x + pl.length - v, pl.y + u],
+        180 => [pl.x + pl.length - u, pl.y + pl.width - v],
+        270 => [pl.x + v, pl.y + pl.width - u],
+        _ => [pl.x + u, pl.y + v],
     }
 }
 
@@ -236,9 +239,11 @@ fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
-/// A laid panel as a part: its outline's box (or its `size`), the corner of that box, and how it
-/// may turn; with a warning when its grain is locked but not square to it.
-fn part_of(panel: &Value, rotate: bool) -> Option<(Part, [f64; 2], Option<String>)> {
+/// A laid panel as a part: its outline's box (or its `size`), the corner of that box, its outline
+/// (empty when it has none), and how it may turn; with a warning when its grain is locked but not
+/// square to it.
+#[allow(clippy::type_complexity)]
+fn part_of(panel: &Value, rotate: bool) -> Option<(Part, [f64; 2], Vec<[f64; 2]>, Option<String>)> {
     let id = panel["name"].as_str()?.to_string();
     let pts: Vec<[f64; 2]> = (panel["outline"].as_array().into_iter().flatten())
         .filter_map(|q| Some([q[0].as_f64()?, q[1].as_f64()?]))
@@ -261,23 +266,36 @@ fn part_of(panel: &Value, rotate: bool) -> Option<(Part, [f64; 2], Option<String
         (false, _) if rotate => Turn::Free,
         (false, _) => Turn::Along,
     };
-    Some((Part { id, length, width, turn }, origin, warning))
+    let outline = if pts.len() >= 3 { pts } else { Vec::new() };
+    Some((Part { id, length, width, turn }, origin, outline, warning))
+}
+
+/// The part's own area: its outline's, or its box's when it has none.
+fn area_of(part: &Part, outline: &[[f64; 2]]) -> f64 {
+    if outline.len() >= 3 {
+        crate::shape::area2(outline).abs() / 2.0
+    } else {
+        part.length * part.width
+    }
 }
 
 /// Nests `layflat`'s output: its panels grouped by material and thickness, each group on its own
-/// sheets. The laid panels come back too, so one run gives a CIX writer all it needs.
-pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool) -> Value {
+/// sheets. A group with a shaped part is nested both by boxes and by true shape (when
+/// `true_shape`), and the better is kept. The laid panels come back too, so one run gives a CIX
+/// writer all it needs.
+pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool) -> Value {
     struct Group {
         material: Value,
         thickness: f64,
         parts: Vec<Part>,
+        outlines: Vec<Vec<[f64; 2]>>,
         origins: Vec<(String, [f64; 2])>,
     }
     let mut groups: Vec<Group> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut unplaced: Vec<Value> = Vec::new();
     for panel in laid["panels"].as_array().into_iter().flatten() {
-        let Some((part, origin, warning)) = part_of(panel, rotate) else {
+        let Some((part, origin, outline, warning)) = part_of(panel, rotate) else {
             unplaced.push(json!({"id": panel["name"], "reason": "the panel has no outline or size"}));
             continue;
         };
@@ -288,22 +306,53 @@ pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool) -> Value {
         let g = match at {
             Some(i) => &mut groups[i],
             None => {
-                groups.push(Group { material, thickness, parts: Vec::new(), origins: Vec::new() });
+                groups.push(Group { material, thickness, parts: Vec::new(), outlines: Vec::new(), origins: Vec::new() });
                 groups.last_mut().unwrap()
             }
         };
         g.origins.push((part.id.clone(), origin));
+        g.outlines.push(outline);
         g.parts.push(part);
     }
     let area = sheet.length * sheet.width;
     let mut sheets: Vec<Value> = Vec::new();
+    let mut shaped_groups = 0;
     for g in &groups {
-        let n = nest(&g.parts, sheet);
-        for (id, why) in n.unplaced {
+        let boxes = nest(&g.parts, sheet);
+        let (mut placed_sheets, mut left) = (boxes.sheets, boxes.unplaced);
+        // a part is shaped when its outline fills less of its box than a rectangle does
+        let shaped = g.parts.iter().zip(&g.outlines).any(|(p, o)| o.len() >= 3 && area_of(p, o) < 0.999 * p.length * p.width);
+        if true_shape && shaped {
+            let shapes: Vec<crate::shape::ShapePart> = g
+                .parts
+                .iter()
+                .zip(&g.outlines)
+                .map(|(p, o)| {
+                    let outline = if o.len() >= 3 { o.clone() } else { vec![[0.0, 0.0], [p.length, 0.0], [p.length, p.width], [0.0, p.width]] };
+                    crate::shape::ShapePart { id: p.id.clone(), outline, turn: p.turn }
+                })
+                .collect();
+            match crate::shape::nest(&shapes, sheet) {
+                Ok(n) if crate::shape::cost(&n.sheets, n.unplaced.len()) < crate::shape::cost(&placed_sheets, left.len()) => {
+                    shaped_groups += 1;
+                    placed_sheets = n.sheets;
+                    left = n.unplaced;
+                }
+                Ok(_) => {}
+                Err(e) => warnings.push(format!("true-shape nesting failed its check ({e}): nested by boxes")),
+            }
+        }
+        for (id, why) in left {
             unplaced.push(json!({"id": id, "material": g.material, "thickness": g.thickness, "reason": why}));
         }
-        for placed in n.sheets {
-            let used: f64 = placed.iter().map(|p| p.length * p.width).sum();
+        for placed in placed_sheets {
+            let used: f64 = placed
+                .iter()
+                .map(|p| {
+                    let k = g.parts.iter().position(|q| q.id == p.id);
+                    k.map_or(p.length * p.width, |k| area_of(&g.parts[k], &g.outlines[k]))
+                })
+                .sum();
             let parts: Vec<Value> = placed
                 .iter()
                 .map(|p| {
@@ -329,7 +378,7 @@ pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool) -> Value {
         "count": sheets.len(),
         "sheet": {"length": sheet.length, "width": sheet.width, "margin": sheet.margin,
                   "spacing": sheet.spacing, "grain": "x"},
-        "sheets": sheets, "unplaced": unplaced, "warnings": warnings,
+        "sheets": sheets, "unplaced": unplaced, "warnings": warnings, "true_shape_groups": shaped_groups,
         "panels": laid["panels"], "failed": laid["failed"], "message": message,
     })
 }
@@ -357,7 +406,8 @@ pub fn sheet_of(params: &Value) -> Result<Sheet, String> {
 pub fn entry(params: &Value, run: crate::Run) -> Result<Value, String> {
     let sheet = sheet_of(params)?;
     let laid = crate::layflat(params, run)?;
-    Ok(nest_layflat(&laid, &sheet, params["rotate"].as_bool().unwrap_or(true)))
+    let rotate = params["rotate"].as_bool().unwrap_or(true);
+    Ok(nest_layflat(&laid, &sheet, rotate, params["true_shape"].as_bool().unwrap_or(true)))
 }
 
 #[cfg(test)]
@@ -483,7 +533,7 @@ mod tests {
             {"name": "Back", "material": "MDF", "thickness": 6.0, "outline": sq(700.0, 560.0),
              "size": [700, 560], "grain": null, "no_turn": false}
         ], "failed": []});
-        let out = nest_layflat(&laid, &SHEET, true);
+        let out = nest_layflat(&laid, &SHEET, true, true);
         assert_eq!(out["count"], 2);
         assert_eq!(out["sheets"][0]["material"], "Oak");
         assert_eq!(out["sheets"][0]["parts"].as_array().unwrap().len(), 2);
@@ -509,6 +559,34 @@ mod tests {
         assert_eq!(out["count"], 1);
         let p = &out["sheets"][0]["parts"][0];
         assert_eq!((p["id"].clone(), p["x"].clone(), p["y"].clone()), (json!("Side"), json!(10.0), json!(10.0)));
+    }
+
+    #[test]
+    fn to_sheet_turns_a_point_half_and_three_quarters_round() {
+        let pl = Placement { id: "A".into(), x: 100.0, y: 50.0, rotation: 180, length: 600.0, width: 300.0, origin: [0.0, 0.0] };
+        assert_eq!(to_sheet(&pl, [0.0, 0.0]), [700.0, 350.0]);
+        assert_eq!(to_sheet(&pl, [600.0, 300.0]), [100.0, 50.0]);
+        let pl = Placement { rotation: 270, length: 300.0, width: 600.0, ..pl };
+        assert_eq!(to_sheet(&pl, [0.0, 0.0]), [100.0, 650.0]);
+        assert_eq!(to_sheet(&pl, [600.0, 300.0]), [400.0, 50.0]);
+    }
+
+    #[test]
+    fn shaped_parts_nest_by_their_outlines_unless_told_not_to() {
+        // two right triangles: one sheet by shape (one turned half round), two by boxes
+        let tri = json!([[0, 0], [1000, 0], [0, 600]]);
+        let laid = json!({"panels": [
+            {"name": "T1", "material": "MDF", "thickness": 18.0, "outline": tri, "grain": null, "no_turn": false},
+            {"name": "T2", "material": "MDF", "thickness": 18.0, "outline": tri, "grain": null, "no_turn": false}
+        ], "failed": []});
+        let sheet = Sheet { length: 1030.0, width: 620.0, margin: 0.0, spacing: 12.0 };
+        let out = nest_layflat(&laid, &sheet, true, true);
+        assert_eq!(out["count"], 1);
+        assert_eq!(out["true_shape_groups"], 1);
+        assert!((out["sheets"][0]["used"].as_f64().unwrap() - 600_000.0 / (1030.0 * 620.0)).abs() < 1e-3);
+        let off = nest_layflat(&laid, &sheet, true, false);
+        assert_eq!(off["count"], 2);
+        assert_eq!(off["true_shape_groups"], 0);
     }
 
     #[test]

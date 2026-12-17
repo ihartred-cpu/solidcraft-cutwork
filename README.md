@@ -1,13 +1,13 @@
 # Layflat Nest
 
-Two SolidCraft plugins that take the cabinets built with the Woodwork plugin through to the CNC:
+SolidCraft plugins that take the cabinets built with the Woodwork plugin (or blocks cut into boards along section lines) through to the CNC. Layflat Nest is all you need now; Layflat CIX is the older exporter, kept for now:
 
 | Plugin | Zip | What it adds |
 |---|---|---|
-| **Layflat Nest** (`layflat-nest`) | `dist/layflat-nest-0.1.0.zip` | Menu commands: **List panels**, **Lay panels flat**, **Nest panels on sheets** |
-| **Layflat CIX** (`layflat-cix`) | `dist/layflat-cix-0.1.0.zip` | An exporter: **Biesse CIX** (a zip of CIX programs, operator nest sheets and part labels) |
+| **Layflat Nest** (`layflat-nest`) | `dist/layflat-nest-0.1.0.zip` | Commands: **Cut body along section lines**, **List panels**, **Lay panels flat**, **Nest panels on sheets**, **Write CIX files**, under **Plugins › Layflat Nest** and in one **Layflat** dropdown on the ribbon |
+| **Layflat CIX** (`layflat-cix`) | `dist/layflat-cix-0.1.0.zip` | An exporter: **Biesse CIX** (a zip of CIX programs, operator nest sheets and part labels). No longer needed: **Write CIX files** in Layflat Nest does the same into a folder |
 
-They are two plugins because a SolidCraft plugin can only have one kind of entry: commands, importers or exporters. Both share the same Rust code. `cix-export/` is only a thin wasm wrapper around `src/cix.rs`.
+The exporter had to be a plugin of its own because a SolidCraft plugin can only have one kind of entry: commands, importers or exporters. **Write CIX files** writes the same files as a command, so the exporter is no longer needed. Both share the same Rust code. `cix-export/` is only a thin wasm wrapper around `src/cix.rs`.
 
 Hardware (bodies named `HW ...`) and Woodwork face frame parts (`... Face frame ...`) are left out. Face frames are solid wood cut on the saw, so they are never put on a sheet.
 
@@ -23,27 +23,38 @@ python build_cix.py    # same for dist/layflat-cix-0.1.0.zip
 
 `cargo test` runs on its own without SolidCraft, because every module is plain Rust over the app's JSON commands.
 
-Install both zips from `dist/` in SolidCraft. The CIX exporter needs nothing from the commands plugin at runtime, because it carries its own copy of the code.
+Install `dist/layflat-nest-0.1.0.zip` in SolidCraft and choose its **output** folder (where Write CIX files writes) when it asks. The Layflat CIX zip is optional: it carries its own copy of the code and needs nothing from Layflat Nest.
 
 ## Layout
 
 ```
-src/lib.rs     entries (panels, layflat, nest), hardware filter, wasm guest (feature "guest")
+src/lib.rs     entries (section, panels, layflat, nest, cix), hardware filter, wasm guest (feature "guest")
+src/section.rs section lines: cutting bodies into boards along sketch lines
 src/geom.rs    laying a panel's mesh flat: outline, holes, bores, pockets, face up
 src/role.rs    grain and edge banding from Woodwork's part names
-src/nest.rs    rectangular nesting (MaxRects, best short side fit)
+src/nest.rs    nesting by boxes (MaxRects, best short side fit), grouping, the nest entry
+src/shape.rs   true-shape nesting (no-fit polygons) for shaped and curved parts
 src/cix.rs     Biesse CIX writer (ported from the Fabex biesse_cix.py post)
 src/paper.rs   nest_sheets.html and labels.html
 cix-export/    the Layflat CIX plugin (own Cargo package, depends on this crate without "guest")
-icons/         64x64 SVG icons named by x-solidcraft-icon in the manifests
+icons/         64x64 SVG icons named by x-solidcraft-icon in the manifests (build.py and build_cix.py pack them)
 wit/           SolidCraft plugin interface
 ```
+
+The ribbon dropdown is `runtime.ribbon_groups` in `plugin.json`. A command you pin keeps its own button. Icons must use only absolute `M L C Q A Z` paths and SolidCraft's icon colours, or the app leaves them out without a message.
 
 `icons/face-frame.svg` is for the face frame option in the Woodwork fork. Nothing in this repo uses it.
 
 ## Commands and inputs
 
 All sizes are in mm unless the input says otherwise.
+
+**Cut body along section lines** (`section`, an `edit` entry)
+- `sketch`, default empty: the sketch holding the section lines, by name. Empty uses the sketch being edited. Each chain of joined lines, arcs or splines cuts right through every body it is drawn over, with SolidCraft's Split Body. Construction lines are left out.
+- `match`: only cut bodies whose name contains this text.
+- `extend` (**Extend lines**), default false: continue each line past its ends, so a line that stops short still cuts right across. Off, a line must reach the edge or another line that has cut, since a continued end can also cut pieces it was never drawn over.
+
+The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`..., along the sketch's x then y), keep its material, and are checked to be one even thickness. They are then ordinary panels for the commands below.
 
 **List panels** (`panels`)
 - `match`: only bodies whose name contains this text. Empty lists every body.
@@ -52,6 +63,7 @@ All sizes are in mm unless the input says otherwise.
 - `match`: as above.
 - `tolerance`, default 0.05: how closely curved edges and round holes are followed.
 - `face_up`, default `auto`. `auto` puts the face with most of the drilling up. `ref` forces the larger face up, and `back` forces the other face up.
+- `up_faces` (**Faces up**), optional: click the face that should lie up, one per board. A picked board ignores `face_up`. A pick on an edge or a curved face is ignored with a warning. Reads each picked body's faces with `model.faces`, so picked bodies count toward the 240-command limit.
 
 **Nest panels on sheets** (`nest`): the `layflat` inputs, plus:
 - `sheet_length`, default 2800: the sheet's side along its grain.
@@ -59,8 +71,14 @@ All sizes are in mm unless the input says otherwise.
 - `margin`, default 10: kept clear at every edge.
 - `spacing`, default 12: the gap between parts. Use the router's diameter, or the kerf for a saw.
 - `rotate`, default true: parts with no locked grain may turn 90°.
+- `true_shape`, default true: a group with a shaped or curved part is also nested by the parts' outlines, and the better of the two layouts is kept. Off nests every part by its box.
 
-**Biesse CIX** export: the `nest` inputs, plus:
+**Write CIX files** (`cix`): the `nest` inputs, plus the export inputs below, and:
+- `zip`, default false: write one `cix.zip` instead of separate files.
+
+It writes straight into the plugin's **output** folder, which you choose when you install the plugin (Preferences › Plugins). When `job` is set it leads every file name: `Smith_12_Sheet01_MDF_18.cix`, `Smith_12_report.txt`. It is an `edit` entry only because SolidCraft refuses file writes from `read` entries; it changes nothing in the design.
+
+**Biesse CIX** export (the older Layflat CIX plugin, still built by `build_cix.py`): the `nest` inputs, plus:
 - `layout`, default `sheets`. `sheets` writes one CIX per nested sheet with every outline routed. `panels` writes one CIX per panel, cut to size, for the machine's own nesting.
 - `router_tool`, default empty: the router's TNM name in the tool table. Empty leaves TNM out.
 - `router_dia`, default 12: a groove no wider than this is cut in one pass down its middle.
@@ -85,10 +103,10 @@ All sizes are in mm unless the input says otherwise.
 **nest** returns:
 - `count`.
 - `sheet`: `{length, width, margin, spacing, grain: "x"}`.
-- `sheets`: one entry per sheet with `{index, material, thickness, used, parts}`. Each part has `{id, x, y, rotation 0|90, length, width, origin}`.
-- `unplaced`, `warnings`, and the laid-flat `panels`.
+- `sheets`: one entry per sheet with `{index, material, thickness, used, parts}`. Each part has `{id, x, y, rotation 0|90|180|270, length, width, origin}`.
+- `unplaced`, `warnings`, `true_shape_groups` (how many groups kept the true-shape layout), and the laid-flat `panels`.
 
-Panels are grouped by material and thickness. The sheet's grain runs along its length. A grain-locked part keeps its grain along the sheet. A curved part nests by its bounding box. `(x, y)` is the sheet corner of the part's footprint, and `nest::to_sheet` maps part points onto the sheet.
+Panels are grouped by material and thickness. The sheet's grain runs along its length. A grain-locked part keeps its grain along the sheet. A group of plain rectangles nests by boxes. A group with a shaped or curved part is nested both by boxes and by true shape, and the layout with fewer sheets (then the longer offcut) is kept; true shape may turn a part 180° (grain kept) so an L or a triangle can tuck into another. Parts are not nested inside another part's cut-outs. `used` is the parts' own area over the sheet's. `(x, y)` is the sheet corner of the part's footprint (its box as it lies), and `nest::to_sheet` maps part points onto the sheet.
 
 **Biesse CIX** writes a zip that holds:
 - one `.cix` per sheet, or per panel;
@@ -111,4 +129,4 @@ Open the HTML files in a browser to print them.
 - **Stock size:** the 2800 × 2070 default is metric, but Woodwork parts are in inches. Confirm the shop's sheet size.
 - **Paperwork guesses:** Letter landscape nest sheets, 2 × 2 in labels, sizes length-first (grain direction first), sheet origin lower left, and program # = CIX file name. Confirm these with the shop.
 - **Woodwork settings** (sheet size, router) can't be read by an app command, so they are inputs here.
-- **Nesting is rectangular only.** True-shape nesting was left out on purpose.
+- **True-shape nesting** keeps parts at least `spacing` apart by their exact outlines (each layout is checked before it is used; a failed check falls back to boxes with a warning). Curved outlines are thinned by up to 0.25 mm for speed, and that much is added to the gap. It does not nest small parts inside another part's cut-outs yet.

@@ -6,6 +6,8 @@ mod geom;
 mod nest;
 pub mod paper;
 mod role;
+mod section;
+mod shape;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -192,6 +194,54 @@ fn body_turns<'a>(list: &'a Value) -> HashMap<String, role::Turn> {
     out
 }
 
+/// The faces picked to lie up (`up_faces`, selection references `{type: face, body, index}`),
+/// as each picked body's face normal, read with `model.faces`. A pick that is not a flat face,
+/// or names a body twice, says why instead. Only bodies in `keep` are looked at.
+fn up_picks(params: &Value, keep: &[String], run: Run) -> Result<HashMap<String, Result<[f64; 3], String>>, String> {
+    let mut out: HashMap<String, Result<[f64; 3], String>> = HashMap::new();
+    for pick in params["up_faces"].as_array().into_iter().flatten() {
+        let Some(body) = pick["body"].as_str() else { continue };
+        if !keep.iter().any(|k| k == body) {
+            continue;
+        }
+        if out.contains_key(body) {
+            out.insert(body.to_string(), Err("more than one face was picked to lie up".into()));
+            continue;
+        }
+        let Some(index) = pick["index"].as_i64() else {
+            out.insert(body.to_string(), Err("the picked face has no index".into()));
+            continue;
+        };
+        let faces = run("model.faces", json!({"body": body}))?;
+        let face = faces["faces"].as_array().into_iter().flatten().find(|f| f["index"].as_i64() == Some(index));
+        let normal = face.ok_or_else(|| "the picked face is gone".to_string()).and_then(|f| {
+            if f["surface_type"].as_str().is_some_and(|t| t != "plane") {
+                return Err("the picked face is not flat".into());
+            }
+            let n: Option<Vec<f64>> = (0..3).map(|i| f["plane_normal"][i].as_f64()).collect();
+            let n = n.ok_or("the picked face is not flat")?;
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            if len < 1e-9 {
+                return Err("the picked face has no normal".into());
+            }
+            Ok([n[0] / len, n[1] / len, n[2] / len])
+        });
+        out.insert(body.to_string(), normal);
+    }
+    Ok(out)
+}
+
+/// Whether a board is turned over so the picked face lies up: `normal` is the face's outward
+/// direction, `up` the laid board's (in the mesh's, component-local axes) and `turn` its
+/// component's turn in the design. The face's normal may be in either frame, so both are tried,
+/// the design's first; `None` when the face is neither the board's face nor its back (an edge).
+fn flip_for_pick(up: [f64; 3], normal: [f64; 3], turn: Option<&role::Turn>) -> Option<bool> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let world = turn.map(|r| dot(role::turned(r, up), normal));
+    let local = dot(up, normal);
+    [world, Some(local)].into_iter().flatten().find(|d| d.abs() > 0.9).map(|d| d < 0.0)
+}
+
 /// Each panel laid flat with what is cut into it: its outline and holes seen from its larger
 /// face (long side along x), then its drill holes and pockets, in mm. A body whose mesh cannot
 /// be read is listed under `failed`, the rest still come.
@@ -199,8 +249,13 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
     let keep = panel_names(params["match"].as_str().unwrap_or_default(), run)?;
     let tolerance = params["tolerance"].as_f64().unwrap_or(0.05);
     let face_up = params["face_up"].as_str().unwrap_or("auto");
-    // one run may send 256 commands: the two lists and a mesh each
-    if keep.len() > 240 {
+    // one run may send 256 commands: the two lists, a mesh each and a face list per picked body
+    let picked_bodies = (params["up_faces"].as_array().into_iter().flatten())
+        .filter_map(|p| p["body"].as_str())
+        .filter(|b| keep.iter().any(|k| k == b))
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    if keep.len() + picked_bodies > 240 {
         return Err(format!(
             "{} panels are more than one run can read (240): narrow it with Name contains",
             keep.len()
@@ -235,6 +290,7 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
             .map(|l| body_turns(&l))
             .unwrap_or_default()
     };
+    let picks = up_picks(params, &keep, run)?;
     let material = |name: &str| {
         (measured["bodies"].as_array().into_iter().flatten())
             .find(|b| b["name"] == name)
@@ -249,10 +305,25 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
         match laid {
             Ok((mut l, mesh_size)) => {
                 let (top, back) = geom::faces_used(&l);
-                // which face goes up: the one most of the drilling opens on
-                let flipped = match face_up {
-                    "ref" => false,
-                    "back" => true,
+                // which face goes up: the one picked, else the one most of the drilling opens on
+                let picked = match picks.get(name.as_str()) {
+                    None => None,
+                    Some(Ok(normal)) => {
+                        let flip = flip_for_pick(l.up, *normal, turns.get(name.as_str()));
+                        if flip.is_none() {
+                            l.warnings.push("the face picked to lie up is an edge, not the board's face or back: Face up was used".into());
+                        }
+                        flip
+                    }
+                    Some(Err(why)) => {
+                        l.warnings.push(format!("{why}: Face up was used"));
+                        None
+                    }
+                };
+                let flipped = match (picked, face_up) {
+                    (Some(flip), _) => flip,
+                    (None, "ref") => false,
+                    (None, "back") => true,
                     _ => {
                         let (flip, note) = geom::auto_flip(&l);
                         l.warnings.extend(note);
@@ -267,7 +338,7 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                 done.push(json!({
                     "name": name, "material": material(name), "thickness": l.flat.thickness,
                     "size": l.flat.size, "outline": l.flat.outline, "holes": l.flat.holes,
-                    "flipped": flipped, "other_side_cuts": under,
+                    "flipped": flipped, "up_picked": picked.is_some(), "other_side_cuts": under,
                     "grain": grain.0, "no_turn": grain.1, "banding": banding,
                     "ops": l.ops.iter().map(cut).collect::<Vec<_>>(), "warnings": l.warnings,
                 }));
@@ -279,12 +350,43 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
     Ok(json!({"count": done.len(), "panels": done, "failed": failed, "message": message}))
 }
 
+/// Writes one file into the plugin's output folder: (path inside it, bytes).
+pub type Write<'a> = &'a mut dyn FnMut(&str, &[u8]) -> Result<(), String>;
+
+/// The `cix` entry: what the CIX export makes (a CIX per sheet or panel, the shop paperwork and
+/// `report.txt`), written straight into the output folder, each name led by the job's (`Job_`),
+/// or as one zip with `zip`.
+pub fn write_cix(params: &Value, run: Run, write: Write) -> Result<Value, String> {
+    let files = cix::files(params, run)?;
+    let job = params["job"].as_str().unwrap_or("").trim();
+    let prefix = if job.is_empty() { String::new() } else { format!("{}_", cix::file_stem(job)) };
+    let written: Vec<(String, Vec<u8>)> = if params["zip"].as_bool().unwrap_or(false) {
+        vec![(format!("{prefix}cix.zip"), cix::zip(&files))]
+    } else {
+        files.into_iter().map(|(name, bytes)| (format!("{prefix}{name}"), bytes)).collect()
+    };
+    let mut names = Vec::new();
+    for (name, bytes) in &written {
+        write(name, bytes).map_err(|e| format!("could not write {name}: {e}"))?;
+        names.push(name.clone());
+    }
+    let cix_count = names.iter().filter(|n| n.ends_with(".cix")).count();
+    let message = if params["zip"].as_bool().unwrap_or(false) {
+        format!("wrote {} to the output folder", names[0])
+    } else {
+        format!("wrote {cix_count} CIX files and {} others to the output folder; read {prefix}report.txt first", names.len() - cix_count)
+    };
+    Ok(json!({"written": names, "message": message}))
+}
+
 /// The entry point both the wasm guest and the tests call.
 pub fn execute(entry: &str, params: &Value, run: Run) -> Result<Value, String> {
     match entry {
         "panels" => panels(params, run),
         "layflat" => layflat(params, run),
         "nest" => nest::entry(params, run),
+        "section" => section::entry(params, run),
+        "cix" => Err("`cix` writes files: call write_cix".into()),
         other => Err(format!("unknown entry `{other}`")),
     }
 }
@@ -379,6 +481,89 @@ mod tests {
         assert!(!t.contains_key("Twice"));
     }
 
+    /// A 600 x 300 x 18 board lying in z, and `model.faces` answering with `normal` for face 4.
+    fn board_with_face(normal: [f64; 3]) -> impl FnMut(&str, Value) -> Result<Value, String> {
+        move |command: &str, args: Value| match command {
+            "inspect.measure" if args["names_only"] == true => Ok(json!({"bodies": [{"name": "Side"}, {"name": "Top"}]})),
+            "inspect.measure" => Ok(json!({"bodies": [{"name": "Side", "material": "MDF"}, {"name": "Top", "material": "MDF"}]})),
+            "model.faces" => {
+                assert_eq!(args["body"], "Side", "only picked bodies are read");
+                Ok(json!({"faces": [
+                    {"index": 3, "surface_type": "cylinder"},
+                    {"index": 4, "surface_type": "plane", "plane_normal": normal}]}))
+            }
+            "component.list" => Ok(json!({"components": []})),
+            _ => Ok(json!({
+                "positions": [[0,0,0],[600,0,0],[600,300,0],[0,300,0],[0,0,18],[600,0,18],[600,300,18],[0,300,18]],
+                "triangles": [[0,2,1],[0,3,2],[4,5,6],[4,6,7]]})),
+        }
+    }
+
+    #[test]
+    fn a_picked_face_lies_up() {
+        let pick = |index: i64| json!({"up_faces": [{"type": "face", "body": "Side", "index": index, "point": [1, 1, 0]}]});
+        // the underside picked: the board turns over; the unpicked one keeps Face up
+        let out = execute("layflat", &pick(4), &mut board_with_face([0.0, 0.0, -1.0])).unwrap();
+        let side = out["panels"].as_array().unwrap().iter().find(|p| p["name"] == "Side").unwrap();
+        let top = out["panels"].as_array().unwrap().iter().find(|p| p["name"] == "Top").unwrap();
+        assert_eq!((side["flipped"].clone(), side["up_picked"].clone()), (json!(true), json!(true)));
+        assert_eq!((top["flipped"].clone(), top["up_picked"].clone()), (json!(false), json!(false)));
+        // the top face picked, even with Face up `back`
+        let mut params = pick(4);
+        params["face_up"] = json!("back");
+        let out = execute("layflat", &params, &mut board_with_face([0.0, 0.0, 1.0])).unwrap();
+        let side = out["panels"].as_array().unwrap().iter().find(|p| p["name"] == "Side").unwrap();
+        assert_eq!(side["flipped"], false);
+        // an edge, or a curved face: Face up decides, with a warning
+        let out = execute("layflat", &pick(4), &mut board_with_face([1.0, 0.0, 0.0])).unwrap();
+        let side = &out["panels"][0];
+        assert_eq!(side["up_picked"], false);
+        assert!(side["warnings"].to_string().contains("is an edge"));
+        let out = execute("layflat", &pick(3), &mut board_with_face([0.0, 0.0, 1.0])).unwrap();
+        assert!(out["panels"][0]["warnings"].to_string().contains("not flat"));
+    }
+
+    #[test]
+    fn a_pick_reads_the_turned_or_the_local_frame() {
+        // a component turned a quarter about z: local x runs along world y
+        let r: role::Turn = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        // a side board whose face looks along local x
+        assert_eq!(flip_for_pick([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], Some(&r)), Some(false));
+        assert_eq!(flip_for_pick([1.0, 0.0, 0.0], [0.0, -1.0, 0.0], Some(&r)), Some(true));
+        // a normal given in the component's own axes still works
+        assert_eq!(flip_for_pick([1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], Some(&r)), Some(true));
+        assert_eq!(flip_for_pick([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], Some(&r)), None);
+        assert_eq!(flip_for_pick([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], None), Some(true));
+    }
+
+    #[test]
+    fn cix_writes_each_file_led_by_the_job() {
+        let mut run = board_with_face([0.0, 0.0, 1.0]);
+        let mut wrote: Vec<(String, usize)> = Vec::new();
+        let mut write = |path: &str, data: &[u8]| {
+            wrote.push((path.to_string(), data.len()));
+            Ok(())
+        };
+        let out = write_cix(&json!({"job": "Smith Kitchen #12", "match": "Side"}), &mut run, &mut write).unwrap();
+        let names: Vec<&str> = wrote.iter().map(|w| w.0.as_str()).collect();
+        assert!(names.contains(&"Smith_Kitchen__12_Sheet01_MDF_18.cix"), "{names:?}");
+        assert!(names.contains(&"Smith_Kitchen__12_report.txt"));
+        assert!(names.contains(&"Smith_Kitchen__12_labels.html"));
+        assert_eq!(out["written"].as_array().unwrap().len(), wrote.len());
+        assert!(wrote.iter().all(|w| w.1 > 0));
+        // one zip, no job
+        let mut wrote = Vec::new();
+        let mut write = |path: &str, _: &[u8]| {
+            wrote.push(path.to_string());
+            Ok(())
+        };
+        write_cix(&json!({"zip": true, "match": "Side"}), &mut run, &mut write).unwrap();
+        assert_eq!(wrote, vec!["cix.zip".to_string()]);
+        // a refused write fails the run
+        let mut write = |_: &str, _: &[u8]| Err("permission denied".to_string());
+        assert!(write_cix(&json!({}), &mut run, &mut write).unwrap_err().contains("permission denied"));
+    }
+
     #[test]
     fn unknown_entry_is_an_error() {
         let mut run = |_: &str, _: Value| Ok(Value::Null);
@@ -393,6 +578,9 @@ mod guest {
     use craft::plugin::types::{FieldFailure, PluginError};
 
     struct LayflatNest;
+
+    /// The folder `cix` writes to: its name in the manifest's `runtime.permissions.files`.
+    const OUTPUT: &str = "output";
 
     fn invalid(reason: String) -> PluginError {
         PluginError::InvalidInput(FieldFailure { field: "params".into(), reason })
@@ -409,7 +597,15 @@ mod guest {
     impl exports::craft::plugin::entry::Guest for LayflatNest {
         fn execute(entry: String, params: String) -> Result<String, PluginError> {
             let params = serde_json::from_str(&params).map_err(|e| invalid(e.to_string()))?;
-            let result = crate::execute(&entry, &params, &mut run).map_err(invalid)?;
+            let result = if entry == "cix" {
+                let mut write = |path: &str, data: &[u8]| {
+                    craft::plugin::files::write_file(OUTPUT, path, data).map_err(|e| format!("{e:?}"))
+                };
+                crate::write_cix(&params, &mut run, &mut write)
+            } else {
+                crate::execute(&entry, &params, &mut run)
+            }
+            .map_err(invalid)?;
             Ok(result.to_string())
         }
     }
