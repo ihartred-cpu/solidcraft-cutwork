@@ -19,3 +19,8 @@ opt-level = 3
 lto = true
 strip = true
 panic = "abort"
+
+[features]
+# the command plugin's wasm guest; the CIX exporter (cix-export/) builds without it
+default = ["guest"]
+guest = []

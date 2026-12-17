@@ -1,0 +1,673 @@
+//! Biesse CIX (CID3 REL=5.0) files from laid-flat panels, for the CIX exporter plugin
+//! (`cix-export/`). Plain Rust over layflat's JSON, so `cargo test` covers it.
+//!
+//! Ported from Nick's Fabex post (`Fabex/blendercam/fabex/post_processors/biesse_cix.py`), which
+//! was checked in bSuite/bSolid simulation (not yet on the machine):
+//! - header `BEGIN ID CID3 / REL=5.0` and `MAINDATA` with LPX/LPY/LPZ, FCN=1 (mm);
+//! - a `GEO` outline (`START_POINT`, `LINE_EP`, `ENDPATH`) is needed or bSuite reports "empty geo";
+//! - Z=0 is the panel's top face, `DP` is a POSITIVE depth;
+//! - bores are native `BG` macros; routing is `ROUT` (never `ROUTG`) with `TNM` naming the tool,
+//!   `AZ=90` (tool straight down);
+//! - the program ends after the last macro: no TP0, no M-code.
+//!
+//! Not yet checked against a sample (flagged in the report each export writes):
+//! - a `ROUT` followed by its own `START_POINT`/`LINE_EP`/`ENDPATH` path (Fabex only wrote the
+//!   rectangle form with XRC/YRC/DX/DY);
+//! - `CRC` 1 = tool left of the path, 2 = tool right;
+//! - edge (horizontal) bores and cuts on the underside are left out and listed, not written.
+//!
+//! Panel coordinates are layflat's: x along the long side, y across, origin at the box corner,
+//! z from the top face down. A `flipped` panel already has its back face up. On a sheet, a part's
+//! points go through `nest::to_sheet` with the placement `nest` made.
+
+use crate::nest;
+use serde_json::{json, Value};
+use std::fmt::Write as _;
+
+type P2 = [f64; 2];
+
+/// `CRC` values: cutter compensation.
+const CRC_LEFT: u32 = 1;
+const CRC_RIGHT: u32 = 2;
+
+/// What the user picks in the export form that the writer needs.
+#[derive(Debug, Clone)]
+pub struct Opts {
+    /// The router's tool name in the machine's tool table (`TNM`); empty leaves it to the machine.
+    pub router_tool: String,
+    /// The router's diameter, mm.
+    pub router_dia: f64,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts { router_tool: String::new(), router_dia: 12.0 }
+    }
+}
+
+/// Where a part's points go: as they are (a panel file), or onto a sheet.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Panel,
+    On(&'a nest::Placement),
+}
+
+impl Place<'_> {
+    fn map(&self, p: P2) -> P2 {
+        match self {
+            Place::Panel => p,
+            Place::On(pl) => nest::to_sheet(pl, p),
+        }
+    }
+}
+
+/// A placement from `nest`'s JSON (`id`, `x`, `y`, `rotation`, `length`, `width`, `origin`).
+fn placement(v: &Value) -> Option<nest::Placement> {
+    Some(nest::Placement {
+        id: v["id"].as_str()?.to_string(),
+        x: v["x"].as_f64()?,
+        y: v["y"].as_f64()?,
+        rotation: v["rotation"].as_u64()? as u32,
+        length: v["length"].as_f64()?,
+        width: v["width"].as_f64()?,
+        origin: pt(&v["origin"]).unwrap_or([0.0, 0.0]),
+    })
+}
+
+fn num(v: f64) -> String {
+    let v = if v.abs() < 5e-5 { 0.0 } else { v };
+    format!("{v:.4}")
+}
+
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+fn pt(v: &Value) -> Option<P2> {
+    Some([v[0].as_f64()?, v[1].as_f64()?])
+}
+
+fn pts(v: &Value) -> Vec<P2> {
+    v.as_array().into_iter().flatten().filter_map(pt).collect()
+}
+
+/// Twice the signed area: positive when counter-clockwise.
+fn area2(p: &[P2]) -> f64 {
+    (0..p.len()).map(|i| {
+        let (a, b) = (p[i], p[(i + 1) % p.len()]);
+        a[0] * b[1] - b[0] * a[1]
+    }).sum()
+}
+
+/// The outline is just its box (nothing to route when the panel is cut to size).
+fn is_box(outline: &[P2], size: P2) -> bool {
+    let corners = [[0.0, 0.0], [size[0], 0.0], [size[0], size[1]], [0.0, size[1]]];
+    outline.len() == 4
+        && corners.iter().all(|c| outline.iter().any(|p| (p[0] - c[0]).abs() < 0.01 && (p[1] - c[1]).abs() < 0.01))
+}
+
+/// Builds one CIX file.
+struct Writer {
+    out: String,
+    id: u32,
+}
+
+impl Writer {
+    fn new(lpx: f64, lpy: f64, lpz: f64, material: &str) -> Self {
+        let mut out = String::new();
+        out.push_str("BEGIN ID CID3\n  REL=5.0\nEND ID\n");
+        out.push_str("BEGIN MAINDATA\n");
+        let _ = writeln!(out, "        LPX={}", num(lpx));
+        let _ = writeln!(out, "        LPY={}", num(lpy));
+        let _ = writeln!(out, "        LPZ={}", num(lpz));
+        let _ = writeln!(out, "        MATERIAL={}", quoted(material));
+        out.push_str("        FCN=1.0000\n        ORLST=\"1\"\n        SIMMETRY=0\n        UNIQUE=1\nEND MAINDATA\n\n\n");
+        Writer { out, id: 1000 }
+    }
+
+    fn next_id(&mut self) -> String {
+        self.id += 1;
+        format!("P{}", self.id)
+    }
+
+    fn mac(&mut self, name: &str, params: &[(&str, String)]) {
+        let _ = write!(self.out, "BEGIN MACRO\n        NAME={name}\n");
+        for (k, v) in params {
+            let _ = writeln!(self.out, "        PARAM,NAME={k},VALUE={v}");
+        }
+        self.out.push_str("END MACRO\n\n");
+    }
+
+    /// `START_POINT`, a `LINE_EP` to each next point and back to the first, `ENDPATH`.
+    fn path(&mut self, p: &[P2], closed: bool) {
+        let mut n = 1;
+        self.mac("START_POINT", &[("ID", n.to_string()), ("X", num(p[0][0])), ("Y", num(p[0][1])), ("Z", "0".into())]);
+        let ends = p.iter().skip(1).chain(closed.then_some(&p[0]));
+        for e in ends {
+            n += 1;
+            self.mac("LINE_EP", &[
+                ("ID", n.to_string()), ("XE", num(e[0])), ("YE", num(e[1])),
+                ("ZS", "0".into()), ("ZE", "0".into()),
+            ]);
+        }
+        self.mac("ENDPATH", &[("ID", (n + 1).to_string())]);
+    }
+
+    /// The part outline bSuite attaches the machining to.
+    fn geo(&mut self, outline: &[P2]) {
+        self.mac("GEO", &[
+            ("ID", quoted("PART1")), ("SIDE", "0".into()), ("CRN", quoted("1")), ("DP", "0".into()),
+            ("RTY", "rpNO".into()), ("LAY", quoted("GEO")),
+        ]);
+        self.path(outline, true);
+    }
+
+    fn bore(&mut self, at: P2, dia: f64, depth: f64, through: bool) {
+        let id = self.next_id();
+        self.mac("BG", &[
+            ("CRN", quoted("1")), ("X", num(at[0])), ("Y", num(at[1])), ("Z", num(0.0)),
+            ("DIA", num(dia)), ("ID", quoted(&id)), ("DP", num(depth)), ("SIDE", "0".into()),
+            ("TTP", "0".into()), ("DX", "0".into()), ("DY", "0".into()), ("R", "0".into()),
+            ("TCL", "0".into()), ("THR", if through { "YES" } else { "NO" }.into()), ("RSP", "0".into()),
+        ]);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// A routed path `depth` deep with the tool on side `crc` (0: on the line).
+    fn rout(&mut self, p: &[P2], closed: bool, depth: f64, through: bool, crc: u32, tool: &str, dia: f64) {
+        let id = self.next_id();
+        let mut params = vec![
+            ("ID", quoted(&id)), ("SIDE", "0".into()), ("CRN", quoted("1")), ("Z", "0".into()),
+            ("DP", num(depth)), ("OPT", "NO".into()), ("DIA", num(dia)), ("AZ", "90".into()),
+            ("RTY", "rpNO".into()), ("THR", if through { "YES" } else { "NO" }.into()),
+            ("RV", "NO".into()), ("CRC", crc.to_string()), ("RSP", "0".into()),
+        ];
+        if !tool.is_empty() {
+            params.push(("TNM", quoted(tool)));
+        }
+        self.mac("ROUT", &params);
+        self.path(p, closed);
+    }
+}
+
+/// What one panel adds to a file: its cuts, mapped by `place`, and what was left out.
+struct Cuts<'a> {
+    w: &'a mut Writer,
+    opts: &'a Opts,
+    skipped: Vec<String>,
+}
+
+impl Cuts<'_> {
+    /// Bores, then pockets, then through cut-outs, then (when `outline`) the outline: a part stays
+    /// held until its last cut.
+    fn panel(&mut self, panel: &Value, place: Place, outline: bool) {
+        let name = panel["name"].as_str().unwrap_or("?");
+        let t = panel["thickness"].as_f64().unwrap_or(0.0);
+        let ops: Vec<&Value> = panel["ops"].as_array().into_iter().flatten().collect();
+        let tool = self.opts.router_tool.clone();
+        let dia = self.opts.router_dia;
+        for op in ops.iter().filter(|o| o["kind"] == "bore") {
+            if op["face"] != "ref" {
+                self.skip(name, op);
+                continue;
+            }
+            let Some(c) = pt(&op["center"]) else { continue };
+            let through = op["through"] == true;
+            let depth = if through { t } else { op["depth"].as_f64().unwrap_or(0.0) };
+            self.w.bore(place.map(c), op["diameter"].as_f64().unwrap_or(0.0), depth, through);
+        }
+        for op in ops.iter().filter(|o| o["kind"] == "pocket") {
+            if op["face"] != "ref" {
+                self.skip(name, op);
+                continue;
+            }
+            let mut mouth = pts(&op["outline"]);
+            if mouth.len() < 3 {
+                continue;
+            }
+            if area2(&mouth) < 0.0 {
+                mouth.reverse();
+            }
+            let through = op["through"] == true;
+            let depth = if through { t } else { op["depth"].as_f64().unwrap_or(0.0) };
+            let mapped: Vec<P2> = mouth.iter().map(|&p| place.map(p)).collect();
+            match narrow_groove(&mouth) {
+                // a groove no wider than the router: one pass down its middle
+                Some((a, b, width)) if width <= dia + 0.01 => {
+                    if width < dia - 0.01 {
+                        self.skipped.push(format!(
+                            "{name}: groove {} wide is cut down its middle with the {} router: \
+                             it needs a {} cutter",
+                            num(width), num(dia), num(width)
+                        ));
+                    }
+                    self.w.rout(&[place.map(a), place.map(b)], false, depth, through, 0, &tool, dia);
+                }
+                // counter-clockwise: the inside is on the left
+                _ => {
+                    self.w.rout(&mapped, true, depth, through, CRC_LEFT, &tool, dia);
+                    if !through {
+                        self.skipped.push(format!(
+                            "{name}: pocket at {} routed round its edge only, not cleared",
+                            fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0])))
+                        ));
+                    }
+                }
+            }
+        }
+        for hole in panel["holes"].as_array().into_iter().flatten() {
+            let mut h = pts(hole);
+            if h.len() < 3 {
+                continue;
+            }
+            // clockwise: the hole's inside is on the right
+            if area2(&h) > 0.0 {
+                h.reverse();
+            }
+            let mapped: Vec<P2> = h.iter().map(|&p| place.map(p)).collect();
+            self.w.rout(&mapped, true, t, true, CRC_RIGHT, &tool, dia);
+        }
+        if outline {
+            let mut o = pts(&panel["outline"]);
+            if o.len() >= 3 {
+                // counter-clockwise: the outside is on the right
+                if area2(&o) < 0.0 {
+                    o.reverse();
+                }
+                let mapped: Vec<P2> = o.iter().map(|&p| place.map(p)).collect();
+                self.w.rout(&mapped, true, t, true, CRC_RIGHT, &tool, dia);
+            }
+        }
+    }
+
+    fn skip(&mut self, name: &str, op: &Value) {
+        let what = if op["kind"] == "bore" {
+            format!("Ø{} bore", num(op["diameter"].as_f64().unwrap_or(0.0)))
+        } else {
+            "pocket".to_string()
+        };
+        let face = if op["face"] == "edge" { "an edge" } else { "the underside" };
+        let at = pt(&op["center"]).map(fmt_pt).unwrap_or_default();
+        self.skipped.push(format!("{name}: {what} at {at} on {face} not written"));
+    }
+}
+
+fn fmt_pt(p: P2) -> String {
+    format!("({}, {})", num(p[0]), num(p[1]))
+}
+
+/// A rectangle's two short-side midpoints and its width, when it is a rectangle.
+fn narrow_groove(p: &[P2]) -> Option<(P2, P2, f64)> {
+    if p.len() != 4 {
+        return None;
+    }
+    let d = |a: P2, b: P2| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let (s0, s1) = (d(p[0], p[1]), d(p[1], p[2]));
+    if (d(p[2], p[3]) - s0).abs() > 0.01 || (d(p[3], p[0]) - s1).abs() > 0.01 {
+        return None;
+    }
+    // square corners: the diagonals are equal
+    if (d(p[0], p[2]) - d(p[1], p[3])).abs() > 0.01 {
+        return None;
+    }
+    let mid = |a: P2, b: P2| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+    if s0 <= s1 {
+        Some((mid(p[0], p[1]), mid(p[2], p[3]), s0))
+    } else {
+        Some((mid(p[1], p[2]), mid(p[3], p[0]), s1))
+    }
+}
+
+/// One laid panel (an element of layflat's `panels`) as a CIX file of its own: the panel cut to
+/// size, its top-face cuts, and its outline routed only when it is not a plain rectangle.
+/// Returns the file and what it left out.
+pub fn panel_cix(panel: &Value, opts: &Opts) -> (String, Vec<String>) {
+    let size = pt(&panel["size"]).unwrap_or([0.0, 0.0]);
+    let t = panel["thickness"].as_f64().unwrap_or(0.0);
+    let material = panel["material"].as_str().unwrap_or("");
+    let mut w = Writer::new(size[0], size[1], t, material);
+    let outline = pts(&panel["outline"]);
+    let shaped = outline.len() >= 3 && !is_box(&outline, size);
+    w.geo(&[[0.0, 0.0], [size[0], 0.0], [size[0], size[1]], [0.0, size[1]]]);
+    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new() };
+    cuts.panel(panel, Place::Panel, shaped);
+    let skipped = cuts.skipped;
+    (w.out, skipped)
+}
+
+/// One sheet of `nest`'s output (`material`, `thickness`, `parts`) as one CIX file, the sheet
+/// `size` long and wide: every part's inside cuts first, then the outlines, so no part comes loose
+/// early. `panels` are layflat's panels, found by name. A part naming no panel is an error.
+pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Result<(String, Vec<String>), String> {
+    let t = sheet["thickness"].as_f64().unwrap_or(0.0);
+    let mut w = Writer::new(size[0], size[1], t, sheet["material"].as_str().unwrap_or(""));
+    w.geo(&[[0.0, 0.0], [size[0], 0.0], [size[0], size[1]], [0.0, size[1]]]);
+    let mut placed = Vec::new();
+    for v in sheet["parts"].as_array().into_iter().flatten() {
+        let pl = placement(v).ok_or_else(|| format!("a part on the sheet is not a placement: {v}"))?;
+        if pl.rotation != 0 && pl.rotation != 90 {
+            return Err(format!("`{}` is turned {}°: only 0 and 90 are written", pl.id, pl.rotation));
+        }
+        let panel = panels
+            .iter()
+            .find(|p| p["name"] == pl.id.as_str())
+            .ok_or_else(|| format!("the sheet places `{}`, which was not laid flat", pl.id))?;
+        placed.push((panel, pl));
+    }
+    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new() };
+    for (panel, pl) in &placed {
+        cuts.panel(panel, Place::On(pl), false);
+    }
+    for (panel, pl) in &placed {
+        let outline_only = json!({"name": panel["name"], "thickness": panel["thickness"],
+                                  "outline": panel["outline"], "ops": [], "holes": []});
+        cuts.panel(&outline_only, Place::On(pl), true);
+    }
+    let skipped = cuts.skipped;
+    Ok((w.out, skipped))
+}
+
+/// A file name the machine's PC takes: letters, digits, `-` and `_`.
+fn file_stem(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    if s.is_empty() { "panel".into() } else { s }
+}
+
+fn unique(stem: String, taken: &mut Vec<String>) -> String {
+    let mut name = stem.clone();
+    let mut n = 2;
+    while taken.iter().any(|t| t.eq_ignore_ascii_case(&name)) {
+        name = format!("{stem}_{n}");
+        n += 1;
+    }
+    taken.push(name.clone());
+    name
+}
+
+/// The export slot: lays the matching panels flat and nests them with the plugin's own `nest`
+/// (`layout` `sheets`, one CIX per sheet), or lays them flat only (`panels`, one CIX per panel),
+/// and zips the files with `report.txt`.
+pub fn export(options: &Value, run: crate::Run) -> Result<Vec<u8>, String> {
+    let layout = options["layout"].as_str().unwrap_or("sheets");
+    let opts = Opts {
+        router_tool: options["router_tool"].as_str().unwrap_or("").trim().to_string(),
+        router_dia: options["router_dia"].as_f64().unwrap_or(12.0),
+    };
+    let out = match layout {
+        "sheets" => nest::entry(options, run)?,
+        "panels" => crate::execute("layflat", options, run)?,
+        other => return Err(format!("unknown layout `{other}`: sheets or panels")),
+    };
+    let panels = out["panels"].as_array().cloned().unwrap_or_default();
+    if panels.is_empty() {
+        return Err("no panels to write: nothing matched, or none could be laid flat".into());
+    }
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut report = String::from("Biesse CIX export (layflat-cix)\n\n");
+    report.push_str(
+        "Simulation-checked macros only: run each file in bSolid before the machine.\n\
+         Not yet checked against a sample: ROUT paths (START_POINT/LINE_EP), CRC sides.\n\n",
+    );
+    if opts.router_tool.is_empty() {
+        report.push_str("No router tool named: ROUT macros carry no TNM.\n\n");
+    }
+    let mut taken = Vec::new();
+    let note = |report: &mut String, lines: &[String]| {
+        for s in lines {
+            let _ = writeln!(report, "    {s}");
+        }
+    };
+    let warnings_of = |v: &Value| -> Vec<String> {
+        v["warnings"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).map(String::from).collect()
+    };
+    if layout == "sheets" {
+        let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
+        for sheet in out["sheets"].as_array().into_iter().flatten() {
+            let material = sheet["material"].as_str().unwrap_or("");
+            let stem = unique(
+                file_stem(&format!("Sheet{:02}_{}_{}", sheet["index"].as_u64().unwrap_or(0), material, num_short(sheet["thickness"].as_f64().unwrap_or(0.0)))),
+                &mut taken,
+            );
+            let (cix, skipped) = sheet_cix(sheet, size, &panels, &opts)?;
+            let names: Vec<&str> = sheet["parts"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str()).collect();
+            let _ = writeln!(report, "{stem}.cix  {} parts: {}", names.len(), names.join(", "));
+            note(&mut report, &skipped);
+            files.push((format!("{stem}.cix"), cix.into_bytes()));
+        }
+        for u in out["unplaced"].as_array().into_iter().flatten() {
+            let _ = writeln!(report, "NOT NESTED  {}: {}", u["id"].as_str().unwrap_or("?"), u["reason"].as_str().unwrap_or(""));
+        }
+        note(&mut report, &warnings_of(&out));
+    }
+    if layout == "panels" {
+        for panel in &panels {
+            let name = panel["name"].as_str().unwrap_or("panel");
+            let stem = unique(file_stem(name), &mut taken);
+            let (cix, skipped) = panel_cix(panel, &opts);
+            let _ = writeln!(report, "{stem}.cix  {name}{}", if panel["flipped"] == true { "  (turned over)" } else { "" });
+            note(&mut report, &skipped);
+            files.push((format!("{stem}.cix"), cix.into_bytes()));
+        }
+    }
+    // what each panel's own lay-flat said, once, whatever the layout
+    for panel in &panels {
+        let w = warnings_of(panel);
+        if !w.is_empty() {
+            let _ = writeln!(report, "{}:", panel["name"].as_str().unwrap_or("?"));
+            note(&mut report, &w);
+        }
+    }
+    for f in out["failed"].as_array().into_iter().flatten() {
+        let _ = writeln!(report, "NOT WRITTEN  {}: {}", f["name"].as_str().unwrap_or("?"), f["reason"].as_str().unwrap_or(""));
+    }
+    files.push(("report.txt".into(), report.into_bytes()));
+    Ok(zip(&files))
+}
+
+/// A thickness for a file name: `18`, `18.5`.
+fn num_short(v: f64) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// A zip of stored (uncompressed) files.
+pub fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let (mut out, mut central) = (Vec::new(), Vec::new());
+    let u16le = |v: &mut Vec<u8>, n: u16| v.extend_from_slice(&n.to_le_bytes());
+    let u32le = |v: &mut Vec<u8>, n: u32| v.extend_from_slice(&n.to_le_bytes());
+    for (name, data) in files {
+        let (crc, size, offset) = (crc32(data), data.len() as u32, out.len() as u32);
+        // local header: version 2.0, no flags, stored, 1980-01-01 00:00
+        u32le(&mut out, 0x0403_4b50);
+        for n in [20, 0, 0, 0, 0x21] {
+            u16le(&mut out, n);
+        }
+        for n in [crc, size, size] {
+            u32le(&mut out, n);
+        }
+        u16le(&mut out, name.len() as u16);
+        u16le(&mut out, 0);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+        u32le(&mut central, 0x0201_4b50);
+        for n in [20, 20, 0, 0, 0, 0x21] {
+            u16le(&mut central, n);
+        }
+        for n in [crc, size, size] {
+            u32le(&mut central, n);
+        }
+        for n in [name.len() as u16, 0, 0, 0, 0] {
+            u16le(&mut central, n);
+        }
+        u32le(&mut central, 0);
+        u32le(&mut central, offset);
+        central.extend_from_slice(name.as_bytes());
+    }
+    let (cd_offset, cd_size) = (out.len() as u32, central.len() as u32);
+    out.extend_from_slice(&central);
+    u32le(&mut out, 0x0605_4b50);
+    for n in [0, 0, files.len() as u16, files.len() as u16] {
+        u16le(&mut out, n);
+    }
+    u32le(&mut out, cd_size);
+    u32le(&mut out, cd_offset);
+    u16le(&mut out, 0);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn side() -> Value {
+        json!({
+            "name": "Base Side L", "material": "Birch plywood", "thickness": 18.0,
+            "size": [700.0, 500.0], "flipped": false,
+            "outline": [[0, 0], [700, 0], [700, 500], [0, 500]],
+            "holes": [],
+            "ops": [
+                {"kind": "bore", "face": "ref", "center": [37, 32, 0], "diameter": 5.0, "depth": 12.0,
+                 "through": false, "axis": [0, 0, 1]},
+                {"kind": "bore", "face": "ref", "center": [100, 100, 0], "diameter": 8.0, "depth": 18.0,
+                 "through": true, "axis": [0, 0, 1]},
+                {"kind": "bore", "face": "edge", "center": [0, 250, 9], "diameter": 8.0, "depth": 30.0,
+                 "through": false, "axis": [1, 0, 0]},
+                {"kind": "pocket", "face": "ref", "center": [350, 10, 0], "diameter": 0.0, "depth": 8.0,
+                 "through": false, "axis": [0, 0, 1],
+                 "outline": [[0, 7, 0], [700, 7, 0], [700, 13, 0], [0, 13, 0]]},
+                {"kind": "pocket", "face": "back", "center": [350, 250, 18], "diameter": 0.0, "depth": 5.0,
+                 "through": false, "axis": [0, 0, -1], "outline": []}
+            ]
+        })
+    }
+
+    fn values(cix: &str, name: &str) -> Vec<String> {
+        cix.lines()
+            .filter_map(|l| l.trim().strip_prefix(&format!("PARAM,NAME={name},VALUE=")))
+            .map(String::from)
+            .collect()
+    }
+
+    #[test]
+    fn a_panel_gets_header_geo_and_native_bores() {
+        let (cix, skipped) = panel_cix(&side(), &Opts::default());
+        assert!(cix.starts_with("BEGIN ID CID3\n  REL=5.0\nEND ID\nBEGIN MAINDATA\n"));
+        assert!(cix.contains("LPX=700.0000") && cix.contains("LPY=500.0000") && cix.contains("LPZ=18.0000"));
+        assert!(cix.contains("MATERIAL=\"Birch plywood\""));
+        assert_eq!(cix.matches("NAME=GEO\n").count(), 1);
+        assert_eq!(cix.matches("NAME=BG\n").count(), 2);
+        // depth positive; a through bore is the board's thickness and THR=YES
+        assert_eq!(values(&cix, "DP")[1..3], ["12.0000".to_string(), "18.0000".to_string()]);
+        assert_eq!(values(&cix, "THR")[..2], ["NO".to_string(), "YES".to_string()]);
+        // the edge bore and the underside pocket are listed, not written
+        assert_eq!(skipped.len(), 3, "{skipped:?}");
+        assert!(skipped.iter().any(|s| s.contains("an edge")));
+        assert!(skipped.iter().any(|s| s.contains("underside")));
+        // a plain rectangle is not routed round
+        assert!(!cix.lines().any(|l| l.trim() == "PARAM,NAME=CRC,VALUE=2"));
+    }
+
+    #[test]
+    fn a_groove_is_one_pass_down_its_middle() {
+        let opts = Opts { router_tool: "E6".into(), router_dia: 6.0 };
+        let (cix, skipped) = panel_cix(&side(), &opts);
+        assert_eq!(cix.matches("NAME=ROUT\n").count(), 1);
+        let rout = &cix[cix.find("NAME=ROUT").unwrap()..];
+        assert!(rout.contains("PARAM,NAME=CRC,VALUE=0"));
+        assert!(rout.contains("PARAM,NAME=TNM,VALUE=\"E6\""));
+        // end to end along the groove's middle, y 10
+        assert!(rout.contains("NAME=START_POINT\n        PARAM,NAME=ID,VALUE=1\n        PARAM,NAME=X,VALUE=700.0000\n        PARAM,NAME=Y,VALUE=10.0000"));
+        assert!(rout.contains("PARAM,NAME=XE,VALUE=0.0000\n        PARAM,NAME=YE,VALUE=10.0000"));
+        assert_eq!(rout.matches("NAME=LINE_EP").count(), 1, "an open path");
+        assert_eq!(skipped.len(), 2, "a groove as wide as the router is not flagged");
+    }
+
+    #[test]
+    fn a_shaped_panel_and_its_cutout_are_routed_through() {
+        let mut p = side();
+        p["ops"] = json!([]);
+        // an L: notch out of one corner, and a square through cut-out (clockwise)
+        p["outline"] = json!([[0, 0], [700, 0], [700, 400], [600, 400], [600, 500], [0, 500]]);
+        p["holes"] = json!([[[100, 100], [100, 200], [200, 200], [200, 100]]]);
+        let (cix, _) = panel_cix(&p, &Opts::default());
+        assert_eq!(cix.matches("NAME=ROUT\n").count(), 2);
+        assert_eq!(values(&cix, "CRC"), ["2", "2"]);
+        assert_eq!(values(&cix, "THR"), ["YES", "YES"]);
+        // the outline routed last, closed back to its start
+        let last = &cix[cix.rfind("NAME=ROUT").unwrap()..];
+        assert_eq!(last.matches("NAME=LINE_EP").count(), 6);
+        assert!(!last.contains("TNM"), "no tool named: no TNM");
+    }
+
+    #[test]
+    fn a_sheet_places_its_parts_and_cuts_outlines_last() {
+        let sheet = json!({"index": 1, "material": "Birch plywood", "thickness": 18.0, "parts": [
+            {"id": "Base Side L", "x": 10.0, "y": 10.0, "rotation": 0, "length": 700.0, "width": 500.0, "origin": [0.0, 0.0]},
+            {"id": "Base Side L", "x": 722.0, "y": 10.0, "rotation": 90, "length": 500.0, "width": 700.0, "origin": [0.0, 0.0]}]});
+        let (cix, _) = sheet_cix(&sheet, [2800.0, 2070.0], &[side()], &Opts::default()).unwrap();
+        assert!(cix.contains("LPX=2800.0000") && cix.contains("LPZ=18.0000"));
+        assert_eq!(cix.matches("NAME=BG\n").count(), 4);
+        // the second copy's 5 mm bore at (37, 32), turned a quarter: (722 + 500 - 32, 10 + 37)
+        assert!(cix.contains("PARAM,NAME=X,VALUE=1190.0000\n        PARAM,NAME=Y,VALUE=47.0000"));
+        // on a sheet every outline is cut, after every bore
+        assert_eq!(values(&cix, "CRC").iter().filter(|c| *c == "2").count(), 2);
+        let last_bore = cix.rfind("NAME=BG").unwrap();
+        let first_outline = cix.find("PARAM,NAME=CRC,VALUE=2").unwrap();
+        assert!(first_outline > last_bore);
+        let bad = json!({"material": "MDF", "thickness": 18.0, "parts": [
+            {"id": "Nope", "x": 0.0, "y": 0.0, "rotation": 0, "length": 1.0, "width": 1.0, "origin": [0.0, 0.0]}]});
+        assert!(sheet_cix(&bad, [2800.0, 2070.0], &[side()], &Opts::default()).is_err());
+    }
+
+    #[test]
+    fn crc32_and_zip_layout() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        let z = zip(&[("a.cix".into(), b"hi".to_vec()), ("report.txt".into(), b"ok".to_vec())]);
+        assert_eq!(&z[..4], &[0x50, 0x4b, 0x03, 0x04]);
+        let end = z.len() - 22;
+        assert_eq!(&z[end..end + 4], &[0x50, 0x4b, 0x05, 0x06]);
+        assert_eq!(u16::from_le_bytes([z[end + 10], z[end + 11]]), 2);
+    }
+
+    #[test]
+    fn file_names_are_plain_and_unique() {
+        let mut taken = Vec::new();
+        assert_eq!(unique(file_stem("Base Side L"), &mut taken), "Base_Side_L");
+        assert_eq!(unique(file_stem("Base Side/L"), &mut taken), "Base_Side_L_2");
+    }
+
+    #[test]
+    fn export_zips_a_cix_per_sheet_or_per_panel() {
+        let mut run = |command: &str, args: Value| match command {
+            "inspect.measure" if args["names_only"] == true => Ok(json!({"bodies": [{"name": "Top"}]})),
+            "inspect.measure" => Ok(json!({"bodies": [{"name": "Top", "material": "MDF"}]})),
+            _ => Ok(json!({
+                "positions": [[0,0,0],[600,0,0],[600,300,0],[0,300,0],[0,0,18],[600,0,18],[600,300,18],[0,300,18]],
+                "triangles": [[0,2,1],[0,3,2],[4,5,6],[4,6,7]]})),
+        };
+        let z = export(&json!({"layout": "panels"}), &mut run).unwrap();
+        let text = String::from_utf8_lossy(&z);
+        assert!(text.contains("Top.cix") && text.contains("report.txt"));
+        assert!(text.contains("LPX=600.0000"));
+        let z = export(&json!({}), &mut run).unwrap();
+        let text = String::from_utf8_lossy(&z);
+        assert!(text.contains("Sheet01_MDF_18.cix"), "sheets is the default layout");
+        assert!(text.contains("LPX=2800.0000"));
+        assert!(text.contains("PARAM,NAME=CRC,VALUE=2"), "the top is routed out of the sheet");
+        assert!(export(&json!({"layout": "nope"}), &mut run).is_err());
+    }
+}

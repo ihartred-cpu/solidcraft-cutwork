@@ -205,7 +205,13 @@ pub fn side_facing(f: &Frame, dir: P3) -> Option<&'static str> {
 }
 
 /// The panel's banded sides, with a note when the front or top could not be found.
-pub fn banded(edges: Edges, front: Option<P3>, f: &Frame) -> (Vec<&'static str>, Option<String>) {
+/// `fallback` is the front to use when `front` does not face a side of the board squarely.
+pub fn banded(
+    edges: Edges,
+    front: Option<P3>,
+    fallback: Option<P3>,
+    f: &Frame,
+) -> (Vec<&'static str>, Option<String>) {
     let mut out: Vec<&'static str> = Vec::new();
     let mut note = None;
     let mut want: Vec<(Option<&'static str>, &str)> = Vec::new();
@@ -214,7 +220,10 @@ pub fn banded(edges: Edges, front: Option<P3>, f: &Frame) -> (Vec<&'static str>,
         Edges::All => out.extend(["x0", "x1", "y0", "y1"]),
         Edges::Front | Edges::FrontTop => {
             match front.filter(|_| f.signed) {
-                Some(fr) => want.push((side_facing(f, fr), "front")),
+                Some(fr) => {
+                    let side = side_facing(f, fr).or_else(|| fallback.and_then(|d| side_facing(f, d)));
+                    want.push((side, "front"))
+                }
                 None => note = Some("the cabinet's front could not be told (a turned board)".to_string()),
             }
             if edges == Edges::FrontTop && f.signed {
@@ -230,6 +239,36 @@ pub fn banded(edges: Edges, front: Option<P3>, f: &Frame) -> (Vec<&'static str>,
         }
     }
     (out, note)
+}
+
+/// A board's turn in the world, row by row: world = turn × local.
+pub type Turn = [[f64; 3]; 3];
+
+pub fn turned(r: &Turn, v: P3) -> P3 {
+    [0, 1, 2].map(|i| r[i][0] * v[0] + r[i][1] * v[1] + r[i][2] * v[2] + 0.0)
+}
+
+fn thin_axis(b: &Body) -> usize {
+    let s = size(b);
+    (0..3).min_by(|&i, &j| s[i].total_cmp(&s[j])).unwrap_or(0)
+}
+
+/// The front of an upright board that stands across its cabinet's depth, such as a corner
+/// cabinet's side that faces the return run: its level edge away from the cabinet's back piece
+/// that stands square to it (`<cabinet> Back` or `Back return`). None when there is no such piece.
+pub fn side_front(cabinet: &str, bodies: &[Body], name: &str) -> Option<P3> {
+    let panel = find(bodies, name)?;
+    let t = thin_axis(panel);
+    if t == 2 {
+        return None;
+    }
+    let a = 1 - t;
+    let prefix = format!("{cabinet} Back");
+    let back = bodies.iter().find(|b| b.name.starts_with(&prefix) && thin_axis(b) == a)?;
+    let mid = |b: &Body| (b.lo[a] + b.hi[a]) / 2.0;
+    let mut f = [0.0; 3];
+    f[a] = if mid(panel) > mid(back) { 1.0 } else { -1.0 };
+    Some(f)
 }
 
 /// The panel side the grain runs along, `x` or `y`, for the design axis `axis`.
@@ -311,18 +350,18 @@ mod tests {
     fn a_sides_front_edge_is_found_in_the_panel() {
         // a side: x runs up the board, y runs front to back
         let f = frame([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0, 1, 2], true);
-        let (sides, note) = banded(Edges::Front, Some([0.0, 1.0, 0.0]), &f);
+        let (sides, note) = banded(Edges::Front, Some([0.0, 1.0, 0.0]), None, &f);
         assert_eq!((sides, note), (vec!["y1"], None));
         assert_eq!(grain_along(&f, 2), Some("x"));
         // turned over, y runs the other way: the front is now y0
         let flipped = frame([0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [0, 1, 2], true);
-        assert_eq!(banded(Edges::Front, Some([0.0, 1.0, 0.0]), &flipped).0, vec!["y0"]);
+        assert_eq!(banded(Edges::Front, Some([0.0, 1.0, 0.0]), None, &flipped).0, vec!["y0"]);
     }
 
     #[test]
     fn an_end_panel_is_banded_on_front_and_top() {
         let f = frame([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0, 1, 2], true);
-        let (sides, _) = banded(Edges::FrontTop, Some([0.0, 1.0, 0.0]), &f);
+        let (sides, _) = banded(Edges::FrontTop, Some([0.0, 1.0, 0.0]), None, &f);
         assert_eq!(sides, vec!["y1", "x1"]);
     }
 
@@ -333,8 +372,31 @@ mod tests {
         assert_eq!(mesh_axes([18.0, 500.0, 700.0], [18.0, 500.0, 700.0]), Some(([0, 1, 2], true)));
         assert_eq!(mesh_axes([18.0, 500.0, 500.0], [500.0, 18.0, 500.0]), None);
         let f = frame([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [0, 2, 1], false);
-        let (sides, note) = banded(Edges::Front, Some([0.0, 1.0, 0.0]), &f);
+        let (sides, note) = banded(Edges::Front, Some([0.0, 1.0, 0.0]), None, &f);
         assert!(sides.is_empty() && note.is_some());
-        assert_eq!(banded(Edges::All, None, &f).0.len(), 4);
+        assert_eq!(banded(Edges::All, None, None, &f).0.len(), 4);
+    }
+
+    #[test]
+    fn a_corner_side_facing_the_return_is_banded_away_from_the_back_return() {
+        // the corner's Side R stands along x; its Back return stands across x at the far end
+        let bodies = vec![
+            body("Corner Side R", [1990.0, -614.0, 0.0], [2590.0, -595.0, 876.0]),
+            body("Corner Back", [1695.0, 281.0, 0.0], [2571.0, 300.0, 876.0]),
+            body("Corner Back return", [2571.0, -595.0, 0.0], [2590.0, 300.0, 876.0]),
+        ];
+        assert_eq!(side_front("Corner", &bodies, "Corner Side R"), Some([-1.0, 0.0, 0.0]));
+        // its panel: x up, y along the world x; the cabinet front (-y) is not square to it
+        let f = Frame { x: [0.0, 0.0, 1.0], y: [1.0, 0.0, 0.0], signed: true };
+        let (sides, note) = banded(Edges::Front, Some([0.0, -1.0, 0.0]), Some([-1.0, 0.0, 0.0]), &f);
+        assert_eq!((sides, note), (vec!["y0"], None));
+    }
+
+    #[test]
+    fn a_turned_cabinets_board_is_turned_into_the_world() {
+        // the Return cabinet is turned 90 degrees: local x runs along world -y
+        let r: Turn = [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        assert_eq!(turned(&r, [1.0, 0.0, 0.0]), [0.0, -1.0, 0.0]);
+        assert_eq!(turned(&r, [0.0, 1.0, 0.0]), [1.0, 0.0, 0.0]);
     }
 }

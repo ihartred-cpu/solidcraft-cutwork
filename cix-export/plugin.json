@@ -1,0 +1,126 @@
+{
+  "id": "layflat-cix",
+  "name": "Layflat CIX",
+  "version": "0.1.0",
+  "description": "Exports the panels, laid flat and nested on sheets, as Biesse CIX files.",
+  "capabilities": [
+    "formats@0.2"
+  ],
+  "runtime": {
+    "module": "layflat-cix.wasm",
+    "commands": [
+      "inspect.measure",
+      "model.mesh",
+      "component.list"
+    ],
+    "entries": [
+      {
+        "name": "cix",
+        "kind": "exporter",
+        "extensions": [
+          "cix"
+        ],
+        "label": "Biesse CIX",
+        "output": "files",
+        "input_schema": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "layout": {
+              "type": "string",
+              "title": "Files",
+              "description": "sheets: the panels nested, one CIX per sheet with every outline routed. panels: one CIX per panel, cut to size, for the machine's own nesting.",
+              "enum": [
+                "sheets",
+                "panels"
+              ],
+              "default": "sheets"
+            },
+            "router_tool": {
+              "type": "string",
+              "title": "Router tool",
+              "description": "The router's name in the machine's tool table (TNM). Empty leaves it out.",
+              "default": ""
+            },
+            "router_dia": {
+              "type": "number",
+              "title": "Router diameter",
+              "description": "In mm. A groove no wider than this is one pass down its middle.",
+              "default": 12,
+              "minimum": 1,
+              "maximum": 50
+            },
+            "match": {
+              "type": "string",
+              "title": "Name contains",
+              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
+              "default": ""
+            },
+            "tolerance": {
+              "type": "number",
+              "title": "Curve tolerance",
+              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
+              "default": 0.05,
+              "minimum": 0.01,
+              "maximum": 10
+            },
+            "face_up": {
+              "type": "string",
+              "title": "Face up",
+              "description": "Which face lies up on the machine. auto turns each board so the face with most of its drilling is up; ref and back force the larger or the other face.",
+              "enum": [
+                "auto",
+                "ref",
+                "back"
+              ],
+              "default": "auto"
+            },
+            "sheet_length": {
+              "type": "number",
+              "title": "Sheet length",
+              "description": "The sheet's side along its grain, in mm.",
+              "default": 2800,
+              "minimum": 100,
+              "maximum": 10000
+            },
+            "sheet_width": {
+              "type": "number",
+              "title": "Sheet width",
+              "description": "The sheet's side across its grain, in mm.",
+              "default": 2070,
+              "minimum": 100,
+              "maximum": 10000
+            },
+            "margin": {
+              "type": "number",
+              "title": "Edge trim",
+              "description": "Kept clear at every edge of the sheet, in mm.",
+              "default": 10,
+              "minimum": 0,
+              "maximum": 200
+            },
+            "spacing": {
+              "type": "number",
+              "title": "Part spacing",
+              "description": "The gap between parts, in mm: the cutter's diameter for a router, the kerf for a saw.",
+              "default": 12,
+              "minimum": 0,
+              "maximum": 50
+            },
+            "rotate": {
+              "type": "boolean",
+              "title": "Turn parts",
+              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
+              "default": true
+            }
+          }
+        }
+      }
+    ],
+    "limits": {
+      "fuel": 20000000000,
+      "memory_mib": 128,
+      "deadline_ms": 120000
+    }
+  }
+}

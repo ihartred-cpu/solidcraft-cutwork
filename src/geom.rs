@@ -734,6 +734,26 @@ pub fn faces_used(laid: &Laid) -> (usize, usize) {
     (on("ref"), on("back"))
 }
 
+/// Whether `auto` turns the board over: the face most cuts open on goes up. When both faces
+/// are cut and only one has a pocket (a groove), that face goes up instead, since a groove is
+/// the larger cut and the one that has to sit true; the warning says what is left underneath.
+/// (A guess for drawer sides: two slide-screw holes on one face, the bottom groove on the other.)
+pub fn auto_flip(laid: &Laid) -> (bool, Option<String>) {
+    let (top, back) = faces_used(laid);
+    let pockets = |f: &str| laid.ops.iter().filter(|o| o.face == f && o.kind == "pocket").count();
+    let (pt, pb) = (pockets("ref"), pockets("back"));
+    if top == 0 || back == 0 || (pt > 0) == (pb > 0) {
+        return (back > top, None);
+    }
+    let flipped = pb > 0;
+    let under = if flipped { top } else { back };
+    let note = format!(
+        "face up is a guess: the groove side is up and {under} cut(s) are left underneath; \
+         set face_up to change it"
+    );
+    (flipped, Some(note))
+}
+
 /// Turns the board over about its long side, so the back face is up: y and z are mirrored, the
 /// outline stays counter-clockwise and the cuts that opened on the back now open on top
 /// (centre z 0, axis +z).
@@ -948,4 +968,25 @@ mod tests {
         let laid = lay(&prism(&[[0.0, 0.0, 600.0, 300.0]], 18.0)).unwrap();
         assert!(laid.ops.is_empty() && laid.warnings.is_empty());
     }
+
+    #[test]
+    fn the_groove_side_goes_up_and_is_flagged() {
+        let mut laid = lay(&prism(&[[0.0, 0.0, 600.0, 120.0]], 12.0)).unwrap();
+        let op = |kind, face| Op {
+            kind, face, center: [0.0; 3], diameter: 0.0, outline: vec![], depth: 6.0,
+            through: false, axis: [0.0, 0.0, 1.0],
+        };
+        assert_eq!(auto_flip(&laid), (false, None));
+        // a drawer side: two screw holes on top, the groove underneath
+        laid.ops = vec![op("bore", "ref"), op("bore", "ref"), op("pocket", "back")];
+        let (flipped, note) = auto_flip(&laid);
+        assert!(flipped && note.unwrap().contains("2 cut(s)"));
+        laid.ops = vec![op("bore", "back"), op("bore", "back"), op("pocket", "ref")];
+        let (flipped, note) = auto_flip(&laid);
+        assert!(!flipped && note.unwrap().contains("2 cut(s)"));
+        // bores only: the face with more goes up, no guess
+        laid.ops = vec![op("bore", "ref"), op("bore", "back"), op("bore", "back")];
+        assert_eq!(auto_flip(&laid), (true, None));
+    }
+
 }

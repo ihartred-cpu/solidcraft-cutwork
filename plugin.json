@@ -71,11 +71,91 @@
             }
           }
         }
+      },
+      {
+        "name": "nest",
+        "effect": "read",
+        "slots": [
+          {
+            "kind": "menu",
+            "name": "Nest panels on sheets"
+          }
+        ],
+        "input_schema": {
+          "type": "object",
+          "required": [],
+          "properties": {
+            "match": {
+              "type": "string",
+              "title": "Name contains",
+              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
+              "default": ""
+            },
+            "tolerance": {
+              "type": "number",
+              "title": "Curve tolerance",
+              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
+              "default": 0.05,
+              "minimum": 0.01,
+              "maximum": 10
+            },
+            "face_up": {
+              "type": "string",
+              "title": "Face up",
+              "description": "Which face lies up on the machine. auto turns each board so the face with most of its drilling is up; ref and back force the larger or the other face.",
+              "enum": [
+                "auto",
+                "ref",
+                "back"
+              ],
+              "default": "auto"
+            },
+            "sheet_length": {
+              "type": "number",
+              "title": "Sheet length",
+              "description": "The sheet's side along its grain, in mm.",
+              "default": 2800,
+              "minimum": 100,
+              "maximum": 10000
+            },
+            "sheet_width": {
+              "type": "number",
+              "title": "Sheet width",
+              "description": "The sheet's side across its grain, in mm.",
+              "default": 2070,
+              "minimum": 100,
+              "maximum": 10000
+            },
+            "margin": {
+              "type": "number",
+              "title": "Edge trim",
+              "description": "Kept clear at every edge of the sheet, in mm.",
+              "default": 10,
+              "minimum": 0,
+              "maximum": 200
+            },
+            "spacing": {
+              "type": "number",
+              "title": "Part spacing",
+              "description": "The gap between parts, in mm: the cutter's diameter for a router, the kerf for a saw.",
+              "default": 12,
+              "minimum": 0,
+              "maximum": 50
+            },
+            "rotate": {
+              "type": "boolean",
+              "title": "Turn parts",
+              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
+              "default": true
+            }
+          }
+        }
       }
     ],
     "commands": [
       "inspect.measure",
-      "model.mesh"
+      "model.mesh",
+      "component.list"
     ],
     "permissions": {
       "clock": true

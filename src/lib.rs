@@ -1,10 +1,13 @@
 //! Layflat-nest: lays woodwork panels flat and nests them on sheets. The modules are plain Rust
 //! over app commands, so `cargo test` covers them; only `guest` touches the wasm bindings.
 
+pub mod cix;
 mod geom;
+mod nest;
 mod role;
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 /// Runs one app command with its JSON arguments and returns its JSON reply.
 pub type Run<'a> = &'a mut dyn FnMut(&str, Value) -> Result<Value, String>;
@@ -104,18 +107,31 @@ fn grain_and_banding(
     laid: &geom::Laid,
     boxes: &[role::Body],
     cabinets: &[&str],
+    turn: Option<&role::Turn>,
 ) -> ((Value, bool), Value) {
     let grained = material.as_str().is_some_and(|m| GRAINED.contains(&m));
     let Some(plan) = role::plan(name, boxes, cabinets) else {
         return ((Value::Null, false), json!({"note": "the part is in no cabinet: no banding"}));
     };
-    let world = boxes.iter().find(|b| b.name == name).map(|b| [0, 1, 2].map(|i| b.hi[i] - b.lo[i]));
-    let Some((perm, signed)) = world.and_then(|w| role::mesh_axes(mesh_size, w)) else {
-        let note = "the mesh's axes could not be matched to the design's";
-        return ((Value::Null, false), json!({"cabinet": plan.cabinet, "part": plan.part, "note": note}));
+    // the board's axes in the design's: from its component's placement, else by matching the
+    // mesh's sides to the body's box (which cannot tell a turned board's directions)
+    let frame = match turn {
+        Some(r) => role::Frame {
+            x: role::turned(r, laid.x_axis),
+            y: role::turned(r, laid.y_axis),
+            signed: true,
+        },
+        None => {
+            let world = boxes.iter().find(|b| b.name == name).map(|b| [0, 1, 2].map(|i| b.hi[i] - b.lo[i]));
+            let Some((perm, signed)) = world.and_then(|w| role::mesh_axes(mesh_size, w)) else {
+                let note = "the mesh's axes could not be matched to the design's";
+                return ((Value::Null, false), json!({"cabinet": plan.cabinet, "part": plan.part, "note": note}));
+            };
+            role::frame(laid.x_axis, laid.y_axis, perm, signed)
+        }
     };
-    let frame = role::frame(laid.x_axis, laid.y_axis, perm, signed);
-    let (sides, note) = role::banded(plan.edges, plan.front, &frame);
+    let fallback = role::side_front(&plan.cabinet, boxes, name);
+    let (sides, note) = role::banded(plan.edges, plan.front, fallback, &frame);
     let along = match plan.grain {
         // no grain axis: the longest side
         None => Some("x"),
@@ -128,6 +144,50 @@ fn grain_and_banding(
     }
     let banding = json!({"cabinet": plan.cabinet, "part": plan.part, "sides": sides, "notes": notes});
     ((json!(grain), grained), banding)
+}
+
+/// Each body's turn in the world, from `component.list`: its component's placement times each
+/// parent's up to the top. A body whose component, or a parent, is placed more than once is
+/// left out.
+fn body_turns<'a>(list: &'a Value) -> HashMap<String, role::Turn> {
+    const ONE: role::Turn = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let comps: Vec<&'a Value> = list["components"].as_array().into_iter().flatten().collect();
+    let by_id: HashMap<i64, &'a Value> = comps.iter().filter_map(|c| Some((c["id"].as_i64()?, *c))).collect();
+    let turn_of = |mut c: &'a Value| -> Option<role::Turn> {
+        let mut r = ONE;
+        for _ in 0..64 {
+            let occ = c["occurrences"].as_array()?;
+            match occ.len() {
+                0 => return Some(r),
+                1 => {}
+                _ => return None,
+            }
+            let m = &occ[0]["transform"];
+            let mut local = ONE;
+            if m.is_array() {
+                // column-major: m[column][row]
+                for (row, line) in local.iter_mut().enumerate() {
+                    for (col, v) in line.iter_mut().enumerate() {
+                        *v = m[col][row].as_f64()?;
+                    }
+                }
+            }
+            r = [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|k| local[i][k] * r[k][j]).sum()));
+            c = by_id.get(&occ[0]["parent"].as_i64()?)?;
+        }
+        None
+    };
+    let mut out = HashMap::new();
+    for c in &comps {
+        let names: Vec<&str> = c["bodies"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if names.is_empty() {
+            continue;
+        }
+        if let Some(r) = turn_of(c) {
+            out.extend(names.into_iter().map(|n| (n.to_string(), r)));
+        }
+    }
+    out
 }
 
 /// Each panel laid flat with what is cut into it: its outline and holes seen from its larger
@@ -165,6 +225,14 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
         })
         .collect();
     let cabinets = role::cabinet_names(&boxes);
+    // how each cabinet is turned in the design; without it a turned cabinet's fronts are unknown
+    let turns = if keep.is_empty() {
+        HashMap::new()
+    } else {
+        run("component.list", json!({"compact": true, "bodies": true}))
+            .map(|l| body_turns(&l))
+            .unwrap_or_default()
+    };
     let material = |name: &str| {
         (measured["bodies"].as_array().into_iter().flatten())
             .find(|b| b["name"] == name)
@@ -183,13 +251,17 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                 let flipped = match face_up {
                     "ref" => false,
                     "back" => true,
-                    _ => back > top,
+                    _ => {
+                        let (flip, note) = geom::auto_flip(&l);
+                        l.warnings.extend(note);
+                        flip
+                    }
                 };
                 if flipped {
                     geom::flip(&mut l);
                 }
                 let under = if flipped { top } else { back };
-                let (grain, banding) = grain_and_banding(name, &material(name), mesh_size, &l, &boxes, &cabinets);
+                let (grain, banding) = grain_and_banding(name, &material(name), mesh_size, &l, &boxes, &cabinets, turns.get(name.as_str()));
                 done.push(json!({
                     "name": name, "material": material(name), "thickness": l.flat.thickness,
                     "size": l.flat.size, "outline": l.flat.outline, "holes": l.flat.holes,
@@ -210,6 +282,7 @@ pub fn execute(entry: &str, params: &Value, run: Run) -> Result<Value, String> {
     match entry {
         "panels" => panels(params, run),
         "layflat" => layflat(params, run),
+        "nest" => nest::entry(params, run),
         other => Err(format!("unknown entry `{other}`")),
     }
 }
@@ -290,13 +363,28 @@ mod tests {
     }
 
     #[test]
+    fn a_turned_cabinets_boards_get_its_turn() {
+        let list = json!({"components": [
+            {"id": 0, "bodies": [], "occurrences": []},
+            {"id": 13, "bodies": ["Base Side L"], "occurrences": [{"id": 14, "parent": 0}]},
+            {"id": 363, "bodies": ["Return Side L"], "occurrences": [{"id": 364, "parent": 0,
+             "transform": [[0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [2290.0, -995.0, 0.0, 1.0]]}]},
+            {"id": 5, "bodies": ["Twice"], "occurrences": [{"id": 6, "parent": 0}, {"id": 7, "parent": 0}]}]});
+        let t = body_turns(&list);
+        assert_eq!(t["Base Side L"], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        // local x runs along world -y
+        assert_eq!(role::turned(&t["Return Side L"], [1.0, 0.0, 0.0]), [0.0, -1.0, 0.0]);
+        assert!(!t.contains_key("Twice"));
+    }
+
+    #[test]
     fn unknown_entry_is_an_error() {
         let mut run = |_: &str, _: Value| Ok(Value::Null);
         assert!(execute("nope", &json!({}), &mut run).is_err());
     }
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "guest"))]
 mod guest {
     wit_bindgen::generate!({ path: "wit", world: "layflat-nest" });
 
