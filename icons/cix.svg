@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Biesse CIX</title>
+  <path d="M12 6L42 6L54 18L54 58L12 58Z" fill="#e2e8ef" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M42 6L42 18L54 18Z" fill="#b8c3cf" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M17 25L49 25L49 53L17 53Z" fill="none" stroke="#236ead" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M21 29L45 29L45 49L21 49Z" fill="#b9ddf8" stroke="#34465b" stroke-width="2.55" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M24.5 35A2.5 2.5 0 1 0 29.5 35A2.5 2.5 0 1 0 24.5 35Z" fill="#236ead" stroke="#236ead" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M36.5 35A2.5 2.5 0 1 0 41.5 35A2.5 2.5 0 1 0 36.5 35Z" fill="#236ead" stroke="#236ead" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M24.5 43A2.5 2.5 0 1 0 29.5 43A2.5 2.5 0 1 0 24.5 43Z" fill="#236ead" stroke="#236ead" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M36.5 43A2.5 2.5 0 1 0 41.5 43A2.5 2.5 0 1 0 36.5 43Z" fill="#236ead" stroke="#236ead" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+</svg>

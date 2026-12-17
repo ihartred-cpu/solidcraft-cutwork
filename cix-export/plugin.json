@@ -23,6 +23,7 @@
         "label": "Biesse CIX",
         "output": "files",
         "input_schema": {
+          "x-solidcraft-icon": "icons/cix.svg",
           "type": "object",
           "required": [],
           "properties": {

@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent
 PKG = ROOT / "dist" / "layflat-nest"
+ICONS = ("panels.svg", "layflat.svg", "nest.svg")  # named by x-solidcraft-icon in plugin.json
 os.environ["PATH"] += os.pathsep + str(Path.home() / ".cargo" / "bin")
 CLI = os.environ.get("SOLIDCRAFT_CLI") or shutil.which("solidcraft-cli") or r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
 
@@ -35,6 +36,8 @@ def build():
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         for name in ("plugin.json", "layflat-nest.wasm"):
             z.write(PKG / name, f"layflat-nest/{name}")
+        for icon in ICONS:
+            z.write(ROOT / "icons" / icon, f"layflat-nest/icons/{icon}")
     sh(CLI, "plugin", "check", str(archive))
     return archive
 

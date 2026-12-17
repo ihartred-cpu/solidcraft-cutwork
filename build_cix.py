@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).parent
 CRATE = ROOT / "cix-export"
 PKG = ROOT / "dist" / "layflat-cix"
+ICONS = ("cix.svg",)  # named by x-solidcraft-icon in cix-export/plugin.json
 os.environ["PATH"] += os.pathsep + str(Path.home() / ".cargo" / "bin")
 CLI = os.environ.get("SOLIDCRAFT_CLI") or shutil.which("solidcraft-cli") or r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
 
@@ -38,6 +39,8 @@ def build():
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         for name in ("plugin.json", "layflat-cix.wasm"):
             z.write(PKG / name, f"layflat-cix/{name}")
+        for icon in ICONS:
+            z.write(ROOT / "icons" / icon, f"layflat-cix/icons/{icon}")
     sh(CLI, "plugin", "check", str(archive))
     return archive
 
