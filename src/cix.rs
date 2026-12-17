@@ -21,7 +21,7 @@
 //! points go through `nest::to_sheet` with the placement `nest` made.
 
 use crate::nest;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::fmt::Write as _;
 
 type P2 = [f64; 2];
@@ -37,11 +37,82 @@ pub struct Opts {
     pub router_tool: String,
     /// The router's diameter, mm.
     pub router_dia: f64,
+    /// Smaller routers for grooves narrower than the main one: (tool name, diameter mm).
+    pub groove_tools: Vec<(String, f64)>,
+    /// The V-bit for mitred ends (`TNM`); empty writes no V cuts and cuts mitred ends square.
+    pub v_tool: String,
+    /// The V-bit's included angle, degrees: 90 cuts a 45° mitre.
+    pub v_angle: f64,
+    /// How far the V-bit's tip goes below the board, mm, so the mitre is cut clean through.
+    pub v_extra: f64,
+    /// Bore diameters drilled with another bit: (in the model, on the machine), mm.
+    pub bore_map: Vec<(f64, f64)>,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { router_tool: String::new(), router_dia: 12.0 }
+        Opts {
+            router_tool: String::new(),
+            router_dia: 12.0,
+            groove_tools: Vec::new(),
+            v_tool: String::new(),
+            v_angle: 90.0,
+            v_extra: 0.3,
+            bore_map: Vec::new(),
+        }
+    }
+}
+
+/// `NAME:DIA` pairs, comma separated (`1_4DS:6.35, 1_8DS:3.175`). A pair that does not read is
+/// an error naming it.
+pub fn parse_tools(s: &str) -> Result<Vec<(String, f64)>, String> {
+    s.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (name, dia) = p.rsplit_once(':').ok_or_else(|| format!("groove tool `{p}`: write NAME:DIA"))?;
+            let dia: f64 = dia.trim().parse().map_err(|_| format!("groove tool `{p}`: the diameter is not a number"))?;
+            if name.trim().is_empty() || dia <= 0.0 {
+                return Err(format!("groove tool `{p}`: needs a name and a diameter above 0"));
+            }
+            Ok((name.trim().to_string(), dia))
+        })
+        .collect()
+}
+
+/// `MODEL=MACHINE` diameter pairs, comma separated (`7=8`).
+pub fn parse_bore_map(s: &str) -> Result<Vec<(f64, f64)>, String> {
+    s.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (a, b) = p.split_once('=').ok_or_else(|| format!("bore map `{p}`: write MODEL=MACHINE, as 7=8"))?;
+            match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+                (Ok(a), Ok(b)) if a > 0.0 && b > 0.0 => Ok((a, b)),
+                _ => Err(format!("bore map `{p}`: both sides must be diameters above 0")),
+            }
+        })
+        .collect()
+}
+
+impl Opts {
+    /// From the export form, with the shop's defaults (TM 2026-12-17: 1/2 in main router `1_2CS`).
+    pub fn from_options(options: &Value) -> Result<Opts, String> {
+        let text = |k: &str, d: &str| options[k].as_str().unwrap_or(d).trim().to_string();
+        Ok(Opts {
+            router_tool: text("router_tool", "1_2CS"),
+            router_dia: options["router_dia"].as_f64().unwrap_or(12.7),
+            groove_tools: parse_tools(&text("groove_tools", "1_4DS:6.35"))?,
+            v_tool: text("v_tool", ""),
+            v_angle: options["v_angle"].as_f64().unwrap_or(90.0),
+            v_extra: options["v_extra"].as_f64().unwrap_or(0.3).max(0.0),
+            bore_map: parse_bore_map(&text("bore_map", "7=8"))?,
+        })
+    }
+
+    /// The machine's diameter for a bore the model has at `dia`.
+    fn bore_dia(&self, dia: f64) -> f64 {
+        self.bore_map.iter().find(|(m, _)| (m - dia).abs() < 0.01).map_or(dia, |&(_, b)| b)
     }
 }
 
@@ -195,9 +266,78 @@ struct Cuts<'a> {
     w: &'a mut Writer,
     opts: &'a Opts,
     skipped: Vec<String>,
+    /// Bore diameters drilled with another bit: (model, machine), once each per file.
+    mapped: Vec<(f64, f64)>,
 }
 
 impl Cuts<'_> {
+    /// The router for a groove `width` wide: the largest named one no wider than it.
+    fn groove_tool(&self, width: f64) -> Option<(String, f64)> {
+        std::iter::once((self.opts.router_tool.clone(), self.opts.router_dia))
+            .chain(self.opts.groove_tools.iter().cloned())
+            .filter(|(_, d)| *d <= width + 0.01)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    /// The V cut along each mitred end whose long face lies underneath, before any outline: the
+    /// tip runs `v_extra` below the board, moved out by as much as that widens the cut, so the
+    /// mitre meets the long face's edge. Returns the long-face lines it cut, which the outline
+    /// then leaves out. A mitre that cannot be V-cut is listed and its end routed square.
+    fn vcuts(&mut self, panel: &Value, place: Place, others: &[Vec<P2>]) -> Vec<[P2; 2]> {
+        let name = panel["name"].as_str().unwrap_or("?");
+        let t = panel["thickness"].as_f64().unwrap_or(0.0);
+        let mut cut = Vec::new();
+        for op in panel["ops"].as_array().into_iter().flatten().filter(|o| o["kind"] == "bevel") {
+            let q = pts(&op["outline"]);
+            if q.len() != 4 {
+                continue;
+            }
+            let (long, short) = ([q[0], q[1]], [q[3], q[2]]);
+            let offset = dist_to_line(short[0], long);
+            let angle = (offset / t).atan().to_degrees();
+            let at = fmt_pt(place.map(long[0]));
+            if op["face"] == "ref" {
+                self.skipped.push(format!(
+                    "NOT V-CUT  {name}: mitre at {at} has its long face up; turn the show face down. End routed square"
+                ));
+                continue;
+            }
+            if self.opts.v_tool.is_empty() {
+                self.skipped.push(format!("NOT V-CUT  {name}: mitre at {at}: no V tool named. End routed square"));
+                continue;
+            }
+            let half = self.opts.v_angle / 2.0;
+            if (angle - half).abs() > 0.5 {
+                self.skipped.push(format!(
+                    "NOT V-CUT  {name}: mitre at {at} is {}°, the {}° V-bit cuts {}°. End routed square",
+                    num_short(angle), num_short(self.opts.v_angle), num_short(half)
+                ));
+                continue;
+            }
+            // out: from the short face's line toward the long face's, square to the line
+            let dir = unit2([long[1][0] - long[0][0], long[1][1] - long[0][1]]);
+            let mut out = [-dir[1], dir[0]];
+            let s = [short[0][0] - long[0][0], short[0][1] - long[0][1]];
+            if s[0] * out[0] + s[1] * out[1] > 0.0 {
+                out = [-out[0], -out[1]];
+            }
+            let shift = self.opts.v_extra * half.to_radians().tan();
+            let path: Vec<P2> = long.iter().map(|p| place.map([p[0] + out[0] * shift, p[1] + out[1] * shift])).collect();
+            // at the top the cone reaches this far out from its line
+            let reach = (t + self.opts.v_extra) * half.to_radians().tan();
+            if others.iter().any(|o| poly_near_segment(o, [path[0], path[1]], reach - shift)) {
+                self.skipped.push(format!(
+                    "NOT V-CUT  {name}: mitre at {at}: the V-bit reaches {} mm out and would cut a neighbouring part; \
+                     give it more room on the sheet. End routed square",
+                    num_short(reach)
+                ));
+                continue;
+            }
+            self.w.rout(&path, false, t + self.opts.v_extra, true, 0, &self.opts.v_tool.clone(), 0.0);
+            cut.push(long);
+        }
+        cut
+    }
     /// Bores, then pockets, then through cut-outs, then (when `outline`) the outline: a part stays
     /// held until its last cut.
     fn panel(&mut self, panel: &Value, place: Place, outline: bool) {
@@ -214,7 +354,15 @@ impl Cuts<'_> {
             let Some(c) = pt(&op["center"]) else { continue };
             let through = op["through"] == true;
             let depth = if through { t } else { op["depth"].as_f64().unwrap_or(0.0) };
-            self.w.bore(place.map(c), op["diameter"].as_f64().unwrap_or(0.0), depth, through);
+            let model = op["diameter"].as_f64().unwrap_or(0.0);
+            let dia = self.opts.bore_dia(model);
+            if (dia - model).abs() > 0.001 {
+                self.mapped.push((model, dia));
+            }
+            self.w.bore(place.map(c), dia, depth, through);
+        }
+        for op in ops.iter().filter(|o| o["kind"] == "countersink") {
+            self.skip(name, op);
         }
         for op in ops.iter().filter(|o| o["kind"] == "pocket") {
             if op["face"] != "ref" {
@@ -231,18 +379,30 @@ impl Cuts<'_> {
             let through = op["through"] == true;
             let depth = if through { t } else { op["depth"].as_f64().unwrap_or(0.0) };
             let mapped: Vec<P2> = mouth.iter().map(|&p| place.map(p)).collect();
+            let size = pt(&panel["size"]);
             match narrow_groove(&mouth) {
-                // a groove no wider than the router: one pass down its middle
-                Some((a, b, width)) if width <= dia + 0.01 => {
-                    if width < dia - 0.01 {
-                        self.skipped.push(format!(
-                            "{name}: groove {} wide is cut down its middle with the {} router: \
-                             it needs a {} cutter",
-                            num(width), num(dia), num(width)
-                        ));
+                // a straight groove: passes side by side down its length with the largest router
+                // that is not wider than it; none fits, it is left out
+                Some((a, b, width)) => match self.groove_tool(width) {
+                    None => self.skipped.push(format!(
+                        "NOT CUT  {name}: groove {} wide at {} is narrower than every router named \
+                         (main {}{}): name one in Groove routers",
+                        num(width), fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0]))), num(dia),
+                        self.opts.groove_tools.iter().map(|(n, d)| format!(", {n} {}", num(*d))).collect::<String>()
+                    )),
+                    Some((gtool, gdia)) => {
+                        let (a, b, stopped) = trim_ends(a, b, gdia, size);
+                        if stopped {
+                            self.skipped.push(format!(
+                                "{name}: stopped groove at {}: its ends are left round (Ø{})",
+                                fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0]))), num(gdia)
+                            ));
+                        }
+                        for (pa, pb) in groove_passes(a, b, width, gdia) {
+                            self.w.rout(&[place.map(pa), place.map(pb)], false, depth, through, 0, &gtool, gdia);
+                        }
                     }
-                    self.w.rout(&[place.map(a), place.map(b)], false, depth, through, 0, &tool, dia);
-                }
+                },
                 // counter-clockwise: the inside is on the left
                 _ => {
                     self.w.rout(&mapped, true, depth, through, CRC_LEFT, &tool, dia);
@@ -268,25 +428,84 @@ impl Cuts<'_> {
             self.w.rout(&mapped, true, t, true, CRC_RIGHT, &tool, dia);
         }
         if outline {
-            let mut o = pts(&panel["outline"]);
-            if o.len() >= 3 {
-                // counter-clockwise: the outside is on the right
-                if area2(&o) < 0.0 {
-                    o.reverse();
-                }
-                let mapped: Vec<P2> = o.iter().map(|&p| place.map(p)).collect();
-                self.w.rout(&mapped, true, t, true, CRC_RIGHT, &tool, dia);
-            }
+            self.outline(panel, place, &[]);
         }
     }
 
-    fn skip(&mut self, name: &str, op: &Value) {
-        let what = if op["kind"] == "bore" {
-            format!("Ø{} bore", num(op["diameter"].as_f64().unwrap_or(0.0)))
-        } else {
-            "pocket".to_string()
+    /// The panel's outline, routed through with the outside on the right, after everything else.
+    /// Sides that lie on a V-cut line (`vcut`) are already cut: the rest is routed as open runs.
+    fn outline(&mut self, panel: &Value, place: Place, vcut: &[[P2; 2]]) {
+        let t = panel["thickness"].as_f64().unwrap_or(0.0);
+        let (tool, dia) = (self.opts.router_tool.clone(), self.opts.router_dia);
+        let mut o = pts(&panel["outline"]);
+        if o.len() < 3 {
+            return;
+        }
+        // counter-clockwise: the outside is on the right
+        if area2(&o) < 0.0 {
+            o.reverse();
+        }
+        let n = o.len();
+        let on_cut = |i: usize| {
+            let (a, b) = (o[i], o[(i + 1) % n]);
+            vcut.iter().any(|l| dist_to_segment(a, *l) < 0.05 && dist_to_segment(b, *l) < 0.05)
         };
-        let face = if op["face"] == "edge" { "an edge" } else { "the underside" };
+        let Some(first) = (0..n).find(|&i| on_cut(i)) else {
+            let mapped: Vec<P2> = o.iter().map(|&p| place.map(p)).collect();
+            self.w.rout(&mapped, true, t, true, CRC_RIGHT, &tool, dia);
+            return;
+        };
+        // walk the sides from just after a V-cut side; each run of uncut sides is one open path
+        let mut run: Vec<P2> = Vec::new();
+        for k in 1..=n {
+            let i = (first + k) % n;
+            if on_cut(i) {
+                if run.len() >= 2 {
+                    self.w.rout(&run, false, t, true, CRC_RIGHT, &tool, dia);
+                }
+                run.clear();
+                continue;
+            }
+            if run.is_empty() {
+                run.push(place.map(o[i]));
+            }
+            run.push(place.map(o[(i + 1) % n]));
+        }
+        if run.len() >= 2 {
+            self.w.rout(&run, false, t, true, CRC_RIGHT, &tool, dia);
+        }
+    }
+
+    /// What was left out, then each bore diameter drilled with another bit.
+    fn report(self) -> Vec<String> {
+        let mut out = self.skipped;
+        let mut seen: Vec<(f64, f64)> = Vec::new();
+        for m in self.mapped {
+            if !seen.iter().any(|s| (s.0 - m.0).abs() < 0.001 && (s.1 - m.1).abs() < 0.001) {
+                seen.push(m);
+            }
+        }
+        for (a, b) in seen {
+            out.push(format!("Ø{} bores in the model are drilled Ø{} (bore map)", num_short(a), num_short(b)));
+        }
+        out
+    }
+
+    fn skip(&mut self, name: &str, op: &Value) {
+        let what = match op["kind"].as_str() {
+            Some("bore") => format!("Ø{} bore", num(op["diameter"].as_f64().unwrap_or(0.0))),
+            Some("countersink") => format!(
+                "Ø{} countersink ({} deep)",
+                num(op["diameter"].as_f64().unwrap_or(0.0)),
+                num(op["depth"].as_f64().unwrap_or(0.0))
+            ),
+            _ => "pocket".to_string(),
+        };
+        let face = match op["face"].as_str() {
+            Some("edge") => "an edge",
+            Some("ref") => "the top face (no countersink tool)",
+            _ => "the underside",
+        };
         let at = pt(&op["center"]).map(fmt_pt).unwrap_or_default();
         self.skipped.push(format!("{name}: {what} at {at} on {face} not written"));
     }
@@ -294,6 +513,86 @@ impl Cuts<'_> {
 
 fn fmt_pt(p: P2) -> String {
     format!("({}, {})", num(p[0]), num(p[1]))
+}
+
+fn unit2(a: P2) -> P2 {
+    let n = a[0].hypot(a[1]);
+    if n == 0.0 { [1.0, 0.0] } else { [a[0] / n, a[1] / n] }
+}
+
+/// How far `p` is from the line through `l`.
+fn dist_to_line(p: P2, l: [P2; 2]) -> f64 {
+    let d = unit2([l[1][0] - l[0][0], l[1][1] - l[0][1]]);
+    ((p[0] - l[0][0]) * d[1] - (p[1] - l[0][1]) * d[0]).abs()
+}
+
+/// How far `p` is from the segment `l`.
+fn dist_to_segment(p: P2, l: [P2; 2]) -> f64 {
+    let (a, b) = (l[0], l[1]);
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    let len2 = ab[0] * ab[0] + ab[1] * ab[1];
+    let k = if len2 == 0.0 { 0.0 } else { (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2).clamp(0.0, 1.0) };
+    (p[0] - a[0] - k * ab[0]).hypot(p[1] - a[1] - k * ab[1])
+}
+
+fn segments_cross(a: [P2; 2], b: [P2; 2]) -> bool {
+    let side = |p: P2, l: [P2; 2]| (l[1][0] - l[0][0]) * (p[1] - l[0][1]) - (l[1][1] - l[0][1]) * (p[0] - l[0][0]);
+    side(a[0], b) * side(a[1], b) < 0.0 && side(b[0], a) * side(b[1], a) < 0.0
+}
+
+/// Whether any part of the closed polygon `poly` comes within `r` of the segment `l`.
+fn poly_near_segment(poly: &[P2], l: [P2; 2], r: f64) -> bool {
+    let n = poly.len();
+    (0..n).any(|i| {
+        let e = [poly[i], poly[(i + 1) % n]];
+        segments_cross(e, l)
+            || dist_to_segment(e[0], l) < r
+            || dist_to_segment(e[1], l) < r
+            || dist_to_segment(l[0], e) < r
+            || dist_to_segment(l[1], e) < r
+    })
+}
+
+/// A groove's centre line from `a` to `b`, cut with a `d` router: an end inside the panel is
+/// pulled in by `d/2` so the cut stops at the groove's end (and is reported as stopped); an end
+/// on the panel's edge stays. Without the panel's `size` both ends stay.
+fn trim_ends(a: P2, b: P2, d: f64, size: Option<P2>) -> (P2, P2, bool) {
+    let Some(size) = size else { return (a, b, false) };
+    let on_edge = |p: P2| p[0] < 0.01 || p[1] < 0.01 || p[0] > size[0] - 0.01 || p[1] > size[1] - 0.01;
+    let dir = unit2([b[0] - a[0], b[1] - a[1]]);
+    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+    let (mut a2, mut b2, mut stopped) = (a, b, false);
+    if !on_edge(a) {
+        let k = (d / 2.0).min(len / 2.0);
+        a2 = [a[0] + dir[0] * k, a[1] + dir[1] * k];
+        stopped = true;
+    }
+    if !on_edge(b) {
+        let k = (d / 2.0).min(len / 2.0);
+        b2 = [b[0] - dir[0] * k, b[1] - dir[1] * k];
+        stopped = true;
+    }
+    (a2, b2, stopped)
+}
+
+/// The passes that clear a groove `width` wide along `a`–`b` with a `d` router: one down the
+/// middle when the router is the groove's width, else side by side from edge to edge, each
+/// overlapping the last by at least a fifth of the router.
+fn groove_passes(a: P2, b: P2, width: f64, d: f64) -> Vec<(P2, P2)> {
+    let spare = (width - d).max(0.0);
+    if spare < 0.01 {
+        return vec![(a, b)];
+    }
+    let n = (spare / (0.8 * d)).ceil() as usize + 1;
+    let dir = unit2([b[0] - a[0], b[1] - a[1]]);
+    let across = [-dir[1], dir[0]];
+    (0..n)
+        .map(|i| {
+            let off = -spare / 2.0 + spare * i as f64 / (n - 1) as f64;
+            let m = |p: P2| [p[0] + across[0] * off, p[1] + across[1] * off];
+            (m(a), m(b))
+        })
+        .collect()
 }
 
 /// A rectangle's two short-side midpoints and its width, when it is a rectangle.
@@ -329,9 +628,13 @@ pub fn panel_cix(panel: &Value, opts: &Opts) -> (String, Vec<String>) {
     let outline = pts(&panel["outline"]);
     let shaped = outline.len() >= 3 && !is_box(&outline, size);
     w.geo(&[[0.0, 0.0], [size[0], 0.0], [size[0], size[1]], [0.0, size[1]]]);
-    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new() };
-    cuts.panel(panel, Place::Panel, shaped);
-    let skipped = cuts.skipped;
+    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new() };
+    cuts.panel(panel, Place::Panel, false);
+    let vcut = cuts.vcuts(panel, Place::Panel, &[]);
+    if shaped || !vcut.is_empty() {
+        cuts.outline(panel, Place::Panel, &vcut);
+    }
+    let skipped = cuts.report();
     (w.out, skipped)
 }
 
@@ -354,16 +657,24 @@ pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Resu
             .ok_or_else(|| format!("the sheet places `{}`, which was not laid flat", pl.id))?;
         placed.push((panel, pl));
     }
-    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new() };
+    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new() };
     for (panel, pl) in &placed {
         cuts.panel(panel, Place::On(pl), false);
     }
-    for (panel, pl) in &placed {
-        let outline_only = json!({"name": panel["name"], "thickness": panel["thickness"],
-                                  "outline": panel["outline"], "ops": [], "holes": []});
-        cuts.panel(&outline_only, Place::On(pl), true);
+    // every part's outline on the sheet, to keep a V cut off its neighbours
+    let footprints: Vec<Vec<P2>> = placed
+        .iter()
+        .map(|(panel, pl)| pts(&panel["outline"]).into_iter().map(|p| nest::to_sheet(pl, p)).collect())
+        .collect();
+    let mut vcuts = Vec::new();
+    for (k, (panel, pl)) in placed.iter().enumerate() {
+        let others: Vec<Vec<P2>> = footprints.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, f)| f.clone()).collect();
+        vcuts.push(cuts.vcuts(panel, Place::On(pl), &others));
     }
-    let skipped = cuts.skipped;
+    for ((panel, pl), vcut) in placed.iter().zip(&vcuts) {
+        cuts.outline(panel, Place::On(pl), vcut);
+    }
+    let skipped = cuts.report();
     Ok((w.out, skipped))
 }
 
@@ -398,10 +709,7 @@ pub fn export(options: &Value, run: crate::Run) -> Result<Vec<u8>, String> {
 /// The command plugin's `cix` entry writes them straight into its output folder.
 pub fn files(options: &Value, run: crate::Run) -> Result<Vec<(String, Vec<u8>)>, String> {
     let layout = options["layout"].as_str().unwrap_or("sheets");
-    let opts = Opts {
-        router_tool: options["router_tool"].as_str().unwrap_or("").trim().to_string(),
-        router_dia: options["router_dia"].as_f64().unwrap_or(12.0),
-    };
+    let opts = Opts::from_options(options)?;
     let out = match layout {
         "sheets" => nest::entry(options, run)?,
         "panels" => crate::execute("layflat", options, run)?,
@@ -419,6 +727,15 @@ pub fn files(options: &Value, run: crate::Run) -> Result<Vec<(String, Vec<u8>)>,
     );
     if opts.router_tool.is_empty() {
         report.push_str("No router tool named: ROUT macros carry no TNM.\n\n");
+    }
+    if opts.v_tool.is_empty() {
+        report.push_str("No V tool named: mitred ends are routed square.\n\n");
+    } else {
+        let _ = writeln!(
+            report,
+            "V cuts with {} ({}° included), tip {} mm below the board: check them in simulation.\n",
+            opts.v_tool, num_short(opts.v_angle), num_short(opts.v_extra)
+        );
     }
     let paper_opts = crate::paper::Opts::from_options(options);
     let paperwork = options["paperwork"].as_bool().unwrap_or(true);
@@ -561,6 +878,7 @@ pub fn zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn side() -> Value {
         json!({
@@ -612,7 +930,7 @@ mod tests {
 
     #[test]
     fn a_groove_is_one_pass_down_its_middle() {
-        let opts = Opts { router_tool: "E6".into(), router_dia: 6.0 };
+        let opts = Opts { router_tool: "E6".into(), router_dia: 6.0, ..Opts::default() };
         let (cix, skipped) = panel_cix(&side(), &opts);
         assert_eq!(cix.matches("NAME=ROUT\n").count(), 1);
         let rout = &cix[cix.find("NAME=ROUT").unwrap()..];
@@ -695,7 +1013,8 @@ mod tests {
         let z = export(&json!({}), &mut run).unwrap();
         let text = String::from_utf8_lossy(&z);
         assert!(text.contains("Sheet01_MDF_18.cix"), "sheets is the default layout");
-        assert!(text.contains("LPX=2800.0000"));
+        assert!(text.contains("LPX=2438.4000") && text.contains("LPY=1219.2000"), "a 4 x 8 sheet by default");
+        assert!(text.contains("PARAM,NAME=TNM,VALUE=\"1_2CS\""), "the 1/2 in main router by default");
         assert!(text.contains("PARAM,NAME=CRC,VALUE=2"), "the top is routed out of the sheet");
         assert!(text.contains("nest_sheets.html") && text.contains("labels.html"));
         assert!(text.contains("Program #</small>Sheet01_MDF_18"));
@@ -703,5 +1022,127 @@ mod tests {
         let z = export(&json!({"paperwork": false}), &mut run).unwrap();
         assert!(!String::from_utf8_lossy(&z).contains("labels.html"));
         assert!(export(&json!({"layout": "nope"}), &mut run).is_err());
+    }
+
+    fn dado(width: f64) -> Value {
+        // the back dado along a 762 side, running edge to edge, 6.35 deep
+        let (y0, y1) = (19.05, 19.05 + width);
+        json!({
+            "name": "CNC BC2 Left Side", "material": "3/4 Prefinished Maple Plywood", "thickness": 19.05,
+            "size": [762.0, 584.2], "outline": [[0, 0], [762, 0], [762, 584.2], [0, 584.2]], "holes": [],
+            "ops": [{"kind": "pocket", "face": "ref", "center": [381, (y0 + y1) / 2.0, 0], "depth": 6.35,
+                     "through": false, "axis": [0, 0, 1],
+                     "outline": [[0, y0, 0], [762, y0, 0], [762, y1, 0], [0, y1, 0]]}]
+        })
+    }
+
+    fn shop() -> Opts {
+        Opts::from_options(&json!({})).unwrap()
+    }
+
+    fn routs(cix: &str) -> Vec<&str> {
+        cix.split("NAME=ROUT\n").skip(1).collect()
+    }
+
+    #[test]
+    fn a_dado_narrower_than_the_router_is_cut_with_a_smaller_one_in_passes() {
+        let (cix, skipped) = panel_cix(&dado(6.731), &shop());
+        let r = routs(&cix);
+        assert_eq!(r.len(), 2, "two 1/4 in passes clear 6.731");
+        assert!(r.iter().all(|x| x.contains("TNM,VALUE=\"1_4DS\"") && x.contains("DIA,VALUE=6.3500")));
+        assert!(!cix.contains("TNM,VALUE=\"1_2CS\""), "the 1/2 in router never cuts it");
+        // the passes' edges are the dado's edges: centres 19.05 + 3.175 and 25.781 - 3.175
+        let ys: Vec<String> = values(&cix, "Y");
+        assert!(ys.contains(&"22.2250".to_string()) && ys.contains(&"22.6060".to_string()), "{ys:?}");
+        assert!(skipped.is_empty(), "{skipped:?}");
+    }
+
+    #[test]
+    fn a_groove_no_router_fits_is_left_out_and_listed() {
+        let mut opts = shop();
+        opts.groove_tools.clear();
+        let (cix, skipped) = panel_cix(&dado(6.731), &opts);
+        assert!(routs(&cix).is_empty(), "nothing is cut wider than the groove");
+        assert!(skipped.iter().any(|s| s.starts_with("NOT CUT") && s.contains("6.7310")), "{skipped:?}");
+    }
+
+    #[test]
+    fn a_groove_wider_than_the_router_is_cleared_and_a_stopped_one_keeps_its_length() {
+        let mut p = dado(19.05);
+        let (cix, _) = panel_cix(&p, &shop());
+        let r = routs(&cix);
+        assert_eq!(r.len(), 2);
+        assert!(r.iter().all(|x| x.contains("TNM,VALUE=\"1_2CS\"")));
+        // stopped 100 from each end: the cutter's centre stops half its width short
+        p["ops"][0]["outline"] = json!([[100, 19.05, 0], [662, 19.05, 0], [662, 38.1, 0], [100, 38.1, 0]]);
+        let (cix, skipped) = panel_cix(&p, &shop());
+        let xs = values(&cix, "X").into_iter().chain(values(&cix, "XE")).collect::<Vec<_>>();
+        assert!(xs.contains(&"106.3500".to_string()) && xs.contains(&"655.6500".to_string()), "{xs:?}");
+        assert!(skipped.iter().any(|s| s.contains("stopped groove")));
+    }
+
+    #[test]
+    fn a_7mm_confirmat_is_drilled_8_and_its_countersink_is_listed() {
+        let mut p = dado(6.731);
+        p["ops"] = json!([
+            {"kind": "bore", "face": "ref", "center": [37, 50, 0], "diameter": 7.0, "depth": 19.05, "through": true, "axis": [0, 0, 1]},
+            {"kind": "countersink", "face": "back", "center": [37, 50, 19.05], "diameter": 10.0, "depth": 1.5, "through": false, "axis": [0, 0, -1]},
+            {"kind": "bore", "face": "ref", "center": [37, 100, 0], "diameter": 5.0, "depth": 12.0, "through": false, "axis": [0, 0, 1]}]);
+        let (cix, skipped) = panel_cix(&p, &shop());
+        assert_eq!(values(&cix, "DIA"), ["8.0000", "5.0000"]);
+        assert!(routs(&cix).is_empty(), "the countersink is not routed");
+        assert!(skipped.iter().any(|s| s.contains("Ø10.0000 countersink") && s.contains("underside")), "{skipped:?}");
+        assert!(skipped.iter().any(|s| s.contains("Ø7 bores in the model are drilled Ø8")));
+        assert!(parse_bore_map("7=x").is_err() && parse_tools("1_4DS").is_err());
+    }
+
+    fn skin() -> Value {
+        // a toe kick skin laid show face down: its mitre's long line at x 1200 underneath, the
+        // short line at x 1180.95 on top
+        json!({
+            "name": "CNC TK1 Skin", "material": "Mahogany", "thickness": 19.05,
+            "size": [1200.0, 101.6], "outline": [[0, 0], [1200, 0], [1200, 101.6], [0, 101.6]], "holes": [],
+            "ops": [{"kind": "bevel", "face": "back", "center": [1190.475, 50.8, 9.525], "depth": 19.05,
+                     "through": true, "axis": [-0.707, 0, 0.707],
+                     "outline": [[1200, 0, 19.05], [1200, 101.6, 19.05], [1180.95, 101.6, 0], [1180.95, 0, 0]]}]
+        })
+    }
+
+    #[test]
+    fn a_mitre_is_v_cut_and_the_outline_leaves_that_end() {
+        let mut opts = shop();
+        opts.v_tool = "VBIT".into();
+        let (cix, skipped) = panel_cix(&skin(), &opts);
+        let r = routs(&cix);
+        assert_eq!(r.len(), 2, "the V cut, then the outline as one open run");
+        assert!(r[0].contains("TNM,VALUE=\"VBIT\"") && r[0].contains("DP,VALUE=19.3500") && r[0].contains("CRC,VALUE=0"));
+        // moved out by the 0.3 below the board
+        assert!(r[0].contains("X,VALUE=1200.3000"));
+        assert!(r[1].contains("TNM,VALUE=\"1_2CS\"") && r[1].contains("CRC,VALUE=2"));
+        assert_eq!(r[1].matches("NAME=LINE_EP").count(), 3, "three sides, not the mitred end");
+        assert!(skipped.is_empty(), "{skipped:?}");
+        // no V tool: the end is routed square and listed
+        let (cix, skipped) = panel_cix(&skin(), &shop());
+        assert!(!cix.contains("VBIT") && skipped.iter().any(|s| s.starts_with("NOT V-CUT")));
+        assert!(routs(&cix).is_empty(), "a panel cut to size: its square end needs no routing");
+        // show face up: cannot be V-cut
+        let mut up = skin();
+        up["ops"][0]["face"] = json!("ref");
+        let (_, skipped) = panel_cix(&up, &opts);
+        assert!(skipped.iter().any(|s| s.contains("long face up")));
+    }
+
+    #[test]
+    fn a_v_cut_that_would_reach_a_neighbour_is_left_out() {
+        let mut opts = shop();
+        opts.v_tool = "VBIT".into();
+        let part = |x: f64| json!({"id": "CNC TK1 Skin", "x": x, "y": 10.0, "rotation": 0, "length": 1200.0, "width": 101.6, "origin": [0.0, 0.0]});
+        let near_one = json!({"index": 1, "material": "Mahogany", "thickness": 19.05, "parts": [part(10.0), part(1222.7)]});
+        let (_, skipped) = sheet_cix(&near_one, [2438.4, 1219.2], &[skin()], &opts).unwrap();
+        assert!(skipped.iter().any(|s| s.contains("neighbouring part")), "{skipped:?}");
+        let apart = json!({"index": 1, "material": "Mahogany", "thickness": 19.05, "parts": [part(10.0), part(1240.0)]});
+        let (cix, skipped) = sheet_cix(&apart, [2438.4, 2438.4], &[skin()], &opts).unwrap();
+        assert!(!skipped.iter().any(|s| s.contains("neighbouring")), "{skipped:?}");
+        assert_eq!(cix.matches("TNM,VALUE=\"VBIT\"").count(), 2);
     }
 }

@@ -187,7 +187,7 @@
               "type": "number",
               "title": "Sheet length",
               "description": "The sheet's side along its grain, in mm.",
-              "default": 2800,
+              "default": 2438.4,
               "minimum": 100,
               "maximum": 10000
             },
@@ -195,7 +195,7 @@
               "type": "number",
               "title": "Sheet width",
               "description": "The sheet's side across its grain, in mm.",
-              "default": 2070,
+              "default": 1219.2,
               "minimum": 100,
               "maximum": 10000
             },
@@ -211,7 +211,7 @@
               "type": "number",
               "title": "Part spacing",
               "description": "The gap between parts, in mm: the cutter's diameter for a router, the kerf for a saw.",
-              "default": 12,
+              "default": 12.7,
               "minimum": 0,
               "maximum": 50
             },
@@ -259,15 +259,49 @@
               "type": "string",
               "title": "Router tool",
               "description": "The router's name in the machine's tool table (TNM). Empty leaves it out.",
-              "default": ""
+              "default": "1_2CS"
             },
             "router_dia": {
               "type": "number",
               "title": "Router diameter",
-              "description": "In mm. A groove no wider than this is one pass down its middle.",
-              "default": 12,
+              "description": "In mm. The main router: outlines, and grooves at least this wide.",
+              "default": 12.7,
               "minimum": 1,
               "maximum": 50
+            },
+            "groove_tools": {
+              "type": "string",
+              "title": "Groove routers",
+              "description": "Smaller routers for grooves narrower than the main router, as NAME:DIA in mm, comma separated. A groove is cut with the largest router not wider than it, in passes side by side; a groove narrower than every router is left out and listed in report.txt.",
+              "default": "1_4DS:6.35"
+            },
+            "v_tool": {
+              "type": "string",
+              "title": "V tool",
+              "description": "The V-bit's name in the machine's tool table, for mitred ends (the toe kick skin). Empty writes no V cuts: mitred ends are routed square and listed.",
+              "default": ""
+            },
+            "v_angle": {
+              "type": "number",
+              "title": "V-bit angle",
+              "description": "The V-bit's included angle in degrees: 90 cuts a 45 degree mitre.",
+              "default": 90,
+              "minimum": 10,
+              "maximum": 170
+            },
+            "v_extra": {
+              "type": "number",
+              "title": "V cut below board",
+              "description": "How far the V-bit's tip goes below the board, in mm, so the mitre is cut clean through. The line moves out to match.",
+              "default": 0.3,
+              "minimum": 0,
+              "maximum": 3
+            },
+            "bore_map": {
+              "type": "string",
+              "title": "Bore map",
+              "description": "Bore diameters drilled with another bit, as MODEL=MACHINE in mm, comma separated. 7=8: 7 mm Confirmat holes are drilled 8 mm (no 7 mm drill on the CNC).",
+              "default": "7=8"
             },
             "match": {
               "type": "string",
@@ -309,7 +343,7 @@
               "type": "number",
               "title": "Sheet length",
               "description": "The sheet's side along its grain, in mm.",
-              "default": 2800,
+              "default": 2438.4,
               "minimum": 100,
               "maximum": 10000
             },
@@ -317,7 +351,7 @@
               "type": "number",
               "title": "Sheet width",
               "description": "The sheet's side across its grain, in mm.",
-              "default": 2070,
+              "default": 1219.2,
               "minimum": 100,
               "maximum": 10000
             },
@@ -333,7 +367,7 @@
               "type": "number",
               "title": "Part spacing",
               "description": "The gap between parts, in mm: the cutter's diameter for a router, the kerf for a saw.",
-              "default": 12,
+              "default": 12.7,
               "minimum": 0,
               "maximum": 50
             },

@@ -383,15 +383,15 @@ pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool)
     })
 }
 
-/// The sheet from the entry's parameters, with the defaults for a 2800 × 2070 board cut with a
-/// 12 mm router.
+/// The sheet from the entry's parameters, with the shop's defaults (TM 2026-12-17): a 4 × 8 ft
+/// board (2438.4 × 1219.2) cut with the 1/2 in (12.7 mm) router.
 pub fn sheet_of(params: &Value) -> Result<Sheet, String> {
     let num = |k: &str, d: f64| params[k].as_f64().unwrap_or(d);
     let sheet = Sheet {
-        length: num("sheet_length", 2800.0),
-        width: num("sheet_width", 2070.0),
+        length: num("sheet_length", 2438.4),
+        width: num("sheet_width", 1219.2),
         margin: num("margin", 10.0),
-        spacing: num("spacing", 12.0),
+        spacing: num("spacing", 12.7),
     };
     if !(sheet.margin >= 0.0 && sheet.spacing >= 0.0) {
         return Err("the margin and spacing must not be negative".to_string());
