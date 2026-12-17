@@ -414,6 +414,10 @@ pub fn export(options: &Value, run: crate::Run) -> Result<Vec<u8>, String> {
     if opts.router_tool.is_empty() {
         report.push_str("No router tool named: ROUT macros carry no TNM.\n\n");
     }
+    let paper_opts = crate::paper::Opts::from_options(options);
+    let paperwork = options["paperwork"].as_bool().unwrap_or(true);
+    let mut programs: Vec<String> = Vec::new();
+    let mut labels: Vec<crate::paper::Label> = Vec::new();
     let mut taken = Vec::new();
     let note = |report: &mut String, lines: &[String]| {
         for s in lines {
@@ -433,12 +437,27 @@ pub fn export(options: &Value, run: crate::Run) -> Result<Vec<u8>, String> {
             );
             let (cix, skipped) = sheet_cix(sheet, size, &panels, &opts)?;
             let names: Vec<&str> = sheet["parts"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str()).collect();
+            for (k, name) in names.iter().enumerate() {
+                labels.push(crate::paper::Label {
+                    panel: name.to_string(),
+                    program: stem.clone(),
+                    number: k + 1,
+                    sheet: sheet["index"].as_u64().unwrap_or(0),
+                });
+            }
+            programs.push(stem.clone());
             let _ = writeln!(report, "{stem}.cix  {} parts: {}", names.len(), names.join(", "));
             note(&mut report, &skipped);
             files.push((format!("{stem}.cix"), cix.into_bytes()));
         }
         for u in out["unplaced"].as_array().into_iter().flatten() {
             let _ = writeln!(report, "NOT NESTED  {}: {}", u["id"].as_str().unwrap_or("?"), u["reason"].as_str().unwrap_or(""));
+            if let Some(id) = u["id"].as_str() {
+                labels.push(crate::paper::Label { panel: id.into(), program: "NOT NESTED".into(), number: 0, sheet: 0 });
+            }
+        }
+        if paperwork {
+            files.push(("nest_sheets.html".into(), crate::paper::nest_sheets(&out, &programs, &panels, &paper_opts).into_bytes()));
         }
         note(&mut report, &warnings_of(&out));
     }
@@ -446,6 +465,7 @@ pub fn export(options: &Value, run: crate::Run) -> Result<Vec<u8>, String> {
         for panel in &panels {
             let name = panel["name"].as_str().unwrap_or("panel");
             let stem = unique(file_stem(name), &mut taken);
+            labels.push(crate::paper::Label { panel: name.into(), program: stem.clone(), number: 0, sheet: 0 });
             let (cix, skipped) = panel_cix(panel, &opts);
             let _ = writeln!(report, "{stem}.cix  {name}{}", if panel["flipped"] == true { "  (turned over)" } else { "" });
             note(&mut report, &skipped);
@@ -462,6 +482,9 @@ pub fn export(options: &Value, run: crate::Run) -> Result<Vec<u8>, String> {
     }
     for f in out["failed"].as_array().into_iter().flatten() {
         let _ = writeln!(report, "NOT WRITTEN  {}: {}", f["name"].as_str().unwrap_or("?"), f["reason"].as_str().unwrap_or(""));
+    }
+    if paperwork {
+        files.push(("labels.html".into(), crate::paper::labels(&labels, &panels, &paper_opts).into_bytes()));
     }
     files.push(("report.txt".into(), report.into_bytes()));
     Ok(zip(&files))
@@ -668,6 +691,11 @@ mod tests {
         assert!(text.contains("Sheet01_MDF_18.cix"), "sheets is the default layout");
         assert!(text.contains("LPX=2800.0000"));
         assert!(text.contains("PARAM,NAME=CRC,VALUE=2"), "the top is routed out of the sheet");
+        assert!(text.contains("nest_sheets.html") && text.contains("labels.html"));
+        assert!(text.contains("Program #</small>Sheet01_MDF_18"));
+        assert!(text.contains("<span>Sheet01_MDF_18</span><span>S1 #1</span>"));
+        let z = export(&json!({"paperwork": false}), &mut run).unwrap();
+        assert!(!String::from_utf8_lossy(&z).contains("labels.html"));
         assert!(export(&json!({"layout": "nope"}), &mut run).is_err());
     }
 }

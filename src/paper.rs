@@ -1,0 +1,482 @@
+//! Shop paperwork that goes in the CIX export's zip beside the programs: the CNC operator's nest
+//! sheets (`nest_sheets.html`, one printed page per sheet) and the part labels (`labels.html`, one
+//! label per printed page, for a label printer). Plain HTML with inline SVG, so any browser prints
+//! it and `cargo test` covers it.
+//!
+//! First version (2026-12-17). Guesses, to check with the shop:
+//! - nest sheets print on Letter, landscape; labels are 2 × 2 in, one label per page;
+//! - sizes in inches to the nearest 1/32, length first: the grain direction when the part has
+//!   grain, else its longer side;
+//! - the layout is drawn with the sheet's origin at the lower left (x to the right along the
+//!   sheet's length), as the CIX has it;
+//! - "program #" is the CIX file's name, without `.cix`.
+
+use crate::nest;
+use serde_json::Value;
+use std::fmt::Write as _;
+
+type P2 = [f64; 2];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Units {
+    Inch,
+    Mm,
+}
+
+/// What the paperwork takes from the export form.
+#[derive(Debug, Clone)]
+pub struct Opts {
+    pub units: Units,
+    /// Job name or number, printed on every sheet and label. Empty leaves it off.
+    pub job: String,
+    /// Label size in inches.
+    pub label_w: f64,
+    pub label_h: f64,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts { units: Units::Inch, job: String::new(), label_w: 2.0, label_h: 2.0 }
+    }
+}
+
+impl Opts {
+    pub fn from_options(o: &Value) -> Opts {
+        let d = Opts::default();
+        Opts {
+            units: if o["units"] == "mm" { Units::Mm } else { Units::Inch },
+            job: o["job"].as_str().unwrap_or("").trim().to_string(),
+            label_w: o["label_width"].as_f64().filter(|v| *v >= 0.75).unwrap_or(d.label_w),
+            label_h: o["label_height"].as_f64().filter(|v| *v >= 0.75).unwrap_or(d.label_h),
+        }
+    }
+}
+
+/// One label: which laid panel, the program that cuts it, and where it sits.
+pub struct Label {
+    pub panel: String,
+    pub program: String,
+    /// The part's number on its nest sheet; 0 for none.
+    pub number: usize,
+    /// The sheet's index; 0 for none.
+    pub sheet: u64,
+}
+
+fn esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// A length for the shop: `23 5/8"` or `600`.
+pub fn len(mm: f64, units: Units) -> String {
+    match units {
+        Units::Mm => {
+            let s = format!("{mm:.1}");
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        }
+        Units::Inch => {
+            let n = (mm / 25.4 * 32.0).round() as i64;
+            let (whole, mut num, mut den) = (n / 32, n % 32, 32);
+            while num > 0 && num % 2 == 0 {
+                num /= 2;
+                den /= 2;
+            }
+            match (whole, num) {
+                (w, 0) => format!("{w}\""),
+                (0, f) => format!("{f}/{den}\""),
+                (w, f) => format!("{w} {f}/{den}\""),
+            }
+        }
+    }
+}
+
+/// The panel's size as `length × width`, length along the grain when it has one.
+fn size_of(panel: &Value) -> (f64, f64) {
+    let s = [panel["size"][0].as_f64().unwrap_or(0.0), panel["size"][1].as_f64().unwrap_or(0.0)];
+    match panel["grain"].as_str() {
+        Some("y") => (s[1], s[0]),
+        Some("x") => (s[0], s[1]),
+        _ => (s[0].max(s[1]), s[0].min(s[1])),
+    }
+}
+
+fn size_text(panel: &Value, units: Units) -> String {
+    let (l, w) = size_of(panel);
+    let t = panel["thickness"].as_f64().unwrap_or(0.0);
+    format!("{} × {} × {}", len(l, units), len(w, units), len(t, units))
+}
+
+fn sides(panel: &Value) -> Vec<&str> {
+    panel["banding"]["sides"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+}
+
+/// Banding as text: `2L 1S` (long and short edges), or `none`.
+fn banding_text(panel: &Value) -> String {
+    let s = sides(panel);
+    let size = [panel["size"][0].as_f64().unwrap_or(0.0), panel["size"][1].as_f64().unwrap_or(0.0)];
+    // x0/x1 are the ends across x: as long as the panel is wide (size[1])
+    let x_long = size[1] > size[0];
+    let (mut long, mut short) = (0, 0);
+    for e in &s {
+        let is_x = e.starts_with('x');
+        if is_x == x_long { long += 1 } else { short += 1 }
+    }
+    match (long, short) {
+        (0, 0) => "none".into(),
+        (l, 0) => format!("{l}L"),
+        (0, s) => format!("{s}S"),
+        (l, s) => format!("{l}L {s}S"),
+    }
+}
+
+/// The part's name without its cabinet's, and the cabinet: from the banding plan when there is one.
+fn names(panel: &Value) -> (String, String) {
+    let full = panel["name"].as_str().unwrap_or("?").to_string();
+    match (panel["banding"]["part"].as_str(), panel["banding"]["cabinet"].as_str()) {
+        (Some(p), Some(c)) => (p.to_string(), c.to_string()),
+        _ => (full, String::new()),
+    }
+}
+
+/// A small drawing of the panel as laid (x to the right): a heavy line on each banded edge and the
+/// grain as an arrow. `w` × `h` is the box it fits in, in the SVG's own units.
+fn part_icon(panel: &Value, w: f64, h: f64) -> String {
+    let size = [panel["size"][0].as_f64().unwrap_or(1.0).max(1.0), panel["size"][1].as_f64().unwrap_or(1.0).max(1.0)];
+    // keep a long thin part readable: never thinner than a quarter of its length
+    let aspect = (size[1] / size[0]).clamp(0.25, 4.0);
+    let pad = 0.12 * w.min(h);
+    let (bw, bh) = {
+        let (mw, mh) = (w - 2.0 * pad, h - 2.0 * pad);
+        if mh / mw > aspect { (mw, mw * aspect) } else { (mh / aspect, mh) }
+    };
+    let (x0, y0) = ((w - bw) / 2.0, (h - bh) / 2.0);
+    let (x1, y1) = (x0 + bw, y0 + bh);
+    let thin = 0.02 * w.min(h);
+    let thick = 0.08 * w.min(h);
+    let mut s = format!(
+        "<svg viewBox=\"0 0 {w} {h}\" class=\"icon\"><rect x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{bw:.2}\" height=\"{bh:.2}\" \
+         fill=\"none\" stroke=\"#000\" stroke-width=\"{thin:.2}\"/>"
+    );
+    // panel y up, SVG y down: y0 is the bottom edge
+    for e in sides(panel) {
+        let (a, b) = match e {
+            "x0" => ([x0, y0], [x0, y1]),
+            "x1" => ([x1, y0], [x1, y1]),
+            "y0" => ([x0, y1], [x1, y1]),
+            "y1" => ([x0, y0], [x1, y0]),
+            _ => continue,
+        };
+        let _ = write!(
+            s,
+            "<line x1=\"{:.2}\" y1=\"{:.2}\" x2=\"{:.2}\" y2=\"{:.2}\" stroke=\"#000\" stroke-width=\"{thick:.2}\" stroke-linecap=\"square\"/>",
+            a[0], a[1], b[0], b[1]
+        );
+    }
+    if let Some(g) = panel["grain"].as_str() {
+        let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let r = 0.32 * if g == "x" { bw } else { bh };
+        let hd = 0.06 * w.min(h);
+        let (a, b, h1, h2) = if g == "x" {
+            ([cx - r, cy], [cx + r, cy], [cx + r - hd, cy - hd], [cx + r - hd, cy + hd])
+        } else {
+            ([cx, cy + r], [cx, cy - r], [cx - hd, cy - r + hd], [cx + hd, cy - r + hd])
+        };
+        let _ = write!(
+            s,
+            "<polyline points=\"{:.2},{:.2} {:.2},{:.2}\" fill=\"none\" stroke=\"#000\" stroke-width=\"{thin:.2}\"/>\
+             <polyline points=\"{:.2},{:.2} {:.2},{:.2} {:.2},{:.2}\" fill=\"none\" stroke=\"#000\" stroke-width=\"{thin:.2}\"/>",
+            a[0], a[1], b[0], b[1], h1[0], h1[1], b[0], b[1], h2[0], h2[1]
+        );
+    }
+    s.push_str("</svg>");
+    s
+}
+
+fn find<'a>(panels: &'a [Value], name: &str) -> Option<&'a Value> {
+    panels.iter().find(|p| p["name"] == name)
+}
+
+fn placement(v: &Value) -> Option<nest::Placement> {
+    Some(nest::Placement {
+        id: v["id"].as_str()?.to_string(),
+        x: v["x"].as_f64()?,
+        y: v["y"].as_f64()?,
+        rotation: v["rotation"].as_u64()? as u32,
+        length: v["length"].as_f64()?,
+        width: v["width"].as_f64()?,
+        origin: [v["origin"][0].as_f64().unwrap_or(0.0), v["origin"][1].as_f64().unwrap_or(0.0)],
+    })
+}
+
+const SHEET_CSS: &str = "\
+@page { size: letter landscape; margin: 0.35in; }
+* { box-sizing: border-box; }
+body { font-family: Arial, Helvetica, sans-serif; font-size: 9pt; margin: 0; color: #000; }
+.page { page-break-after: always; break-after: page; }
+.page:last-child { page-break-after: auto; break-after: auto; }
+.head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #000; padding-bottom: 4px; }
+.prog { font-size: 20pt; font-weight: bold; }
+.prog small { font-size: 9pt; font-weight: normal; display: block; }
+.facts { text-align: right; font-size: 10pt; line-height: 1.35; }
+.layout { width: 100%; height: 4.3in; margin: 6px 0; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #888; padding: 1px 4px; text-align: left; vertical-align: middle; }
+th { background: #eee; }
+td.n { text-align: center; font-weight: bold; width: 3em; }
+td.i { width: 0.45in; padding: 0; }
+.icon { width: 0.42in; height: 0.3in; display: block; }
+.cols { columns: 2; column-gap: 12px; }
+.cols table { break-inside: auto; }
+.warn { margin-top: 6px; font-size: 8pt; }
+";
+
+/// The nest sheets: one page per sheet of `nest`'s output `out`, its program name from `programs`
+/// (one per sheet, in order). `panels` are layflat's laid panels.
+pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts) -> String {
+    let u = o.units;
+    let sheets: Vec<&Value> = out["sheets"].as_array().into_iter().flatten().collect();
+    let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
+    let mut h = String::from("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Nest sheets");
+    if !o.job.is_empty() {
+        let _ = write!(h, " – {}", esc(&o.job));
+    }
+    let _ = write!(h, "</title><style>{SHEET_CSS}</style></head><body>\n");
+    for (i, sheet) in sheets.iter().enumerate() {
+        let program = programs.get(i).map(String::as_str).unwrap_or("?");
+        let parts: Vec<(nest::Placement, Option<&Value>)> = sheet["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(placement)
+            .map(|pl| {
+                let p = find(panels, &pl.id);
+                (pl, p)
+            })
+            .collect();
+        let material = sheet["material"].as_str().unwrap_or("");
+        let t = sheet["thickness"].as_f64().unwrap_or(0.0);
+        let used = sheet["used"].as_f64().unwrap_or(0.0);
+        h.push_str("<section class=\"page\">\n<div class=\"head\"><div class=\"prog\"><small>Program #</small>");
+        let _ = write!(h, "{}</div><div class=\"facts\">", esc(program));
+        if !o.job.is_empty() {
+            let _ = write!(h, "Job <b>{}</b> · ", esc(&o.job));
+        }
+        let _ = write!(
+            h,
+            "Sheet <b>{}</b> of {}<br><b>{}</b> · {} thick<br>Sheet {} × {} · {} parts · {:.0}% used</div></div>\n",
+            i + 1, sheets.len(), esc(material), len(t, u), len(size[0], u), len(size[1], u), parts.len(), used * 100.0
+        );
+        h.push_str(&layout_svg(size, &parts));
+        h.push_str("<div class=\"cols\"><table><tr><th>#</th><th></th><th>Part</th><th>Cabinet</th><th>Size</th><th>Band</th></tr>\n");
+        for (k, (pl, panel)) in parts.iter().enumerate() {
+            let Some(panel) = panel else {
+                let _ = writeln!(h, "<tr><td class=\"n\">{}</td><td></td><td colspan=\"4\">{}</td></tr>", k + 1, esc(&pl.id));
+                continue;
+            };
+            let (part, cabinet) = names(panel);
+            let _ = writeln!(
+                h,
+                "<tr><td class=\"n\">{}</td><td class=\"i\">{}</td><td>{}{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                k + 1,
+                part_icon(panel, 42.0, 30.0),
+                esc(&part),
+                if panel["flipped"] == true { " <i>(face down)</i>" } else { "" },
+                esc(&cabinet),
+                size_text(panel, u),
+                banding_text(panel)
+            );
+        }
+        h.push_str("</table></div>\n</section>\n");
+    }
+    let unplaced: Vec<&Value> = out["unplaced"].as_array().into_iter().flatten().collect();
+    if !unplaced.is_empty() {
+        h.push_str("<section class=\"page\"><div class=\"head\"><div class=\"prog\">Not nested</div></div><ul class=\"warn\">");
+        for u in unplaced {
+            let _ = write!(h, "<li><b>{}</b>: {}</li>", esc(u["id"].as_str().unwrap_or("?")), esc(u["reason"].as_str().unwrap_or("")));
+        }
+        h.push_str("</ul></section>\n");
+    }
+    h.push_str("</body></html>\n");
+    h
+}
+
+/// The sheet drawn to scale with each part's outline and its number: origin lower left.
+fn layout_svg(size: P2, parts: &[(nest::Placement, Option<&Value>)]) -> String {
+    let (sw, sh) = (size[0].max(1.0), size[1].max(1.0));
+    let stroke = sw.max(sh) / 800.0;
+    let flip = |p: P2| [p[0], sh - p[1]];
+    let mut s = format!(
+        "<svg class=\"layout\" viewBox=\"{} {} {} {}\" preserveAspectRatio=\"xMidYMid meet\">\
+         <rect x=\"0\" y=\"0\" width=\"{sw}\" height=\"{sh}\" fill=\"#f4f4f4\" stroke=\"#000\" stroke-width=\"{:.2}\"/>",
+        -stroke * 30.0, -stroke * 4.0, sw + stroke * 34.0, sh + stroke * 8.0, stroke * 2.0
+    );
+    for (k, (pl, panel)) in parts.iter().enumerate() {
+        let outline: Vec<P2> = panel
+            .map(|p| p["outline"].as_array().into_iter().flatten().filter_map(|q| Some([q[0].as_f64()?, q[1].as_f64()?])).collect())
+            .unwrap_or_default();
+        let pts: Vec<P2> = if outline.len() >= 3 {
+            outline.iter().map(|&q| flip(nest::to_sheet(pl, q))).collect()
+        } else {
+            [[pl.x, pl.y], [pl.x + pl.length, pl.y], [pl.x + pl.length, pl.y + pl.width], [pl.x, pl.y + pl.width]]
+                .map(flip)
+                .to_vec()
+        };
+        s.push_str("<polygon points=\"");
+        for p in &pts {
+            let _ = write!(s, "{:.1},{:.1} ", p[0], p[1]);
+        }
+        let _ = write!(s, "\" fill=\"#fff\" stroke=\"#000\" stroke-width=\"{stroke:.2}\"/>");
+        let c = flip([pl.x + pl.length / 2.0, pl.y + pl.width / 2.0]);
+        let fs = (pl.length.min(pl.width) * 0.45).clamp(sh / 60.0, sh / 12.0);
+        let _ = write!(
+            s,
+            "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{fs:.1}\" font-weight=\"bold\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
+            c[0], c[1], k + 1
+        );
+    }
+    // origin marker: the CIX's X0 Y0
+    let m = sh / 25.0;
+    let _ = write!(
+        s,
+        "<polyline points=\"0,{} 0,{sh} {m},{sh}\" fill=\"none\" stroke=\"#c00\" stroke-width=\"{:.2}\"/>\
+         <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{:.1}\" fill=\"#c00\" text-anchor=\"end\">0,0</text></svg>\n",
+        sh - m, stroke * 4.0, -stroke * 6.0, sh, sh / 40.0
+    );
+    s
+}
+
+/// The labels, one per printed page of `o.label_w` × `o.label_h` inches.
+pub fn labels(items: &[Label], panels: &[Value], o: &Opts) -> String {
+    let (w, h) = (o.label_w, o.label_h);
+    // type scaled for the label: 7.5 pt on a 2 in square
+    let base = 7.5 * w.min(h) / 2.0;
+    let mut s = String::from("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Labels");
+    if !o.job.is_empty() {
+        let _ = write!(s, " – {}", esc(&o.job));
+    }
+    let _ = write!(
+        s,
+        "</title><style>\n@page {{ size: {w}in {h}in; margin: 0; }}\n\
+         * {{ box-sizing: border-box; }}\n\
+         body {{ margin: 0; font-family: Arial, Helvetica, sans-serif; font-size: {base:.2}pt; color: #000; }}\n\
+         .label {{ width: {w}in; height: {h}in; padding: 0.06in; overflow: hidden; display: flex; flex-direction: column; \
+         page-break-after: always; break-after: page; }}\n\
+         .label:last-child {{ page-break-after: auto; break-after: auto; }}\n\
+         .part {{ font-size: {:.2}pt; font-weight: bold; line-height: 1.1; max-height: 2.2em; overflow: hidden; }}\n\
+         .cab {{ font-size: {:.2}pt; }}\n\
+         .size {{ font-size: {:.2}pt; font-weight: bold; margin-top: 0.03in; white-space: nowrap; }}\n\
+         .row {{ display: flex; flex: 1; align-items: stretch; margin-top: 0.03in; min-height: 0; }}\n\
+         .row .icon {{ width: 45%; height: 100%; }}\n\
+         .row .facts {{ flex: 1; padding-left: 0.05in; line-height: 1.25; overflow: hidden; }}\n\
+         .prog {{ border-top: 1px solid #000; padding-top: 0.02in; font-weight: bold; display: flex; justify-content: space-between; \
+         word-break: break-all; }}\n\
+         .face {{ font-weight: bold; }}\n\
+         </style></head><body>\n",
+        base * 1.45, base * 1.1, base * 1.3
+    );
+    for it in items {
+        let Some(panel) = find(panels, &it.panel) else { continue };
+        let (part, cabinet) = names(panel);
+        let grain = match panel["grain"].as_str() {
+            Some(_) => "Grain along length",
+            None => "No grain",
+        };
+        s.push_str("<div class=\"label\">");
+        let _ = write!(s, "<div class=\"part\">{}</div>", esc(&part));
+        let mut cab = esc(&cabinet);
+        if !o.job.is_empty() {
+            cab = if cab.is_empty() { esc(&o.job) } else { format!("{cab} · {}", esc(&o.job)) };
+        }
+        let _ = write!(s, "<div class=\"cab\">{cab}</div>");
+        let _ = write!(s, "<div class=\"size\">{}</div>", size_text(panel, o.units));
+        s.push_str("<div class=\"row\">");
+        s.push_str(&part_icon(panel, 100.0, 100.0));
+        let _ = write!(
+            s,
+            "<div class=\"facts\">{}<br>{grain}<br>Band: {}{}</div></div>",
+            esc(panel["material"].as_str().unwrap_or("")),
+            banding_text(panel),
+            if panel["flipped"] == true { "<br><span class=\"face\">Face down</span>" } else { "" }
+        );
+        let place = match (it.sheet, it.number) {
+            (0, _) | (_, 0) => String::new(),
+            (s, n) => format!("S{s} #{n}"),
+        };
+        let _ = write!(s, "<div class=\"prog\"><span>{}</span><span>{place}</span></div>", esc(&it.program));
+        s.push_str("</div>\n");
+    }
+    s.push_str("</body></html>\n");
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn panel() -> Value {
+        json!({"name": "Base Side L", "material": "Birch plywood", "thickness": 19.05,
+               "size": [762.0, 584.2], "grain": "x", "flipped": false,
+               "outline": [[0, 0], [762, 0], [762, 584.2], [0, 584.2]],
+               "banding": {"cabinet": "Base", "part": "Side L", "sides": ["y1"], "notes": []}})
+    }
+
+    #[test]
+    fn inches_are_fractions_to_a_32nd() {
+        assert_eq!(len(762.0, Units::Inch), "30\"");
+        assert_eq!(len(19.05, Units::Inch), "3/4\"");
+        assert_eq!(len(600.0, Units::Inch), "23 5/8\"");
+        assert_eq!(len(600.0, Units::Mm), "600");
+        assert_eq!(len(18.5, Units::Mm), "18.5");
+    }
+
+    #[test]
+    fn size_runs_along_the_grain_and_banding_counts_edges() {
+        let mut p = panel();
+        assert_eq!(size_text(&p, Units::Inch), "30\" × 23\" × 3/4\"");
+        assert_eq!(banding_text(&p), "1L");
+        p["grain"] = json!("y");
+        p["banding"]["sides"] = json!(["x0", "y0", "y1"]);
+        assert_eq!(size_text(&p, Units::Inch), "23\" × 30\" × 3/4\"");
+        assert_eq!(banding_text(&p), "2L 1S");
+        p["banding"]["sides"] = json!([]);
+        assert_eq!(banding_text(&p), "none");
+    }
+
+    #[test]
+    fn a_nest_sheet_has_its_program_layout_and_parts() {
+        let out = json!({"sheet": {"length": 2800.0, "width": 2070.0},
+            "sheets": [{"index": 1, "material": "Birch plywood", "thickness": 19.05, "used": 0.15, "parts": [
+                {"id": "Base Side L", "x": 10.0, "y": 10.0, "rotation": 0, "length": 762.0, "width": 584.2, "origin": [0, 0]},
+                {"id": "Gone", "x": 800.0, "y": 10.0, "rotation": 90, "length": 100.0, "width": 200.0, "origin": [0, 0]}]}],
+            "unplaced": [{"id": "Big", "reason": "larger than the sheet"}]});
+        let o = Opts { job: "J-104".into(), ..Opts::default() };
+        let h = nest_sheets(&out, &["Sheet01_Birch_plywood_19_05".into()], &[panel()], &o);
+        assert!(h.contains("Sheet01_Birch_plywood_19_05"));
+        assert!(h.contains("Job <b>J-104</b>"));
+        assert!(h.contains("Sheet <b>1</b> of 1"));
+        assert_eq!(h.matches("<polygon").count(), 2);
+        assert!(h.contains("<td>Side L</td><td>Base</td><td>30\" × 23\" × 3/4\"</td><td>1L</td>"));
+        assert!(h.contains("Not nested") && h.contains("<b>Big</b>"));
+        // the first part's box, y flipped: its top edge at 2070 - 594.2
+        assert!(h.contains("10.0,2060.0 772.0,2060.0 772.0,1475.8 10.0,1475.8"));
+    }
+
+    #[test]
+    fn a_label_per_part_with_program_and_place() {
+        let items = [Label { panel: "Base Side L".into(), program: "Sheet01_X".into(), number: 3, sheet: 1 },
+                     Label { panel: "Missing".into(), program: "P".into(), number: 1, sheet: 1 }];
+        let h = labels(&items, &[panel()], &Opts::default());
+        assert_eq!(h.matches("class=\"label\"").count(), 1);
+        assert!(h.contains("@page { size: 2in 2in; margin: 0; }"));
+        assert!(h.contains("<div class=\"part\">Side L</div><div class=\"cab\">Base</div>"));
+        assert!(h.contains("<span>Sheet01_X</span><span>S1 #3</span>"));
+        assert!(h.contains("Band: 1L"));
+        // the banded long edge drawn heavy
+        assert_eq!(h.matches("stroke-linecap=\"square\"").count(), 1);
+    }
+
+    #[test]
+    fn html_is_escaped() {
+        assert_eq!(esc("A<b>&\""), "A&lt;b&gt;&amp;&quot;");
+    }
+}

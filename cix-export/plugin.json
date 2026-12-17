@@ -112,6 +112,44 @@
               "title": "Turn parts",
               "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
               "default": true
+            },
+            "paperwork": {
+              "type": "boolean",
+              "title": "Shop paperwork",
+              "description": "Add nest_sheets.html (one page per sheet for the CNC operator: program #, layout, parts list) and labels.html (a label per part) to the zip. Open them in a browser to print.",
+              "default": true
+            },
+            "units": {
+              "type": "string",
+              "title": "Paperwork units",
+              "description": "Sizes on the nest sheets and labels: in (fractions to 1/32) or mm. The CIX files are always mm.",
+              "enum": [
+                "in",
+                "mm"
+              ],
+              "default": "in"
+            },
+            "job": {
+              "type": "string",
+              "title": "Job",
+              "description": "Job name or number printed on every nest sheet and label. Empty leaves it off.",
+              "default": ""
+            },
+            "label_width": {
+              "type": "number",
+              "title": "Label width",
+              "description": "In inches.",
+              "default": 2,
+              "minimum": 0.75,
+              "maximum": 8
+            },
+            "label_height": {
+              "type": "number",
+              "title": "Label height",
+              "description": "In inches.",
+              "default": 2,
+              "minimum": 0.75,
+              "maximum": 8
             }
           }
         }

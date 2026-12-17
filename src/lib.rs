@@ -4,6 +4,7 @@
 pub mod cix;
 mod geom;
 mod nest;
+pub mod paper;
 mod role;
 
 use serde_json::{json, Value};
