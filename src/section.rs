@@ -9,6 +9,11 @@
 //! `Worktop 1`, `Worktop 2`..., in order along the sketch's x then y, keep its material (Split
 //! Body keeps it), and each is checked to be one even thickness. They are then ordinary panels to
 //! `layflat` and `nest`.
+//!
+//! SolidCraft cancels the whole run when any command a plugin calls fails, so a split is only
+//! asked for where it will go through: each piece's mesh is projected onto the sketch, and a
+//! chain cuts a piece when it passes over the piece's inside and (unless `extend`) both its ends
+//! lie outside the piece or on its edge.
 
 use crate::Run;
 use serde_json::{json, Value};
@@ -75,8 +80,11 @@ fn curve_of(c: &Value) -> Option<Curve> {
     if c["construction"] == true {
         return None;
     }
-    let a = p2(&c["start_at"])?;
-    let b = p2(&c["end_at"])?;
+    // A spline lists no start or end of its own: its first and last fit points are its ends.
+    let fit: Vec<[f64; 2]> = c["points_at"].as_array().into_iter().flatten().filter_map(p2).collect();
+    let fit_names: Vec<&str> = c["points"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let a = p2(&c["start_at"]).or_else(|| fit.first().copied())?;
+    let b = p2(&c["end_at"]).or_else(|| fit.last().copied())?;
     let mut samples = Vec::new();
     match (c["type"].as_str(), p2(&c["center_at"]), c["radius"].as_f64()) {
         (Some("arc"), Some(m), Some(r)) => {
@@ -94,10 +102,9 @@ fn curve_of(c: &Value) -> Option<Curve> {
         _ => {
             // Lines, and the chord of anything else: fit points when the sketch lists them.
             samples.push(a);
-            for p in c["points_at"].as_array().into_iter().flatten().filter_map(p2) {
-                samples.push(p);
-            }
+            samples.extend(fit.iter().copied());
             samples.push(b);
+            samples.dedup_by(|p, q| (p[0] - q[0]).abs() < JOIN && (p[1] - q[1]).abs() < JOIN);
             let mut fine = vec![samples[0]];
             for w in samples.windows(2) {
                 for k in 1..=8 {
@@ -108,8 +115,9 @@ fn curve_of(c: &Value) -> Option<Curve> {
             samples = fine;
         }
     }
-    let name = |key: &str| c[key].as_str().unwrap_or_default().to_string();
-    Some(Curve { id: c["id"].as_str()?.to_string(), ends: [(name("start"), a), (name("end"), b)], samples })
+    let name = |key: &str, or: Option<&&str>| c[key].as_str().or(or.copied()).unwrap_or_default().to_string();
+    let ends = [(name("start", fit_names.first()), a), (name("end", fit_names.last()), b)];
+    Some(Curve { id: c["id"].as_str()?.to_string(), ends, samples })
 }
 
 fn same(a: &(String, [f64; 2]), b: &(String, [f64; 2])) -> bool {
@@ -189,8 +197,109 @@ fn drawn_over(chain: &[Curve], plane: &Plane, body: &Value) -> bool {
     })
 }
 
-fn is_not_through(error: &str) -> bool {
-    error.contains("do not cut") || error.contains("does not cut") || error.contains("not cut")
+/// A piece seen along the sketch's normal: its mesh triangles in sketch coordinates.
+struct Shadow {
+    tris: Vec<[[f64; 2]; 3]>,
+}
+
+impl Shadow {
+    /// From `model.mesh` (component-local) and the body's world box from `inspect.measure`: the
+    /// mesh is moved onto the box. None when the two boxes differ in size (a turned component).
+    fn of(mesh: &Value, body: &Value, plane: &Plane, tolerance: f64) -> Option<Shadow> {
+        let pts: Vec<P3> = mesh["positions"].as_array()?.iter().filter_map(p3).collect();
+        let (lo, hi) = (p3(&body["bbox"]["min"])?, p3(&body["bbox"]["max"])?);
+        let mut mlo = [f64::MAX; 3];
+        let mut mhi = [f64::MIN; 3];
+        for p in &pts {
+            for i in 0..3 {
+                mlo[i] = mlo[i].min(p[i]);
+                mhi[i] = mhi[i].max(p[i]);
+            }
+        }
+        // A mesh's corners lie on the body, so its box can fall short of the body's by up to the
+        // mesh tolerance.
+        if (0..3).any(|i| ((mhi[i] - mlo[i]) - (hi[i] - lo[i])).abs() > 0.05 + tolerance) {
+            return None;
+        }
+        let shift = [0, 1, 2].map(|i| lo[i] - mlo[i]);
+        let at = |k: u64| -> Option<[f64; 2]> {
+            let p = pts.get(k as usize)?;
+            Some(plane.local([p[0] + shift[0], p[1] + shift[1], p[2] + shift[2]]))
+        };
+        let tris = mesh["triangles"]
+            .as_array()?
+            .iter()
+            .filter_map(|t| Some([at(t[0].as_u64()?)?, at(t[1].as_u64()?)?, at(t[2].as_u64()?)?]))
+            .filter(|t| ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0])).abs() > 1e-6)
+            .collect();
+        Some(Shadow { tris })
+    }
+
+    fn covers(&self, p: [f64; 2]) -> bool {
+        self.tris.iter().any(|t| {
+            let d = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+            let (d1, d2, d3) = (d(t[0], t[1]), d(t[1], t[2]), d(t[2], t[0]));
+            let e = 1e-9;
+            (d1 >= -e && d2 >= -e && d3 >= -e) || (d1 <= e && d2 <= e && d3 <= e)
+        })
+    }
+
+    /// Inside the piece by more than INSIDE every way, not on or near its edge.
+    fn inside(&self, p: [f64; 2]) -> bool {
+        // Eight ways round, so the inner corner of an L (where a line that cut it turned) is
+        // not inside.
+        (0..9).all(|k| {
+            let (dx, dy) = ((k % 3) as f64 - 1.0, (k / 3) as f64 - 1.0);
+            self.covers([p[0] + dx * INSIDE, p[1] + dy * INSIDE])
+        })
+    }
+}
+
+/// Whether Split Body will cut this piece with this chain, judged before asking it.
+fn will_cut(chain: &[Curve], shadow: &Shadow, extend: bool) -> bool {
+    let crosses = chain.iter().flat_map(|c| c.samples.iter()).any(|&p| shadow.inside(p));
+    if !crosses || extend {
+        return crosses;
+    }
+    let first = &chain[0];
+    let last = &chain[chain.len() - 1];
+    let closed = chain.len() > 1 && first.ends.iter().any(|a| last.ends.iter().any(|b| same(a, b)))
+        || chain.len() == 1 && same(&first.ends[0], &first.ends[1]);
+    if closed {
+        return true;
+    }
+    // The chain's two free ends: the ends of the first and last curves not shared with a neighbour.
+    let free = |c: &Curve, other: Option<&Curve>| -> Vec<[f64; 2]> {
+        c.ends.iter().filter(|e| other.map_or(true, |o| !o.ends.iter().any(|b| same(e, b)))).map(|e| e.1).collect()
+    };
+    let ends: Vec<[f64; 2]> = if chain.len() == 1 {
+        vec![first.ends[0].1, first.ends[1].1]
+    } else {
+        let mut v = free(first, chain.get(1));
+        v.extend(free(last, chain.get(chain.len() - 2)));
+        v
+    };
+    ends.iter().all(|&p| !shadow.inside(p))
+}
+
+/// The mesh tolerance for a body: fine for flat and round faces, coarse for free-form ones (a
+/// sculpted or textured top), whose fine mesh runs past the app's limit on what a plugin may read
+/// (16384 triangles). The shadow only has to tell inside from outside.
+fn mesh_tolerance(body: &Value) -> f64 {
+    let free_form = body["face_types"]
+        .as_object()
+        .map_or(false, |t| t.iter().any(|(k, n)| k != "plane" && k != "cylinder" && n.as_u64().unwrap_or(0) > 0));
+    if free_form {
+        1.0
+    } else {
+        0.1
+    }
+}
+
+fn mesh_shadow(name: &str, body: &Value, plane: &Plane, run: Run) -> Result<Option<Shadow>, String> {
+    let tolerance = mesh_tolerance(body);
+    let mesh = run("model.mesh", json!({"body": name, "tolerance": tolerance}))?;
+    Ok(Shadow::of(&mesh, body, plane, tolerance))
 }
 
 /// The `section` entry: params `sketch` (name or id; empty: the sketch being edited) and
@@ -235,43 +344,49 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
         if !chains.iter().any(|c| drawn_over(c, &plane, body)) {
             continue;
         }
-        // The body's pieces as it is cut, each with its last measure. A line that ends on
-        // another (a T) only reaches the edge once that one has cut, so go round again while
-        // anything still cuts.
-        let mut pieces: Vec<Value> = vec![body.clone()];
+        // The body's pieces as it is cut, each with its measure and its shadow on the sketch. A
+        // line that ends on another (a T) only reaches the edge once that one has cut, so go
+        // round again while anything still cuts.
+        let Some(first) = mesh_shadow(base, body, &plane, run)? else {
+            warnings.push(format!("{base} is in a turned component, so it was left uncut"));
+            continue;
+        };
+        let mut pieces: Vec<(Value, Shadow)> = vec![(body.clone(), first)];
         let mut cuts = 0;
         let mut cut_by = vec![false; chains.len()];
         for _ in 0..=chains.len() {
             let before = cuts;
             for (n, chain) in chains.iter().enumerate() {
                 let ids: Vec<&str> = chain.iter().map(|c| c.id.as_str()).collect();
-                let mut next = Vec::new();
-                for piece in &pieces {
-                    let name = piece["name"].as_str().unwrap_or_default().to_string();
-                    next.push(name.clone());
-                    if !drawn_over(chain, &plane, piece) {
+                let mut k = 0;
+                while k < pieces.len() {
+                    let name = pieces[k].0["name"].as_str().unwrap_or_default().to_string();
+                    if !drawn_over(chain, &plane, &pieces[k].0) || !will_cut(chain, &pieces[k].1, extend) {
+                        k += 1;
                         continue;
                     }
                     let args = json!({"body": name, "sketch": sketch_id, "curves": ids, "extend": extend});
-                    match run("solid.split_body", args) {
-                        Ok(done) => {
-                            cuts += 1;
-                            cut_by[n] = true;
-                            next.extend(done["created_bodies"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from));
+                    let done = run("solid.split_body", args)?;
+                    cuts += 1;
+                    cut_by[n] = true;
+                    let mut fresh = vec![name.clone()];
+                    fresh.extend(done["created_bodies"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from));
+                    let m = run("inspect.measure", json!({"bodies": fresh}))?;
+                    pieces.remove(k);
+                    for b in m["bodies"].as_array().cloned().unwrap_or_default() {
+                        let nm = b["name"].as_str().unwrap_or_default().to_string();
+                        match mesh_shadow(&nm, &b, &plane, run)? {
+                            Some(sh) => pieces.push((b, sh)),
+                            None => return Err(format!("{nm}: could not read its mesh after the cut")),
                         }
-                        Err(e) if is_not_through(&e) => {}
-                        Err(e) => warnings.push(format!("{name}: line {} did not cut: {e}", ids.join("+"))),
                     }
-                }
-                if next.len() != pieces.len() {
-                    let m = run("inspect.measure", json!({"bodies": next}))?;
-                    pieces = m["bodies"].as_array().cloned().unwrap_or_default();
                 }
             }
             if cuts == before {
                 break;
             }
         }
+        let mut pieces: Vec<Value> = pieces.into_iter().map(|(b, _)| b).collect();
         for (n, chain) in chains.iter().enumerate() {
             if !cut_by[n] && drawn_over(chain, &plane, body) {
                 let ids: Vec<&str> = chain.iter().map(|c| c.id.as_str()).collect();
@@ -300,13 +415,12 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
         for k in 0..old.len() {
             let name = format!("{base} {}", k + 1);
             run("body.rename", json!({"body": format!("{base} ~section {}", k + 1), "name": name}))?;
-            let thickness = match run("sheet.measure_body", json!({"body": name})) {
-                Ok(s) => s["thickness_mm"].as_f64(),
-                Err(e) => {
-                    warnings.push(format!("{name} is not one even thickness, so it may not lay flat: {e}"));
-                    None
-                }
-            };
+            let thickness = pieces[k]["bbox"].clone();
+            let thickness = (|| {
+                let ax = plane.normal_axis();
+                Some(thickness["max"][ax].as_f64()? - thickness["min"][ax].as_f64()?)
+            })()
+            .map(|t| (t * 1000.0).round() / 1000.0);
             parts.push(json!({"name": name, "thickness": thickness}));
         }
         results.push(json!({"body": base, "pieces": parts}));
@@ -364,6 +478,40 @@ mod tests {
         assert!((mid[0] - 2100.0).abs() < 0.5 && (mid[1] - 150.0).abs() < 0.5, "{mid:?}");
     }
 
+    /// A box's mesh, as `model.mesh` gives it.
+    fn box_mesh(lo: [f64; 3], hi: [f64; 3]) -> Value {
+        let c = |i: usize| [if i & 1 == 0 { lo[0] } else { hi[0] }, if i & 2 == 0 { lo[1] } else { hi[1] }, if i & 4 == 0 { lo[2] } else { hi[2] }];
+        let pos: Vec<[f64; 3]> = (0..8).map(c).collect();
+        let tri = [[0, 1, 3], [0, 3, 2], [4, 7, 5], [4, 6, 7], [0, 5, 1], [0, 4, 5], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]];
+        json!({"positions": pos, "triangles": tri})
+    }
+
+    #[test]
+    fn a_line_must_reach_the_edge_unless_extended() {
+        let plane = Plane { origin: [0.0, 0.0, 36.0], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0] };
+        let body = json!({"bbox": {"min": [0, 0, 0], "max": [800, 600, 36]}});
+        // the mesh in its component's frame, 100 mm off: moved onto the world box
+        let sh = Shadow::of(&box_mesh([100.0, 0.0, 0.0], [900.0, 600.0, 36.0]), &body, &plane, 0.1).unwrap();
+        let one = |a, b| vec![curve_of(&line("l", a, b, "s", "e")).unwrap()];
+        assert!(will_cut(&one([400.0, -50.0], [400.0, 650.0]), &sh, false), "drawn past both edges");
+        assert!(will_cut(&one([400.0, 0.0], [400.0, 600.0]), &sh, false), "drawn edge to edge");
+        assert!(!will_cut(&one([400.0, 0.0], [400.0, 300.0]), &sh, false), "stops short");
+        assert!(will_cut(&one([400.0, 0.0], [400.0, 300.0]), &sh, true), "stops short, extended");
+        assert!(!will_cut(&one([900.0, 0.0], [900.0, 600.0]), &sh, true), "beside the piece");
+        // An L (a 2400 x 600 top with 1600..2400 x 0..300 cut away) and the chain that cut it.
+        let l = json!({"positions": [[0,0,0],[1600,0,0],[1600,300,0],[2400,300,0],[2400,600,0],[0,600,0],[0,0,36],[1600,0,36],[1600,300,36],[2400,300,36],[2400,600,36],[0,600,36]],
+            "triangles": [[6,7,8],[6,8,11],[8,9,10],[8,10,11]]});
+        let lb = json!({"bbox": {"min": [0, 0, 0], "max": [2400, 600, 36]}});
+        let lsh = Shadow::of(&l, &lb, &plane, 0.1).unwrap();
+        let chain = chains(&[
+            curve_of(&line("l1", [1600.0, -50.0], [1600.0, 300.0], "a", "b")).unwrap(),
+            curve_of(&line("l2", [1600.0, 300.0], [2450.0, 300.0], "b", "c")).unwrap(),
+        ]);
+        assert!(!will_cut(&chain[0], &lsh, false), "the L's own edge");
+        let turned = json!({"bbox": {"min": [0, 0, 0], "max": [600, 800, 36]}});
+        assert!(Shadow::of(&box_mesh([0.0; 3], [800.0, 600.0, 36.0]), &turned, &plane, 0.1).is_none());
+    }
+
     /// A fake design: a 2400 x 600 x 36 worktop and a sketch on its top with one line at x 800.
     #[test]
     fn a_worktop_is_cut_in_two_and_named_in_order() {
@@ -402,7 +550,10 @@ mod tests {
                     b.0 = args["name"].as_str().unwrap().into();
                     Ok(json!({}))
                 }
-                "sheet.measure_body" => Ok(json!({"thickness_mm": 36.0})),
+                "model.mesh" => {
+                    let b = bodies.iter().find(|b| b.0 == args["body"]).unwrap();
+                    Ok(box_mesh(b.1, b.2))
+                }
                 other => Err(format!("unexpected {other}")),
             }
         };
@@ -424,15 +575,30 @@ mod tests {
                     "curves": [line("l1", [200.0, 0.0], [200.0, 300.0], "l1.start", "l1.end")]})),
                 "inspect.measure" if args["names_only"] == true => Ok(json!({"bodies": [{"name": "Side"}]})),
                 "inspect.measure" => Ok(json!({"bodies": [{"name": "Side", "bbox": {"min": [0, 0, 0], "max": [800, 600, 18]}}]})),
-                "solid.split_body" => {
-                    assert_eq!(args["extend"], false);
-                    Err("solid.split_body: the sketch curves do not cut `Side` through".into())
-                }
+                "model.mesh" => Ok(box_mesh([0.0; 3], [800.0, 600.0, 18.0])),
                 other => Err(format!("unexpected {other}")),
             }
         };
         let out = entry(&json!({"sketch": "S"}), &mut run).unwrap();
         assert!(out["cut"].as_array().unwrap().is_empty());
         assert!(out["warnings"][0].as_str().unwrap().contains("stops short"), "{out}");
+    }
+
+    #[test]
+    fn free_form_bodies_mesh_coarser() {
+        assert_eq!(mesh_tolerance(&json!({"face_types": {"plane": 6}})), 0.1);
+        assert_eq!(mesh_tolerance(&json!({"face_types": {"plane": 8, "cylinder": 2}})), 0.1);
+        assert_eq!(mesh_tolerance(&json!({"face_types": {"plane": 5, "other": 12}})), 1.0);
+        assert_eq!(mesh_tolerance(&json!({})), 0.1);
+    }
+
+    #[test]
+    fn a_spline_is_read_from_its_fit_points() {
+        let s = json!({"id": "s1", "type": "spline", "construction": false, "points": ["p1", "p2", "p3"],
+            "points_at": [[230.0, -170.0], [280.0, 0.0], [220.0, 170.0]]});
+        let c = curve_of(&s).expect("a spline is a section line");
+        assert_eq!(c.ends[0], ("p1".to_string(), [230.0, -170.0]));
+        assert_eq!(c.ends[1], ("p3".to_string(), [220.0, 170.0]));
+        assert!(c.samples.iter().any(|p| p[0] == 280.0 && p[1] == 0.0));
     }
 }

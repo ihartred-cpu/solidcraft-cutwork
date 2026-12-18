@@ -6,9 +6,11 @@ mod geom;
 mod model;
 mod nest;
 pub mod paper;
+pub mod post;
 mod role;
 mod section;
 mod shape;
+pub mod tooling;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -398,50 +400,56 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
 /// Writes one file into the plugin's output folder: (path inside it, bytes).
 pub type Write<'a> = &'a mut dyn FnMut(&str, &[u8]) -> Result<(), String>;
 
-/// The `cix` entry: what the CIX export makes (a CIX per sheet or panel, the shop paperwork and
-/// `report.txt`), written straight into the output folder, each name led by the job's (`Job_`),
-/// or as one zip with `zip`.
-pub fn write_cix(params: &Value, run: Run, write: Write) -> Result<Value, String> {
-    let files = cix::files(params, run)?;
+/// The `cix` entry: what the chosen post makes (by default a CIX per sheet or panel), the shop
+/// paperwork and `report.txt`, written straight into the output folder, each name led by the
+/// job's (`Job_`), or as one zip with `zip`. Tooling comes from `tooling.json` in that folder when
+/// it is there, else the form; `save_tooling` writes the form's tooling to that file.
+pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) -> Result<Value, String> {
+    let post = post::by_id(params["post"].as_str().unwrap_or(""))?;
+    let (tools, source) = tooling::resolve(params, read)?;
+    let tooling_note = match &source {
+        tooling::Source::Form => "Tooling from the form:\n".to_string(),
+        tooling::Source::File(f) => format!("Tooling from {f} (the form's tool fields were not used):\n"),
+        tooling::Source::Saved(f) => format!("Tooling from the form, saved to {f}:\n"),
+    } + &tools.summary()
+        + "\n";
+    let files = post::files(params, run, post, &tools, &tooling_note)?;
     let job = params["job"].as_str().unwrap_or("").trim();
     let prefix = if job.is_empty() { String::new() } else { format!("{}_", cix::file_stem(job)) };
     let mut files: Vec<(String, Vec<u8>)> = files.into_iter().map(|(name, bytes)| (format!("{prefix}{name}"), bytes)).collect();
-    // the worklist that loads every CIX in order, named for the job: S2M's `.bwkl` (what the
-    // shop loads today), or the Rover's own `.wlist`
-    let format = match &params["worklist"] {
-        Value::Bool(false) => "none",
-        Value::String(f) => f.as_str(),
-        _ => "bwkl",
-    };
-    if !matches!(format, "bwkl" | "wlist" | "none") {
-        return Err(format!("unknown worklist `{format}`: bwkl, wlist or none"));
-    }
-    if format != "none" {
+    // what the job needs beside the programs (a worklist that loads them in order)
+    if let Some(ext) = post.ext() {
         let programs: Vec<(String, String)> = files
             .iter()
-            .filter(|(n, _)| n.ends_with(".cix"))
+            .filter(|(n, _)| n.ends_with(&format!(".{ext}")))
             .map(|(n, b)| (n.clone(), String::from_utf8_lossy(b).into_owned()))
             .collect();
-        let folder = params["worklist_folder"].as_str().unwrap_or(cix::WORKLIST_FOLDER);
-        let name = if job.is_empty() { "worklist".to_string() } else { cix::file_stem(job) };
-        let text = if format == "wlist" { cix::worklist(&programs, folder) } else { cix::bwkl(&programs, folder) };
-        files.push((format!("{name}.{format}"), text.into_bytes()));
+        files.extend(post.job_files(&programs, params, job)?);
     }
-    let written: Vec<(String, Vec<u8>)> = if params["zip"].as_bool().unwrap_or(false) {
-        vec![(format!("{prefix}cix.zip"), cix::zip(&files))]
+    let zipped = params["zip"].as_bool().unwrap_or(false);
+    let mut written: Vec<(String, Vec<u8>)> = if zipped {
+        vec![(format!("{prefix}{}.zip", post.ext().unwrap_or("paperwork")), cix::zip(&files))]
     } else {
         files
     };
+    if let tooling::Source::Saved(f) = &source {
+        let text = serde_json::to_string_pretty(&tools.to_json()).unwrap_or_default();
+        written.push((f.clone(), text.into_bytes()));
+    }
     let mut names = Vec::new();
     for (name, bytes) in &written {
         write(name, bytes).map_err(|e| format!("could not write {name}: {e}"))?;
         names.push(name.clone());
     }
-    let cix_count = names.iter().filter(|n| n.ends_with(".cix")).count();
-    let message = if params["zip"].as_bool().unwrap_or(false) {
+    let programs = post.ext().map_or(0, |ext| names.iter().filter(|n| n.ends_with(&format!(".{ext}"))).count());
+    let message = if zipped {
         format!("wrote {} to the output folder", names[0])
     } else {
-        format!("wrote {cix_count} CIX files and {} others to the output folder; read {prefix}report.txt first", names.len() - cix_count)
+        format!(
+            "wrote {programs} {} files and {} others to the output folder; read {prefix}report.txt first",
+            post.ext().unwrap_or("program").to_uppercase(),
+            names.len() - programs
+        )
     };
     Ok(json!({"written": names, "message": message}))
 }
@@ -553,6 +561,66 @@ mod tests {
     }
 
     /// A 600 x 300 x 18 board lying in z, and `model.faces` answering with `normal` for face 4.
+    fn no_file() -> impl FnMut(&str) -> Result<Option<Vec<u8>>, String> {
+        |_: &str| Ok(None)
+    }
+
+    #[test]
+    fn tooling_is_saved_then_read_back_from_the_output_folder() {
+        let mut run = board_with_face([0.0, 0.0, 1.0]);
+        let mut saved: Option<Vec<u8>> = None;
+        let mut reports: Vec<String> = Vec::new();
+        {
+            let mut write = |path: &str, data: &[u8]| {
+                if path == "tooling.json" {
+                    saved = Some(data.to_vec());
+                }
+                if path == "report.txt" {
+                    reports.push(String::from_utf8_lossy(data).into_owned());
+                }
+                Ok(())
+            };
+            let form = json!({"match": "Side", "router_tool": "R12", "groove_tools": "R6:6.35", "bore_map": "7=8", "save_tooling": true});
+            write_cix(&form, &mut run, &mut no_file(), &mut write).unwrap();
+        }
+        let saved = saved.expect("tooling.json written");
+        let file: Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(file["router"]["name"], "R12");
+        assert_eq!(file["bore_map"][0]["machine"], 8.0);
+        // a later run with empty tool fields cuts with the file's tools
+        let mut cix = String::new();
+        let mut read = |path: &str| Ok(if path == "tooling.json" { Some(saved.clone()) } else { None });
+        let mut write = |path: &str, data: &[u8]| {
+            if path.ends_with(".cix") {
+                cix = String::from_utf8_lossy(data).into_owned();
+            }
+            if path == "report.txt" {
+                reports.push(String::from_utf8_lossy(data).into_owned());
+            }
+            Ok(())
+        };
+        write_cix(&json!({"match": "Side"}), &mut run, &mut read, &mut write).unwrap();
+        assert!(cix.contains("VALUE=\"R12\""), "the router named in the file");
+        assert!(reports[0].contains("saved to tooling.json"));
+        assert!(reports[1].contains("Tooling from tooling.json"));
+    }
+
+    #[test]
+    fn post_none_writes_paperwork_and_no_programs() {
+        let mut run = board_with_face([0.0, 0.0, 1.0]);
+        let mut wrote = Vec::new();
+        let mut write = |path: &str, _: &[u8]| {
+            wrote.push(path.to_string());
+            Ok(())
+        };
+        let out = write_cix(&json!({"match": "Side", "post": "none"}), &mut run, &mut no_file(), &mut write).unwrap();
+        assert!(!wrote.iter().any(|n| n.ends_with(".cix") || n.ends_with(".bwkl")), "{wrote:?}");
+        assert!(wrote.contains(&"nest_sheets.html".to_string()) && wrote.contains(&"report.txt".to_string()));
+        assert!(out["message"].as_str().unwrap().contains("0 PROGRAM files"));
+        let mut write = |_: &str, _: &[u8]| Ok(());
+        assert!(write_cix(&json!({"post": "fanuc"}), &mut run, &mut no_file(), &mut write).unwrap_err().contains("unknown post"));
+    }
+
     fn board_with_face(normal: [f64; 3]) -> impl FnMut(&str, Value) -> Result<Value, String> {
         move |command: &str, args: Value| match command {
             "inspect.measure" if args["names_only"] == true => Ok(json!({"bodies": [{"name": "Side"}, {"name": "Top"}]})),
@@ -615,7 +683,7 @@ mod tests {
             wrote.push((path.to_string(), data.len()));
             Ok(())
         };
-        let out = write_cix(&json!({"job": "Smith Kitchen #12", "match": "Side"}), &mut run, &mut write).unwrap();
+        let out = write_cix(&json!({"job": "Smith Kitchen #12", "match": "Side"}), &mut run, &mut no_file(), &mut write).unwrap();
         let names: Vec<&str> = wrote.iter().map(|w| w.0.as_str()).collect();
         assert!(names.contains(&"Smith_Kitchen__12_Sheet01_MDF_18.cix"), "{names:?}");
         assert!(names.contains(&"Smith_Kitchen__12_report.txt"));
@@ -628,11 +696,11 @@ mod tests {
             wrote.push(path.to_string());
             Ok(())
         };
-        write_cix(&json!({"zip": true, "match": "Side"}), &mut run, &mut write).unwrap();
+        write_cix(&json!({"zip": true, "match": "Side"}), &mut run, &mut no_file(), &mut write).unwrap();
         assert_eq!(wrote, vec!["cix.zip".to_string()]);
         // a refused write fails the run
         let mut write = |_: &str, _: &[u8]| Err("permission denied".to_string());
-        assert!(write_cix(&json!({}), &mut run, &mut write).unwrap_err().contains("permission denied"));
+        assert!(write_cix(&json!({}), &mut run, &mut no_file(), &mut write).unwrap_err().contains("permission denied"));
     }
 
     #[test]
@@ -672,7 +740,9 @@ mod guest {
                 let mut write = |path: &str, data: &[u8]| {
                     craft::plugin::files::write_file(OUTPUT, path, data).map_err(|e| format!("{e:?}"))
                 };
-                crate::write_cix(&params, &mut run, &mut write)
+                // a tooling file that is not there, or a folder granted for writing only, reads as none
+                let mut read = |path: &str| Ok(craft::plugin::files::read_file(OUTPUT, path).ok());
+                crate::write_cix(&params, &mut run, &mut read, &mut write)
             } else {
                 crate::execute(&entry, &params, &mut run)
             }

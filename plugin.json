@@ -29,7 +29,7 @@
         "slots": [
           {
             "kind": "menu",
-            "name": "Cut body along section lines"
+            "name": "Section body"
           }
         ],
         "input_schema": {
@@ -334,7 +334,7 @@
               "maximum": 5000
             }
           },
-          "description": "Nests the panels as Nest panels on sheets does, then draws each sheet below the model with its material written over it and lays a copy of each part flat on it, as PYTHA does. The copies are named NEST S01 <part>; delete the NEST bodies and sketches before nesting again."
+          "description": "Nests the panels as Nest panels on sheets does, then draws each sheet below the model with its material written over it and lays a copy of each part flat on it. The copies are named NEST S01 <part>; delete the NEST bodies and sketches before nesting again."
         }
       },
       {
@@ -349,9 +349,19 @@
         "input_schema": {
           "x-solidcraft-icon": "icons/cix.svg",
           "type": "object",
-          "description": "Writes a Biesse CIX per sheet (or per panel), the shop paperwork and report.txt straight into the output folder chosen when the plugin was installed.",
+          "description": "Writes machine programs (a Biesse CIX per sheet or panel by default), nest sheets, labels and report.txt straight into the output folder chosen when the plugin was installed. Tools come from tooling.json in that folder when it is there.",
           "required": [],
           "properties": {
+            "post": {
+              "type": "string",
+              "title": "Post",
+              "description": "What the files are for. biesse-cix: a Biesse CIX program per sheet or panel, with a worklist. none: the nest sheets, labels and report only, no programs.",
+              "enum": [
+                "biesse-cix",
+                "none"
+              ],
+              "default": "biesse-cix"
+            },
             "layout": {
               "type": "string",
               "title": "Files",
@@ -366,7 +376,7 @@
               "type": "string",
               "title": "Router tool",
               "description": "The router's name in the machine's tool table (TNM). Empty leaves it out.",
-              "default": "1_2CS"
+              "default": ""
             },
             "router_dia": {
               "type": "number",
@@ -380,7 +390,7 @@
               "type": "string",
               "title": "Groove routers",
               "description": "Smaller routers for grooves narrower than the main router, as NAME:DIA in mm, comma separated. A groove is cut with the largest router not wider than it, in passes side by side; a groove narrower than every router is left out and listed in report.txt.",
-              "default": "1_4DS:6.35"
+              "default": ""
             },
             "v_tool": {
               "type": "string",
@@ -407,8 +417,20 @@
             "bore_map": {
               "type": "string",
               "title": "Bore map",
-              "description": "Bore diameters drilled with another bit, as MODEL=MACHINE in mm, comma separated. 7=8: 7 mm Confirmat holes are drilled 8 mm (no 7 mm drill on the CNC).",
-              "default": "7=8"
+              "description": "Bore diameters drilled with another bit, as MODEL=MACHINE in mm, comma separated; for example 7=8 drills 7 mm holes with an 8 mm bit. Empty drills every hole as drawn.",
+              "default": ""
+            },
+            "tooling_file": {
+              "type": "string",
+              "title": "Tooling file",
+              "description": "A tool list in the output folder (router, groove routers, V-bit, bore map). When it is there, its tools are used and the tool fields above are not. Empty never reads or saves one.",
+              "default": "tooling.json"
+            },
+            "save_tooling": {
+              "type": "boolean",
+              "title": "Save tooling",
+              "description": "Cut with the tool fields above and save them to the tooling file, so later runs use them without typing them again.",
+              "default": false
             },
             "match": {
               "type": "string",
@@ -492,7 +514,7 @@
             },
             "paperwork": {
               "type": "boolean",
-              "title": "Shop paperwork",
+              "title": "Paperwork",
               "description": "Write nest_sheets.html (one page per sheet for the CNC operator: program #, layout, parts list) and labels.html (a label per part) beside the CIX files. Open them in a browser to print.",
               "default": true
             },
@@ -537,7 +559,7 @@
             "worklist": {
               "type": "string",
               "title": "Worklist",
-              "description": "Also write a worklist, named for the job, that loads every CIX in order, quantity 1 each. bwkl: as S2M writes it (what the shop loads today). wlist: the Rover's own worklist format. none: no worklist.",
+              "description": "Also write a worklist, named for the job, that loads every CIX in order, quantity 1 each. bwkl: a bSuite worklist as other CAM software writes it. wlist: the Rover's own worklist format. none: no worklist.",
               "enum": [
                 "bwkl",
                 "wlist",
@@ -548,7 +570,7 @@
             "worklist_folder": {
               "type": "string",
               "title": "Worklist folder",
-              "description": "The folder on the machine's PC the CIX files are copied to. The worklist points each program there.",
+              "description": "The folder on the machine's PC the CIX files are copied to (C:/WNC/home/d_xnc/P_P/ is bSuite's usual program folder). The worklist points each program there.",
               "default": "C:/WNC/home/d_xnc/P_P/"
             }
           }
@@ -562,7 +584,6 @@
       "sketch.inspect",
       "solid.split_body",
       "body.rename",
-      "sheet.measure_body",
       "model.faces",
       "sketch.create",
       "sketch.line",
@@ -575,6 +596,7 @@
       "files": [
         {
           "name": "output",
+          "read": true,
           "write": true
         }
       ]
