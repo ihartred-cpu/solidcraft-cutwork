@@ -30,91 +30,8 @@ type P2 = [f64; 2];
 const CRC_LEFT: u32 = 1;
 const CRC_RIGHT: u32 = 2;
 
-/// What the user picks in the export form that the writer needs.
-#[derive(Debug, Clone)]
-pub struct Opts {
-    /// The router's tool name in the machine's tool table (`TNM`); empty leaves it to the machine.
-    pub router_tool: String,
-    /// The router's diameter, mm.
-    pub router_dia: f64,
-    /// Smaller routers for grooves narrower than the main one: (tool name, diameter mm).
-    pub groove_tools: Vec<(String, f64)>,
-    /// The V-bit for mitred ends (`TNM`); empty writes no V cuts and cuts mitred ends square.
-    pub v_tool: String,
-    /// The V-bit's included angle, degrees: 90 cuts a 45° mitre.
-    pub v_angle: f64,
-    /// How far the V-bit's tip goes below the board, mm, so the mitre is cut clean through.
-    pub v_extra: f64,
-    /// Bore diameters drilled with another bit: (in the model, on the machine), mm.
-    pub bore_map: Vec<(f64, f64)>,
-}
-
-impl Default for Opts {
-    fn default() -> Self {
-        Opts {
-            router_tool: String::new(),
-            router_dia: 12.0,
-            groove_tools: Vec::new(),
-            v_tool: String::new(),
-            v_angle: 90.0,
-            v_extra: 0.3,
-            bore_map: Vec::new(),
-        }
-    }
-}
-
-/// `NAME:DIA` pairs, comma separated (`1_4DS:6.35, 1_8DS:3.175`). A pair that does not read is
-/// an error naming it.
-pub fn parse_tools(s: &str) -> Result<Vec<(String, f64)>, String> {
-    s.split(',')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let (name, dia) = p.rsplit_once(':').ok_or_else(|| format!("groove tool `{p}`: write NAME:DIA"))?;
-            let dia: f64 = dia.trim().parse().map_err(|_| format!("groove tool `{p}`: the diameter is not a number"))?;
-            if name.trim().is_empty() || dia <= 0.0 {
-                return Err(format!("groove tool `{p}`: needs a name and a diameter above 0"));
-            }
-            Ok((name.trim().to_string(), dia))
-        })
-        .collect()
-}
-
-/// `MODEL=MACHINE` diameter pairs, comma separated (`7=8`).
-pub fn parse_bore_map(s: &str) -> Result<Vec<(f64, f64)>, String> {
-    s.split(',')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let (a, b) = p.split_once('=').ok_or_else(|| format!("bore map `{p}`: write MODEL=MACHINE, as 7=8"))?;
-            match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
-                (Ok(a), Ok(b)) if a > 0.0 && b > 0.0 => Ok((a, b)),
-                _ => Err(format!("bore map `{p}`: both sides must be diameters above 0")),
-            }
-        })
-        .collect()
-}
-
-impl Opts {
-    /// From the export form. No tool names or bore map by default: they belong to each machine's tool table.
-    pub fn from_options(options: &Value) -> Result<Opts, String> {
-        let text = |k: &str, d: &str| options[k].as_str().unwrap_or(d).trim().to_string();
-        Ok(Opts {
-            router_tool: text("router_tool", ""),
-            router_dia: options["router_dia"].as_f64().unwrap_or(12.7),
-            groove_tools: parse_tools(&text("groove_tools", ""))?,
-            v_tool: text("v_tool", ""),
-            v_angle: options["v_angle"].as_f64().unwrap_or(90.0),
-            v_extra: options["v_extra"].as_f64().unwrap_or(0.3).max(0.0),
-            bore_map: parse_bore_map(&text("bore_map", ""))?,
-        })
-    }
-
-    /// The machine's diameter for a bore the model has at `dia`.
-    fn bore_dia(&self, dia: f64) -> f64 {
-        self.bore_map.iter().find(|(m, _)| (m - dia).abs() < 0.01).map_or(dia, |&(_, b)| b)
-    }
-}
+/// The tools the writer cuts with: see `crate::tooling`. Kept under its old name here.
+pub use crate::tooling::{parse_bore_map, parse_tools, Tooling as Opts};
 
 /// Where a part's points go: as they are (a panel file), or onto a sheet.
 #[derive(Clone, Copy)]
@@ -687,7 +604,7 @@ pub(crate) fn file_stem(name: &str) -> String {
     if s.is_empty() { "panel".into() } else { s }
 }
 
-fn unique(stem: String, taken: &mut Vec<String>) -> String {
+pub(crate) fn unique(stem: String, taken: &mut Vec<String>) -> String {
     let mut name = stem.clone();
     let mut n = 2;
     while taken.iter().any(|t| t.eq_ignore_ascii_case(&name)) {
@@ -705,112 +622,73 @@ pub fn export(options: &Value, run: crate::Run) -> Result<Vec<u8>, String> {
     Ok(zip(&files(options, run)?))
 }
 
-/// What `export` zips, as (file name, bytes): the CIX files, the paperwork and `report.txt`.
-/// The command plugin's `cix` entry writes them straight into its output folder.
+/// What `export` zips, as (file name, bytes): the CIX files, the paperwork and `report.txt`,
+/// cut with the form's tooling. The command plugin's `cix` entry goes through `crate::post`.
 pub fn files(options: &Value, run: crate::Run) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let layout = options["layout"].as_str().unwrap_or("sheets");
-    let opts = Opts::from_options(options)?;
-    let out = match layout {
-        "sheets" => nest::entry(options, run)?,
-        "panels" => crate::execute("layflat", options, run)?,
-        other => return Err(format!("unknown layout `{other}`: sheets or panels")),
-    };
-    let panels = out["panels"].as_array().cloned().unwrap_or_default();
-    if panels.is_empty() {
-        return Err("no panels to write: nothing matched, or none could be laid flat".into());
+    let tools = Opts::from_options(options)?;
+    crate::post::files(options, run, &BiesseCix, &tools, "")
+}
+
+/// The Biesse CIX post: one CIX per sheet or panel, and a bSuite worklist for the job.
+pub struct BiesseCix;
+
+impl crate::post::Post for BiesseCix {
+    fn id(&self) -> &'static str {
+        "biesse-cix"
     }
-    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut report = String::from("Biesse CIX export (layflat-cix)\n\n");
-    report.push_str(
-        "Simulation-checked macros only: run each file in bSolid before the machine.\n\
-         Not yet checked against a sample: ROUT paths (START_POINT/LINE_EP), CRC sides.\n\n",
-    );
-    if opts.router_tool.is_empty() {
-        report.push_str("No router tool named: ROUT macros carry no TNM.\n\n");
+
+    fn ext(&self) -> Option<&'static str> {
+        Some("cix")
     }
-    if opts.v_tool.is_empty() {
-        report.push_str("No V tool named: mitred ends are routed square.\n\n");
-    } else {
-        let _ = writeln!(
-            report,
-            "V cuts with {} ({}° included), tip {} mm below the board: check them in simulation.\n",
-            opts.v_tool, num_short(opts.v_angle), num_short(opts.v_extra)
+
+    fn notes(&self, tools: &Opts) -> String {
+        let mut report = String::from("Biesse CIX export (layflat-cix)\n\n");
+        report.push_str(
+            "Simulation-checked macros only: run each file in bSolid before the machine.\n\
+             Not yet checked against a sample: ROUT paths (START_POINT/LINE_EP), CRC sides.\n\n",
         );
-    }
-    let paper_opts = crate::paper::Opts::from_options(options);
-    let paperwork = options["paperwork"].as_bool().unwrap_or(true);
-    let mut programs: Vec<String> = Vec::new();
-    let mut labels: Vec<crate::paper::Label> = Vec::new();
-    let mut taken = Vec::new();
-    let note = |report: &mut String, lines: &[String]| {
-        for s in lines {
-            let _ = writeln!(report, "    {s}");
+        if tools.router_tool.is_empty() {
+            report.push_str("No router tool named: ROUT macros carry no TNM.\n\n");
         }
-    };
-    let warnings_of = |v: &Value| -> Vec<String> {
-        v["warnings"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).map(String::from).collect()
-    };
-    if layout == "sheets" {
-        let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
-        for sheet in out["sheets"].as_array().into_iter().flatten() {
-            let material = sheet["material"].as_str().unwrap_or("");
-            let stem = unique(
-                file_stem(&format!("Sheet{:02}_{}_{}", sheet["index"].as_u64().unwrap_or(0), material, num_short(sheet["thickness"].as_f64().unwrap_or(0.0)))),
-                &mut taken,
+        if tools.v_tool.is_empty() {
+            report.push_str("No V tool named: mitred ends are routed square.\n\n");
+        } else {
+            let _ = writeln!(
+                report,
+                "V cuts with {} ({}° included), tip {} mm below the board: check them in simulation.\n",
+                tools.v_tool, num_short(tools.v_angle), num_short(tools.v_extra)
             );
-            let (cix, skipped) = sheet_cix(sheet, size, &panels, &opts)?;
-            let names: Vec<&str> = sheet["parts"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str()).collect();
-            for (k, name) in names.iter().enumerate() {
-                labels.push(crate::paper::Label {
-                    panel: name.to_string(),
-                    program: stem.clone(),
-                    number: k + 1,
-                    sheet: sheet["index"].as_u64().unwrap_or(0),
-                });
-            }
-            programs.push(stem.clone());
-            let _ = writeln!(report, "{stem}.cix  {} parts: {}", names.len(), names.join(", "));
-            note(&mut report, &skipped);
-            files.push((format!("{stem}.cix"), cix.into_bytes()));
         }
-        for u in out["unplaced"].as_array().into_iter().flatten() {
-            let _ = writeln!(report, "NOT NESTED  {}: {}", u["id"].as_str().unwrap_or("?"), u["reason"].as_str().unwrap_or(""));
-            if let Some(id) = u["id"].as_str() {
-                labels.push(crate::paper::Label { panel: id.into(), program: "NOT NESTED".into(), number: 0, sheet: 0 });
-            }
+        report
+    }
+
+    fn panel(&self, panel: &Value, tools: &Opts) -> Result<(String, Vec<String>), String> {
+        Ok(panel_cix(panel, tools))
+    }
+
+    fn sheet(&self, sheet: &Value, size: [f64; 2], panels: &[Value], tools: &Opts) -> Result<(String, Vec<String>), String> {
+        sheet_cix(sheet, size, panels, tools)
+    }
+
+    /// The worklist that loads every CIX in order, named for the job: S2M's `.bwkl` (the
+    /// default), the Rover's own `.wlist`, or none (`worklist` `none` or `false`).
+    fn job_files(&self, programs: &[(String, String)], params: &Value, job: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let format = match &params["worklist"] {
+            Value::Bool(false) => "none",
+            Value::String(f) => f.as_str(),
+            _ => "bwkl",
+        };
+        if !matches!(format, "bwkl" | "wlist" | "none") {
+            return Err(format!("unknown worklist `{format}`: bwkl, wlist or none"));
         }
-        if paperwork {
-            files.push(("nest_sheets.html".into(), crate::paper::nest_sheets(&out, &programs, &panels, &paper_opts).into_bytes()));
+        if format == "none" {
+            return Ok(Vec::new());
         }
-        note(&mut report, &warnings_of(&out));
+        let folder = params["worklist_folder"].as_str().unwrap_or(WORKLIST_FOLDER);
+        let name = if job.is_empty() { "worklist".to_string() } else { file_stem(job) };
+        let text = if format == "wlist" { worklist(programs, folder) } else { bwkl(programs, folder) };
+        Ok(vec![(format!("{name}.{format}"), text.into_bytes())])
     }
-    if layout == "panels" {
-        for panel in &panels {
-            let name = panel["name"].as_str().unwrap_or("panel");
-            let stem = unique(file_stem(name), &mut taken);
-            labels.push(crate::paper::Label { panel: name.into(), program: stem.clone(), number: 0, sheet: 0 });
-            let (cix, skipped) = panel_cix(panel, &opts);
-            let _ = writeln!(report, "{stem}.cix  {name}{}", if panel["flipped"] == true { "  (turned over)" } else { "" });
-            note(&mut report, &skipped);
-            files.push((format!("{stem}.cix"), cix.into_bytes()));
-        }
-    }
-    // what each panel's own lay-flat said, once, whatever the layout
-    for panel in &panels {
-        let w = warnings_of(panel);
-        if !w.is_empty() {
-            let _ = writeln!(report, "{}:", panel["name"].as_str().unwrap_or("?"));
-            note(&mut report, &w);
-        }
-    }
-    for f in out["failed"].as_array().into_iter().flatten() {
-        let _ = writeln!(report, "NOT WRITTEN  {}: {}", f["name"].as_str().unwrap_or("?"), f["reason"].as_str().unwrap_or(""));
-    }
-    if paperwork {
-        files.push(("labels.html".into(), crate::paper::labels(&labels, &panels, &paper_opts).into_bytes()));
-    }
-    files.push(("report.txt".into(), report.into_bytes()));
-    Ok(files)
 }
 
 /// The machine PC's folder that bSuite loads programs from by default.
@@ -924,7 +802,7 @@ pub fn bwkl(programs: &[(String, String)], folder: &str) -> String {
 }
 
 /// A thickness for a file name: `18`, `18.5`.
-fn num_short(v: f64) -> String {
+pub(crate) fn num_short(v: f64) -> String {
     let s = format!("{v:.2}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }

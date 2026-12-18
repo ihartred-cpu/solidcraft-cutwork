@@ -35,7 +35,23 @@
       "role": "package"
     },
     {
-      "path": "docs/images/nest-in-model.png",
+      "path": "docs/images/cabinets-to-sheets.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/section-body.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/true-shape.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/nest-sheet.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/labels.png",
       "role": "image"
     },
     {

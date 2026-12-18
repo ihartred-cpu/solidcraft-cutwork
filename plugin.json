@@ -29,7 +29,7 @@
         "slots": [
           {
             "kind": "menu",
-            "name": "Cut body along section lines"
+            "name": "Section body"
           }
         ],
         "input_schema": {
@@ -349,9 +349,19 @@
         "input_schema": {
           "x-solidcraft-icon": "icons/cix.svg",
           "type": "object",
-          "description": "Writes a Biesse CIX per sheet (or per panel), nest sheets, labels and report.txt straight into the output folder chosen when the plugin was installed.",
+          "description": "Writes machine programs (a Biesse CIX per sheet or panel by default), nest sheets, labels and report.txt straight into the output folder chosen when the plugin was installed. Tools come from tooling.json in that folder when it is there.",
           "required": [],
           "properties": {
+            "post": {
+              "type": "string",
+              "title": "Post",
+              "description": "What the files are for. biesse-cix: a Biesse CIX program per sheet or panel, with a worklist. none: the nest sheets, labels and report only, no programs.",
+              "enum": [
+                "biesse-cix",
+                "none"
+              ],
+              "default": "biesse-cix"
+            },
             "layout": {
               "type": "string",
               "title": "Files",
@@ -409,6 +419,18 @@
               "title": "Bore map",
               "description": "Bore diameters drilled with another bit, as MODEL=MACHINE in mm, comma separated; for example 7=8 drills 7 mm holes with an 8 mm bit. Empty drills every hole as drawn.",
               "default": ""
+            },
+            "tooling_file": {
+              "type": "string",
+              "title": "Tooling file",
+              "description": "A tool list in the output folder (router, groove routers, V-bit, bore map). When it is there, its tools are used and the tool fields above are not. Empty never reads or saves one.",
+              "default": "tooling.json"
+            },
+            "save_tooling": {
+              "type": "boolean",
+              "title": "Save tooling",
+              "description": "Cut with the tool fields above and save them to the tooling file, so later runs use them without typing them again.",
+              "default": false
             },
             "match": {
               "type": "string",
@@ -562,7 +584,6 @@
       "sketch.inspect",
       "solid.split_body",
       "body.rename",
-      "sheet.measure_body",
       "model.faces",
       "sketch.create",
       "sketch.line",
@@ -575,6 +596,7 @@
       "files": [
         {
           "name": "output",
+          "read": true,
           "write": true
         }
       ]

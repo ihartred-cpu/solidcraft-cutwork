@@ -4,6 +4,8 @@ A SolidCraft plugin that takes cabinet panels from the design to CNC files. It l
 
 It is built around cabinets made with the Woodwork plugin, but any flat, even-thickness body works. Thick blocks such as worktops can first be cut into boards along section lines.
 
+![Three Woodwork cabinets, and below them the seven sheets their boards are nested on, each part drawn where it will be cut](docs/images/cabinets-to-sheets.png)
+
 > **Status: laying flat and nesting work on a full run of test cabinets. The Biesse CIX output is unproven.**
 > No CIX file from this plugin has run on a real machine yet, and several parts of the format are guesses (see [Known limitations](#known-limitations)). Treat the CIX output as a starting point: open every file in your Biesse simulation (bSuite / bSolid) before it goes near a machine, and expect to adjust it to your own tool table and post.
 
@@ -15,7 +17,7 @@ Everything is under **Plugins › Layflat Nest**, and in one **Layflat** dropdow
 
 | Command | What it does |
 |---|---|
-| **Cut body along section lines** | Splits a body into boards along the lines of a sketch. |
+| **Section body** | Splits a body into boards along the lines of a sketch. |
 | **List panels** | Lists the boards it would work with. |
 | **Lay panels flat** | Lays each board flat and reads its holes, grooves, pockets and mitred ends. |
 | **Nest panels on sheets** | Groups boards by material and thickness and nests them on sheets. |
@@ -24,7 +26,9 @@ Everything is under **Plugins › Layflat Nest**, and in one **Layflat** dropdow
 
 Bodies named `HW ...` (hardware), Woodwork face frame parts (`... Face frame ...`, which are solid wood for the saw) and the plugin's own nest copies (`NEST ...`) are always left out.
 
-![A run of base cabinets nested on sheets below the model](docs/images/nest-in-model.png)
+![Section body: a sculpted bench top with three section lines drawn over it (an S-curve, a straight line and an arc), and the four boards it is cut into](docs/images/section-body.png)
+
+*Section body cuts a body along the lines of a sketch: straight lines, arcs and chains of them. Here a wave-topped bench top, made with the Curve Generator plugin, is cut into four boards.*
 
 ## How it works
 
@@ -32,6 +36,16 @@ Bodies named `HW ...` (hardware), Woodwork face frame parts (`... Face frame ...
 2. **Nest.** Boards are grouped by material and thickness. Plain rectangles are nested by their boxes. A group with a shaped or curved part is also nested by true shape, and the layout with fewer sheets is kept. Grain is kept along the sheet's length.
 3. **See the nest.** Each sheet is drawn as a sketch below the model, labelled with its number, material and thickness, and a copy of each part lies on it, face up as it will be cut. The original bodies don't move.
 4. **Write files.** One CIX per sheet, a worklist that loads them in order, printable nest sheets and labels, and a `report.txt` of everything that was left out or could not be written.
+
+![True-shape nesting: twelve tapered panels, turned 180 degrees so each pair shares a sloped edge, nine of them on one sheet](docs/images/true-shape.png)
+
+*True-shape nesting turns shaped parts end for end so their slopes and curves tuck into each other. Grain still runs along the sheet.*
+
+![A printed nest sheet: program number, job, material and sheet size, the layout with each part numbered, and a parts table with size, cabinet and edge banding](docs/images/nest-sheet.png)
+
+![Six 2 × 2 in part labels, each with the part and cabinet name, size, material, grain, banding, a face-down note where it applies, and the program and sheet number](docs/images/labels.png)
+
+*The nest sheet for the operator and a label per part, written beside the programs. Sizes print in inches or mm.*
 
 The plugin tries to fail safe rather than cut something wrong:
 
@@ -48,12 +62,12 @@ Install `layflat-nest-0.2.0.zip` from the SolidCraft Workshop or from a release.
 
 All sizes are in mm unless the input says otherwise. Sheet sizes default to 4 × 8 ft and tool names default to empty: set them to your own stock and your machine's tool table.
 
-**Cut body along section lines** (`section`)
+**Section body** (`section`)
 - `sketch`: the sketch holding the section lines, by name. Empty uses the sketch being edited. Each chain of joined lines, arcs or splines cuts right through every body it is drawn over. Construction lines are left out.
 - `match`: only cut bodies whose name contains this text.
 - `extend` (**Extend lines**), default off: continue each line past its ends so a line that stops short still cuts right across.
 
-The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`, ...), keep its material, and are checked to be one even thickness.
+The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`, ...) and keep its material. Off by default, a line must reach the edge of a piece (or a line that has already cut it); one that stops short cuts nothing and is reported.
 
 **List panels** (`panels`)
 - `match`: only bodies whose name contains this text. Empty lists every body.
@@ -78,6 +92,7 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`, ..
 The command refuses to run while an earlier nest is still in the design: delete the `NEST` bodies and sketches first. One run can send at most 256 app commands; each sheet takes 4 and each part 1.
 
 **Write CIX files** (`cix`): the nest inputs, plus
+- `post`, default `biesse-cix`: what the files are for. `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist; `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way.
 - `router_tool`, default empty: the main router's name (TNM) in your tool table. Empty leaves TNM out, so set it before you run anything.
 - `router_dia`, default 12.7: the main router's diameter.
 - `groove_tools`, default empty: smaller routers for grooves, as `NAME:DIA` (for example `T6:6.35`), comma separated. A groove narrower than the main router and every named one is left out and listed as `NOT CUT`.
@@ -85,6 +100,8 @@ The command refuses to run while an earlier nest is still in the design: delete 
 - `v_angle`, default 90: the V-bit's included angle.
 - `v_extra`, default 0.3: how far the V-bit's tip goes below the board.
 - `bore_map`, default empty: bore diameters drilled with another bit, as `MODEL=MACHINE` (for example `7=8` drills 7 mm Confirmat holes with an 8 mm bit). Empty drills every hole as drawn.
+- `tooling_file`, default `tooling.json`: a tool list in the output folder. When it is there, its tools are cut with and the tool fields above are not used. Empty never reads or saves one.
+- `save_tooling`, default off: cut with the tool fields above and save them to the tooling file, so later runs pick them up without retyping.
 - `job`, default empty: the job name. It leads every file name and is printed on the paperwork.
 - `zip`, default off: write one `cix.zip` instead of separate files.
 - `worklist`, default `bwkl`: `bwkl` or `wlist` writes a worklist that loads every CIX in order; `none` writes none.
@@ -94,6 +111,21 @@ The command refuses to run while an earlier nest is still in the design: delete 
 - `label_width`, `label_height`, default 2 × 2 in.
 
 It is an `edit` command only because SolidCraft does not let read-only commands write files. It changes nothing in the design.
+
+### Tooling file
+
+Type your tools into the form once and run with **Save tooling** on, or write the file yourself. Every key is optional; a missing one keeps the form's value. Sizes are in mm.
+
+```json
+{
+  "router":   {"name": "R12", "dia": 12.7},
+  "grooves":  [{"name": "R6", "dia": 6.35}],
+  "v_bit":    {"name": "V90", "angle": 90, "below": 0.3},
+  "bore_map": [{"model": 7, "machine": 8}]
+}
+```
+
+`report.txt` says which tooling each run used. The output folder is asked for with read access as well as write so the plugin can read this file.
 
 ## Known limitations
 
@@ -146,7 +178,9 @@ src/geom.rs    laying a panel flat: outline, holes, bores, pockets, face up
 src/role.rs    grain and edge banding from Woodwork's part names
 src/nest.rs    nesting by boxes (MaxRects, best short side fit), grouping
 src/shape.rs   true-shape nesting (no-fit polygons)
-src/cix.rs     Biesse CIX writer
+src/post.rs    posts: the job's files around the programs, and which post writes them
+src/tooling.rs the tools every post cuts with, and the tooling file
+src/cix.rs     Biesse CIX post
 src/paper.rs   nest_sheets.html and labels.html
 cix-export/    older stand-alone CIX exporter plugin (python build_cix.py); Write CIX files replaces it
 icons/         64x64 SVG icons

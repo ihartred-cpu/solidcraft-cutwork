@@ -1,0 +1,283 @@
+//! The machine's tools, kept apart from any one post so every post reads the same set.
+//!
+//! Tooling comes from the export form, or from `tooling.json` in the output folder so a shop
+//! types its tool table once. Nothing shop-specific is a default: names and the bore map belong
+//! to each machine. The file is a plain tool list:
+//!
+//! ```json
+//! {
+//!   "router":   {"name": "R12", "dia": 12.7},
+//!   "grooves":  [{"name": "R6", "dia": 6.35}],
+//!   "v_bit":    {"name": "V90", "angle": 90, "below": 0.3},
+//!   "bore_map": [{"model": 7, "machine": 8}]
+//! }
+//! ```
+//!
+//! Every key is optional; a missing one keeps the form's default.
+
+use serde_json::{json, Value};
+
+/// The tooling file's name in the output folder, unless the form names another.
+pub const FILE: &str = "tooling.json";
+
+/// The tools a post cuts with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tooling {
+    /// The router's tool name in the machine's tool table; empty leaves it to the machine.
+    pub router_tool: String,
+    /// The router's diameter, mm.
+    pub router_dia: f64,
+    /// Smaller routers for grooves narrower than the main one: (tool name, diameter mm).
+    pub groove_tools: Vec<(String, f64)>,
+    /// The V-bit for mitred ends; empty writes no V cuts and cuts mitred ends square.
+    pub v_tool: String,
+    /// The V-bit's included angle, degrees: 90 cuts a 45° mitre.
+    pub v_angle: f64,
+    /// How far the V-bit's tip goes below the board, mm, so the mitre is cut clean through.
+    pub v_extra: f64,
+    /// Bore diameters drilled with another bit: (in the model, on the machine), mm.
+    pub bore_map: Vec<(f64, f64)>,
+}
+
+impl Default for Tooling {
+    fn default() -> Self {
+        Tooling {
+            router_tool: String::new(),
+            router_dia: 12.0,
+            groove_tools: Vec::new(),
+            v_tool: String::new(),
+            v_angle: 90.0,
+            v_extra: 0.3,
+            bore_map: Vec::new(),
+        }
+    }
+}
+
+/// `NAME:DIA` pairs, comma separated (`R6:6.35, R3:3.175`). A pair that does not read is
+/// an error naming it.
+pub fn parse_tools(s: &str) -> Result<Vec<(String, f64)>, String> {
+    s.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (name, dia) = p.rsplit_once(':').ok_or_else(|| format!("groove tool `{p}`: write NAME:DIA"))?;
+            let dia: f64 = dia.trim().parse().map_err(|_| format!("groove tool `{p}`: the diameter is not a number"))?;
+            if name.trim().is_empty() || dia <= 0.0 {
+                return Err(format!("groove tool `{p}`: needs a name and a diameter above 0"));
+            }
+            Ok((name.trim().to_string(), dia))
+        })
+        .collect()
+}
+
+/// `MODEL=MACHINE` diameter pairs, comma separated (`7=8`).
+pub fn parse_bore_map(s: &str) -> Result<Vec<(f64, f64)>, String> {
+    s.split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (a, b) = p.split_once('=').ok_or_else(|| format!("bore map `{p}`: write MODEL=MACHINE, as 7=8"))?;
+            match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+                (Ok(a), Ok(b)) if a > 0.0 && b > 0.0 => Ok((a, b)),
+                _ => Err(format!("bore map `{p}`: both sides must be diameters above 0")),
+            }
+        })
+        .collect()
+}
+
+impl Tooling {
+    /// From the export form's tool fields.
+    pub fn from_options(options: &Value) -> Result<Tooling, String> {
+        let text = |k: &str| options[k].as_str().unwrap_or("").trim().to_string();
+        Ok(Tooling {
+            router_tool: text("router_tool"),
+            router_dia: options["router_dia"].as_f64().unwrap_or(12.7),
+            groove_tools: parse_tools(&text("groove_tools"))?,
+            v_tool: text("v_tool"),
+            v_angle: options["v_angle"].as_f64().unwrap_or(90.0),
+            v_extra: options["v_extra"].as_f64().unwrap_or(0.3).max(0.0),
+            bore_map: parse_bore_map(&text("bore_map"))?,
+        })
+    }
+
+    /// From a tooling file (see the module notes). A key that is missing keeps `base`'s value;
+    /// one that is there but does not read is an error naming it.
+    pub fn from_json(v: &Value, base: &Tooling) -> Result<Tooling, String> {
+        if !v.is_object() {
+            return Err("the tooling file is not a JSON object".into());
+        }
+        let mut t = base.clone();
+        let name = |v: &Value, what: &str| -> Result<String, String> {
+            match &v["name"] {
+                Value::Null => Ok(String::new()),
+                Value::String(s) => Ok(s.trim().to_string()),
+                _ => Err(format!("tooling file: {what} name must be text")),
+            }
+        };
+        let positive = |v: &Value, what: &str| -> Result<f64, String> {
+            v.as_f64().filter(|d| *d > 0.0).ok_or_else(|| format!("tooling file: {what} must be a number above 0"))
+        };
+        let r = &v["router"];
+        if !r.is_null() {
+            t.router_tool = name(r, "router")?;
+            if !r["dia"].is_null() {
+                t.router_dia = positive(&r["dia"], "router dia")?;
+            }
+        }
+        if let Some(gs) = v.get("grooves") {
+            let gs = gs.as_array().ok_or("tooling file: grooves must be a list")?;
+            t.groove_tools = gs
+                .iter()
+                .map(|g| {
+                    let n = name(g, "groove")?;
+                    if n.is_empty() {
+                        return Err("tooling file: every groove router needs a name".to_string());
+                    }
+                    Ok((n, positive(&g["dia"], "groove dia")?))
+                })
+                .collect::<Result<_, String>>()?;
+        }
+        let vb = &v["v_bit"];
+        if !vb.is_null() {
+            t.v_tool = name(vb, "v_bit")?;
+            if !vb["angle"].is_null() {
+                t.v_angle = positive(&vb["angle"], "v_bit angle")?;
+            }
+            if !vb["below"].is_null() {
+                t.v_extra = vb["below"].as_f64().filter(|d| *d >= 0.0).ok_or("tooling file: v_bit below must be 0 or more")?;
+            }
+        }
+        if let Some(bm) = v.get("bore_map") {
+            let bm = bm.as_array().ok_or("tooling file: bore_map must be a list")?;
+            t.bore_map = bm
+                .iter()
+                .map(|b| Ok((positive(&b["model"], "bore_map model")?, positive(&b["machine"], "bore_map machine")?)))
+                .collect::<Result<_, String>>()?;
+        }
+        Ok(t)
+    }
+
+    /// The tooling file for this set, read back by `from_json`.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "router": {"name": self.router_tool, "dia": self.router_dia},
+            "grooves": self.groove_tools.iter().map(|(n, d)| json!({"name": n, "dia": d})).collect::<Vec<_>>(),
+            "v_bit": {"name": self.v_tool, "angle": self.v_angle, "below": self.v_extra},
+            "bore_map": self.bore_map.iter().map(|(m, b)| json!({"model": m, "machine": b})).collect::<Vec<_>>(),
+        })
+    }
+
+    /// The machine's diameter for a bore the model has at `dia`.
+    pub fn bore_dia(&self, dia: f64) -> f64 {
+        self.bore_map.iter().find(|(m, _)| (m - dia).abs() < 0.01).map_or(dia, |&(_, b)| b)
+    }
+
+    /// One line per tool, for report.txt.
+    pub fn summary(&self) -> String {
+        let or_none = |s: &str| if s.is_empty() { "(no name)".to_string() } else { s.to_string() };
+        let mut s = format!("  router {} Ø{}\n", or_none(&self.router_tool), self.router_dia);
+        for (n, d) in &self.groove_tools {
+            s.push_str(&format!("  groove {n} Ø{d}\n"));
+        }
+        if !self.v_tool.is_empty() {
+            s.push_str(&format!("  V-bit {} {}°\n", self.v_tool, self.v_angle));
+        }
+        for (m, b) in &self.bore_map {
+            s.push_str(&format!("  bore Ø{m} drilled Ø{b}\n"));
+        }
+        s
+    }
+}
+
+/// Reads a file from the output folder: `Ok(None)` when it is not there.
+pub type Read<'a> = &'a mut dyn FnMut(&str) -> Result<Option<Vec<u8>>, String>;
+
+/// Where the tooling for a run came from, for report.txt.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    Form,
+    File(String),
+    Saved(String),
+}
+
+/// The run's tooling: with `save_tooling`, the form's fields (which the caller then writes to the
+/// file); otherwise the tooling file when it is there, filling in over the form; otherwise the form.
+/// `tooling_file` names the file (empty: never read or save one).
+pub fn resolve(options: &Value, read: Read) -> Result<(Tooling, Source), String> {
+    let form = Tooling::from_options(options)?;
+    let file = options["tooling_file"].as_str().unwrap_or(FILE).trim().to_string();
+    if file.is_empty() {
+        return Ok((form, Source::Form));
+    }
+    if options["save_tooling"].as_bool().unwrap_or(false) {
+        return Ok((form, Source::Saved(file)));
+    }
+    match read(&file)? {
+        None => Ok((form, Source::Form)),
+        Some(bytes) => {
+            let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{file}: not JSON: {e}"))?;
+            Ok((Tooling::from_json(&v, &form).map_err(|e| format!("{file}: {e}"))?, Source::File(file)))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shop() -> Tooling {
+        Tooling {
+            router_tool: "R12".into(),
+            router_dia: 12.7,
+            groove_tools: vec![("R6".into(), 6.35)],
+            v_tool: "V90".into(),
+            v_angle: 90.0,
+            v_extra: 0.5,
+            bore_map: vec![(7.0, 8.0)],
+        }
+    }
+
+    #[test]
+    fn the_file_reads_back_what_it_wrote() {
+        let t = shop();
+        assert_eq!(Tooling::from_json(&t.to_json(), &Tooling::default()).unwrap(), t);
+    }
+
+    #[test]
+    fn a_missing_key_keeps_the_form() {
+        let base = shop();
+        let t = Tooling::from_json(&json!({"router": {"name": "R10", "dia": 10}}), &base).unwrap();
+        assert_eq!((t.router_tool.as_str(), t.router_dia), ("R10", 10.0));
+        assert_eq!(t.groove_tools, base.groove_tools);
+        assert_eq!(t.bore_map, base.bore_map);
+    }
+
+    #[test]
+    fn a_bad_entry_is_named() {
+        let e = Tooling::from_json(&json!({"grooves": [{"name": "R6", "dia": -1}]}), &Tooling::default()).unwrap_err();
+        assert!(e.contains("groove dia"), "{e}");
+        assert!(Tooling::from_json(&json!([1]), &Tooling::default()).is_err());
+    }
+
+    #[test]
+    fn resolve_prefers_the_file_unless_saving() {
+        let file = serde_json::to_vec(&shop().to_json()).unwrap();
+        let mut read = |p: &str| Ok(if p == FILE { Some(file.clone()) } else { None });
+        let (t, src) = resolve(&json!({}), &mut read).unwrap();
+        assert_eq!((t, src), (shop(), Source::File(FILE.into())));
+        let (t, src) = resolve(&json!({"router_tool": "X", "save_tooling": true}), &mut read).unwrap();
+        assert_eq!((t.router_tool.as_str(), src), ("X", Source::Saved(FILE.into())));
+        let (t, src) = resolve(&json!({"router_tool": "X", "tooling_file": ""}), &mut read).unwrap();
+        assert_eq!((t.router_tool.as_str(), src), ("X", Source::Form));
+        // no file there: the form
+        let mut none = |_: &str| Ok(None);
+        assert_eq!(resolve(&json!({"router_tool": "X"}), &mut none).unwrap().1, Source::Form);
+    }
+
+    #[test]
+    fn parse_errors_name_the_pair() {
+        assert!(parse_tools("R6").unwrap_err().contains("R6"));
+        assert_eq!(parse_bore_map("7=8, 5=5").unwrap(), vec![(7.0, 8.0), (5.0, 5.0)]);
+        assert!(parse_bore_map("7-8").is_err());
+    }
+}
