@@ -30,6 +30,10 @@ Bodies named `HW ...` (hardware), Woodwork face frame parts (`... Face frame ...
 
 *Section body cuts a body along the lines of a sketch: straight lines, arcs and chains of them. Here a wave-topped bench top, made with the Curve Generator plugin, is cut into four boards.*
 
+![A small boat model cut into twenty 18 mm layers, shown spread apart, and the twenty layers nested on one sheet beside it](docs/images/boat-slices.png)
+
+*Section body works on any solid, not just cabinets. Draw lines across a side view and it slices the model into layers you can cut, stack and glue. Here a 360 mm boat becomes twenty 18 mm layers, all nested on one 1400 × 1000 sheet.*
+
 ## How it works
 
 1. **Lay flat.** Each board is laid with its long side along x. By default the face with most of the drilling goes up, and a mitred board's show face goes down for the V-bit. Bores, grooves, pockets, countersinks, cut-outs and mitred ends are read from the board's own shape.

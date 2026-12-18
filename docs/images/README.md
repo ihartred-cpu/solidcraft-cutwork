@@ -4,6 +4,7 @@ Screenshots for the main README. Each is a PNG at about 1600 px wide or less.
 |---|---|
 | `cabinets-to-sheets.png` | Three Woodwork cabinets and their seven sheets nested below the model (Nest parts onto sheets in the model) |
 | `section-body.png` | A Curve Generator wave-top bench with section lines, and the four boards Section body cuts it into |
+| `boat-slices.png` | A small boat sliced into twenty 18 mm layers by Section body (spread apart), and the layers nested on one sheet (model render) |
 | `true-shape.png` | Twelve tapered panels on one sheet, paired end for end by true-shape nesting |
 | `nest-sheet.png` | Page 1 of `nest_sheets.html` for the demo cabinets |
 | `labels.png` | Six labels from `labels.html` for the demo cabinets |
