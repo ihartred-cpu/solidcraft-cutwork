@@ -2,7 +2,7 @@
 
 A SolidCraft plugin that takes cabinet panels from the design to CNC files. It lays each board flat, nests the boards on sheets (by their boxes or by their true shape), draws the nest under the model, and writes Biesse CIX programs with a worklist, nest sheets and part labels.
 
-It is built around cabinets made with the Woodwork plugin, but any flat, even-thickness body works. Thick blocks such as worktops can first be cut into boards along section lines.
+It is built around cabinets made with the [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) plugin, but any flat, even-thickness body works. Thick blocks such as worktops can first be cut into boards along section lines.
 
 ![Three Woodwork cabinets, and below them the seven sheets their boards are nested on, each part drawn where it will be cut](docs/images/cabinets-to-sheets.png)
 
@@ -56,7 +56,7 @@ The plugin tries to fail safe rather than cut something wrong:
 
 ## Install
 
-Install `layflat-nest-0.2.0.zip` from the SolidCraft Workshop or from a release. When it asks, choose an **output** folder: that is where **Write CIX files** writes. You can change it later in Preferences › Plugins.
+Install `layflat-nest-0.2.0.zip` from the SolidCraft Workshop or from a release. It works best with [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) installed too: Layflat reads grain and edge banding from Woodwork's part names, and leaves out its hardware and face frame parts. Woodwork isn't required. When it asks, choose an **output** folder: that is where **Write CIX files** writes. You can change it later in Preferences › Plugins.
 
 ## Inputs
 
