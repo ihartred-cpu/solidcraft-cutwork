@@ -1,20 +1,21 @@
 //! Biesse CIX (CID3 REL=5.0) files from laid-flat panels, for the CIX exporter plugin
 //! (`cix-export/`). Plain Rust over layflat's JSON, so `cargo test` covers it.
 //!
-//! Ported from Nick's Fabex post (`Fabex/blendercam/fabex/post_processors/biesse_cix.py`), which
-//! was checked in bSuite/bSolid simulation (not yet on the machine):
-//! - header `BEGIN ID CID3 / REL=5.0` and `MAINDATA` with LPX/LPY/LPZ, FCN=1 (mm);
-//! - a `GEO` outline (`START_POINT`, `LINE_EP`, `ENDPATH`) is needed or bSuite reports "empty geo";
-//! - Z=0 is the panel's top face, `DP` is a POSITIVE depth;
-//! - bores are native `BG` macros; routing is `ROUT` (never `ROUTG`) with `TNM` naming the tool,
-//!   `AZ=90` (tool straight down);
+//! Written to match CIX files that have cut parts on the shop's Rover (the `TESTOUT_0nN.cix`
+//! samples, 2026-12-18):
+//! - header `BEGIN ID CID3 / REL=5.0` and `MAINDATA` with LPX/LPY/LPZ, FCN=1 (mm), `ORLST="5"`;
+//! - every macro on corner `CRN="2"`; with that origin and corner the machine's X/Y is a true top
+//!   view (ORLST 1 / CRN 1 mirrored it: outlines were cut on the inside);
+//! - no `GEO` block;
+//! - bores are native `BG` macros, `DP` the depth into the panel; a through bore goes 0.1 below;
+//! - routing is `ROUT` with `TNM` naming the tool, `AZ=90`, `DP=-12.7` (the path starts 12.7
+//!   above the top face) and the depth carried by each `LINE_EP`'s `ZE`, a change in depth: a
+//!   closed path ramps down along its longest side to its middle, goes round, runs on one tool
+//!   width and ramps back up; a through rout goes 0.127 below the panel;
+//! - `CRC` 1 = tool left of the path, 2 = tool right (outline counter-clockwise with 2);
 //! - the program ends after the last macro: no TP0, no M-code.
 //!
-//! Not yet checked against a sample (flagged in the report each export writes):
-//! - a `ROUT` followed by its own `START_POINT`/`LINE_EP`/`ENDPATH` path (Fabex only wrote the
-//!   rectangle form with XRC/YRC/DX/DY);
-//! - `CRC` 1 = tool left of the path, 2 = tool right;
-//! - edge (horizontal) bores and cuts on the underside are left out and listed, not written.
+//! Edge (horizontal) bores and cuts on the underside are left out and listed, not written.
 //!
 //! Panel coordinates are layflat's: x along the long side, y across, origin at the box corner,
 //! z from the top face down. A `flipped` panel already has its back face up. On a sheet, a part's
@@ -25,6 +26,15 @@ use serde_json::Value;
 use std::fmt::Write as _;
 
 type P2 = [f64; 2];
+
+/// The corner every macro measures from, and the origin the program runs on.
+const CRN: &str = "2";
+const ORIGIN: &str = "5";
+/// How far above the top face a rout starts (its `DP`), mm.
+const CLEAR: f64 = 12.7;
+/// How far below the panel a through rout and a through bore go, mm.
+const ROUT_THROUGH: f64 = 0.127;
+const BORE_THROUGH: f64 = 0.1;
 
 /// `CRC` values: cutter compensation.
 const CRC_LEFT: u32 = 1;
@@ -109,7 +119,9 @@ impl Writer {
         let _ = writeln!(out, "        LPY={}", num(lpy));
         let _ = writeln!(out, "        LPZ={}", num(lpz));
         let _ = writeln!(out, "        MATERIAL={}", quoted(material));
-        out.push_str("        FCN=1.0000\n        ORLST=\"1\"\n        SIMMETRY=0\n        UNIQUE=1\nEND MAINDATA\n\n\n");
+        out.push_str("        FCN=1.0000\n");
+        let _ = writeln!(out, "        ORLST={}", quoted(ORIGIN));
+        out.push_str("        SIMMETRY=0\n        UNIQUE=1\nEND MAINDATA\n\n\n");
         Writer { out, id: 1000 }
     }
 
@@ -126,56 +138,104 @@ impl Writer {
         self.out.push_str("END MACRO\n\n");
     }
 
-    /// `START_POINT`, a `LINE_EP` to each next point and back to the first, `ENDPATH`.
-    fn path(&mut self, p: &[P2], closed: bool) {
-        let mut n = 1;
-        self.mac("START_POINT", &[("ID", n.to_string()), ("X", num(p[0][0])), ("Y", num(p[0][1])), ("Z", "0".into())]);
-        let ends = p.iter().skip(1).chain(closed.then_some(&p[0]));
-        for e in ends {
-            n += 1;
-            self.mac("LINE_EP", &[
-                ("ID", n.to_string()), ("XE", num(e[0])), ("YE", num(e[1])),
-                ("ZS", "0".into()), ("ZE", "0".into()),
-            ]);
+    /// `START_POINT` with the rout's own id, a `LINE_EP` to each `(point, change in depth)`,
+    /// `ENDPATH`.
+    fn path(&mut self, id: &str, start: P2, moves: &[(P2, f64)]) {
+        self.mac("START_POINT", &[("ID", quoted(id)), ("X", num(start[0])), ("Y", num(start[1]))]);
+        for (e, dz) in moves {
+            let id = self.next_id();
+            self.mac("LINE_EP", &[("ID", quoted(&id)), ("XE", num(e[0])), ("YE", num(e[1])), ("ZE", num(*dz))]);
         }
-        self.mac("ENDPATH", &[("ID", (n + 1).to_string())]);
-    }
-
-    /// The part outline bSuite attaches the machining to.
-    fn geo(&mut self, outline: &[P2]) {
-        self.mac("GEO", &[
-            ("ID", quoted("PART1")), ("SIDE", "0".into()), ("CRN", quoted("1")), ("DP", "0".into()),
-            ("RTY", "rpNO".into()), ("LAY", quoted("GEO")),
-        ]);
-        self.path(outline, true);
+        let id = self.next_id();
+        self.mac("ENDPATH", &[("ID", quoted(&id))]);
     }
 
     fn bore(&mut self, at: P2, dia: f64, depth: f64, through: bool) {
         let id = self.next_id();
+        let depth = if through { depth + BORE_THROUGH } else { depth };
         self.mac("BG", &[
-            ("CRN", quoted("1")), ("X", num(at[0])), ("Y", num(at[1])), ("Z", num(0.0)),
+            ("CRN", quoted(CRN)), ("X", num(at[0])), ("Y", num(at[1])), ("Z", num(0.0)),
             ("DIA", num(dia)), ("ID", quoted(&id)), ("DP", num(depth)), ("SIDE", "0".into()),
             ("TTP", "0".into()), ("DX", "0".into()), ("DY", "0".into()), ("R", "0".into()),
-            ("TCL", "0".into()), ("THR", if through { "YES" } else { "NO" }.into()), ("RSP", "0".into()),
+            ("TCL", "0".into()), ("THR", "NO".into()),
         ]);
     }
 
     #[allow(clippy::too_many_arguments)]
-    /// A routed path `depth` deep with the tool on side `crc` (0: on the line).
+    /// A routed path `depth` deep (0.127 more when `through`) with the tool on side `crc`
+    /// (0: on the line), ramped in and out as `ramped` lays it out.
     fn rout(&mut self, p: &[P2], closed: bool, depth: f64, through: bool, crc: u32, tool: &str, dia: f64) {
+        if p.len() < 2 {
+            return;
+        }
+        let depth = if through { depth + ROUT_THROUGH } else { depth };
+        let (start, moves, dp) = ramped(p, closed, depth, crc, dia);
         let id = self.next_id();
         let mut params = vec![
-            ("ID", quoted(&id)), ("SIDE", "0".into()), ("CRN", quoted("1")), ("Z", "0".into()),
-            ("DP", num(depth)), ("OPT", "NO".into()), ("DIA", num(dia)), ("AZ", "90".into()),
-            ("RTY", "rpNO".into()), ("THR", if through { "YES" } else { "NO" }.into()),
-            ("RV", "NO".into()), ("CRC", crc.to_string()), ("RSP", "0".into()),
+            ("ID", quoted(&id)), ("CRN", quoted(CRN)), ("SIDE", "0".into()), ("DIA", num(dia)),
+            ("AZ", "90".into()),
         ];
         if !tool.is_empty() {
             params.push(("TNM", quoted(tool)));
         }
+        params.extend([
+            ("CRC", crc.to_string()), ("TCL", "1".into()), ("BFC", "YES".into()), ("DP", num(dp)),
+            ("TIN", "0".into()), ("AIN", "0".into()), ("DIN", "0".into()),
+            ("TOU", "0".into()), ("AOU", "0".into()), ("DOU", "0".into()),
+            ("OPT", "0".into()), ("TTP", "100".into()), ("THR", "NO".into()),
+            ("SHP", "12".into()), ("SHT", "0".into()),
+        ]);
         self.mac("ROUT", &params);
-        self.path(p, closed);
+        self.path(&id, start, &moves);
     }
+}
+
+fn along(a: P2, b: P2, d: f64) -> P2 {
+    let u = unit2([b[0] - a[0], b[1] - a[1]]);
+    [a[0] + u[0] * d, a[1] + u[1] * d]
+}
+
+fn len2d(a: P2, b: P2) -> f64 {
+    (b[0] - a[0]).hypot(b[1] - a[1])
+}
+
+/// How a rout `depth` deep runs, as the Rover's own programs do: it starts `CLEAR` above the top
+/// face (`DP`) and each move changes the depth by its `ZE`. Returns the start, the moves and `DP`.
+/// - closed: down a 1:2 ramp onto the middle of the longest side, round, on past the middle by
+///   one tool width, and up the same ramp; a short side gets a steeper ramp;
+/// - open, on the line (`crc` 0): down a ramp along the first segment and back to the start,
+///   along the path, and up a ramp back along the last segment;
+/// - open with the tool to one side: plunged (`DP` the depth), as turning back would cut the part.
+fn ramped(p: &[P2], closed: bool, depth: f64, crc: u32, dia: f64) -> (P2, Vec<(P2, f64)>, f64) {
+    let h = depth + CLEAR;
+    if closed {
+        let n = p.len();
+        let i = (0..n).max_by(|&a, &b| len2d(p[a], p[(a + 1) % n]).total_cmp(&len2d(p[b], p[(b + 1) % n]))).unwrap();
+        let (a, b) = (p[i], p[(i + 1) % n]);
+        let half = len2d(a, b) / 2.0;
+        let mid = along(a, b, half);
+        let over = dia.min(half / 2.0).max(0.0);
+        let ramp = (2.0 * h).min(half - over);
+        let mut moves = vec![(mid, h)];
+        // round from the side's end back to its start
+        moves.extend((1..=n).map(|k| (p[(i + k) % n], 0.0)));
+        moves.push((mid, 0.0));
+        if over > 0.0 {
+            moves.push((along(a, b, half + over), 0.0));
+        }
+        moves.push((along(a, b, half + over + ramp), -h));
+        return (along(a, b, half - ramp), moves, -CLEAR);
+    }
+    if crc != 0 {
+        return (p[0], p[1..].iter().map(|&e| (e, 0.0)).collect(), depth);
+    }
+    let last = p.len() - 1;
+    let ramp_in = (2.0 * h).min(len2d(p[0], p[1]));
+    let ramp_out = (2.0 * h).min(len2d(p[last - 1], p[last]));
+    let mut moves = vec![(along(p[0], p[1], ramp_in), h), (p[0], 0.0)];
+    moves.extend(p[1..].iter().map(|&e| (e, 0.0)));
+    moves.push((along(p[last], p[last - 1], ramp_out), -h));
+    (p[0], moves, -CLEAR)
 }
 
 /// What one panel adds to a file: its cuts, mapped by `place`, and what was left out.
@@ -250,7 +310,7 @@ impl Cuts<'_> {
                 ));
                 continue;
             }
-            self.w.rout(&path, false, t + self.opts.v_extra, true, 0, &self.opts.v_tool.clone(), 0.0);
+            self.w.rout(&path, false, t + self.opts.v_extra, false, 0, &self.opts.v_tool.clone(), 0.0);
             cut.push(long);
         }
         cut
@@ -544,7 +604,6 @@ pub fn panel_cix(panel: &Value, opts: &Opts) -> (String, Vec<String>) {
     let mut w = Writer::new(size[0], size[1], t, material);
     let outline = pts(&panel["outline"]);
     let shaped = outline.len() >= 3 && !is_box(&outline, size);
-    w.geo(&[[0.0, 0.0], [size[0], 0.0], [size[0], size[1]], [0.0, size[1]]]);
     let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new() };
     cuts.panel(panel, Place::Panel, false);
     let vcut = cuts.vcuts(panel, Place::Panel, &[]);
@@ -561,7 +620,6 @@ pub fn panel_cix(panel: &Value, opts: &Opts) -> (String, Vec<String>) {
 pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Result<(String, Vec<String>), String> {
     let t = sheet["thickness"].as_f64().unwrap_or(0.0);
     let mut w = Writer::new(size[0], size[1], t, sheet["material"].as_str().unwrap_or(""));
-    w.geo(&[[0.0, 0.0], [size[0], 0.0], [size[0], size[1]], [0.0, size[1]]]);
     let mut placed = Vec::new();
     for v in sheet["parts"].as_array().into_iter().flatten() {
         let pl = placement(v).ok_or_else(|| format!("a part on the sheet is not a placement: {v}"))?;
@@ -644,8 +702,8 @@ impl crate::post::Post for BiesseCix {
     fn notes(&self, tools: &Opts) -> String {
         let mut report = String::from("Biesse CIX export (layflat-cix)\n\n");
         report.push_str(
-            "Simulation-checked macros only: run each file in bSolid before the machine.\n\
-             Not yet checked against a sample: ROUT paths (START_POINT/LINE_EP), CRC sides.\n\n",
+            "Written like programs that have cut parts on the Rover (origin 5, corner 2, ramped routs).\n\
+             Grooves and V cuts have not been cut on the machine yet: check those sheets in bSolid.\n\n",
         );
         if tools.router_tool.is_empty() {
             report.push_str("No router tool named: ROUT macros carry no TNM.\n\n");
@@ -898,16 +956,18 @@ mod tests {
     }
 
     #[test]
-    fn a_panel_gets_header_geo_and_native_bores() {
+    fn a_panel_gets_the_rovers_header_and_native_bores() {
         let (cix, skipped) = panel_cix(&side(), &Opts::default());
         assert!(cix.starts_with("BEGIN ID CID3\n  REL=5.0\nEND ID\nBEGIN MAINDATA\n"));
         assert!(cix.contains("LPX=700.0000") && cix.contains("LPY=500.0000") && cix.contains("LPZ=18.0000"));
         assert!(cix.contains("MATERIAL=\"Birch plywood\""));
-        assert_eq!(cix.matches("NAME=GEO\n").count(), 1);
+        assert!(cix.contains("ORLST=\"5\""), "the origin the Rover's own programs run on");
+        assert_eq!(cix.matches("NAME=GEO\n").count(), 0);
         assert_eq!(cix.matches("NAME=BG\n").count(), 2);
-        // depth positive; a through bore is the board's thickness and THR=YES
-        assert_eq!(values(&cix, "DP")[1..3], ["12.0000".to_string(), "18.0000".to_string()]);
-        assert_eq!(values(&cix, "THR")[..2], ["NO".to_string(), "YES".to_string()]);
+        assert!(values(&cix, "CRN").iter().all(|c| c == "\"2\""));
+        // depth positive; a through bore goes 0.1 below the board, THR always NO
+        assert_eq!(values(&cix, "DP")[..2], ["12.0000".to_string(), "18.1000".to_string()]);
+        assert_eq!(values(&cix, "THR")[..2], ["NO".to_string(), "NO".to_string()]);
         // the edge bore and the underside pocket are listed, not written
         assert_eq!(skipped.len(), 3, "{skipped:?}");
         assert!(skipped.iter().any(|s| s.contains("an edge")));
@@ -924,10 +984,14 @@ mod tests {
         let rout = &cix[cix.find("NAME=ROUT").unwrap()..];
         assert!(rout.contains("PARAM,NAME=CRC,VALUE=0"));
         assert!(rout.contains("PARAM,NAME=TNM,VALUE=\"E6\""));
-        // end to end along the groove's middle, y 10
-        assert!(rout.contains("NAME=START_POINT\n        PARAM,NAME=ID,VALUE=1\n        PARAM,NAME=X,VALUE=700.0000\n        PARAM,NAME=Y,VALUE=10.0000"));
-        assert!(rout.contains("PARAM,NAME=XE,VALUE=0.0000\n        PARAM,NAME=YE,VALUE=10.0000"));
-        assert_eq!(rout.matches("NAME=LINE_EP").count(), 1, "an open path");
+        assert!(rout.contains("PARAM,NAME=DP,VALUE=-12.7000"));
+        // end to end along the groove's middle, y 10: down a ramp from 12.7 above to 8 deep
+        // (20.7 over 41.4) and back, along, and up a ramp back along it
+        let id = values(rout, "ID")[0].clone();
+        assert!(rout.contains(&format!("NAME=START_POINT\n        PARAM,NAME=ID,VALUE={id}\n        PARAM,NAME=X,VALUE=700.0000\n        PARAM,NAME=Y,VALUE=10.0000")));
+        let ends: Vec<(String, String)> = values(rout, "XE").into_iter().zip(values(rout, "ZE")).collect();
+        let want = [("658.6000", "20.7000"), ("700.0000", "0.0000"), ("0.0000", "0.0000"), ("41.4000", "-20.7000")];
+        assert_eq!(ends, want.map(|(a, b)| (a.to_string(), b.to_string())));
         assert_eq!(skipped.len(), 2, "a groove as wide as the router is not flagged");
     }
 
@@ -941,10 +1005,13 @@ mod tests {
         let (cix, _) = panel_cix(&p, &Opts::default());
         assert_eq!(cix.matches("NAME=ROUT\n").count(), 2);
         assert_eq!(values(&cix, "CRC"), ["2", "2"]);
-        assert_eq!(values(&cix, "THR"), ["YES", "YES"]);
-        // the outline routed last, closed back to its start
+        assert_eq!(values(&cix, "THR"), ["NO", "NO"]);
+        // the outline routed last: onto the middle of the 700 side, the 6 corners, the middle, one
+        // tool width on, up the ramp; 18 + 0.127 deep from 12.7 above
         let last = &cix[cix.rfind("NAME=ROUT").unwrap()..];
-        assert_eq!(last.matches("NAME=LINE_EP").count(), 6);
+        assert_eq!(last.matches("NAME=LINE_EP").count(), 10);
+        let ze = values(last, "ZE");
+        assert_eq!((ze[0].as_str(), ze[9].as_str()), ("30.8270", "-30.8270"));
         assert!(!last.contains("TNM"), "no tool named: no TNM");
     }
 
@@ -966,6 +1033,31 @@ mod tests {
         let bad = json!({"material": "MDF", "thickness": 18.0, "parts": [
             {"id": "Nope", "x": 0.0, "y": 0.0, "rotation": 0, "length": 1.0, "width": 1.0, "origin": [0.0, 0.0]}]});
         assert!(sheet_cix(&bad, [2800.0, 2070.0], &[side()], &Opts::default()).is_err());
+    }
+
+    #[test]
+    fn a_routed_part_matches_the_rovers_own_program() {
+        // TESTOUT_02N.cix, cut on the Rover 2026-12-18: a 482.6 x 279.4 part in 1/4 in, with the
+        // 1/2 in router (DIA 11.2 in that program)
+        let w = &mut Writer::new(2438.4, 1219.2, 6.35, "1/4 Prefinished Maple");
+        let part = [[12.7, 12.7], [495.3, 12.7], [495.3, 292.1], [12.7, 292.1]];
+        w.rout(&part, true, 6.35, true, CRC_RIGHT, "1_2CS", 11.2);
+        let cix = &w.out;
+        assert!(cix.contains("ORLST=\"5\""));
+        let head = "NAME=ROUT\n        PARAM,NAME=ID,VALUE=\"P1001\"\n        PARAM,NAME=CRN,VALUE=\"2\"\n        \
+PARAM,NAME=SIDE,VALUE=0\n        PARAM,NAME=DIA,VALUE=11.2000\n        PARAM,NAME=AZ,VALUE=90\n        \
+PARAM,NAME=TNM,VALUE=\"1_2CS\"\n        PARAM,NAME=CRC,VALUE=2\n        PARAM,NAME=TCL,VALUE=1\n        \
+PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
+        assert!(cix.contains(head), "{cix}");
+        assert!(cix.contains("NAME=START_POINT\n        PARAM,NAME=ID,VALUE=\"P1001\"\n        PARAM,NAME=X,VALUE=292.3540\n        PARAM,NAME=Y,VALUE=292.1000\n"));
+        let got: Vec<String> = values(cix, "XE").iter().zip(values(cix, "YE")).zip(values(cix, "ZE"))
+            .map(|((x, y), z)| format!("{x} {y} {z}")).collect();
+        let want = [
+            "254.0000 292.1000 19.1770", "12.7000 292.1000 0.0000", "12.7000 12.7000 0.0000",
+            "495.3000 12.7000 0.0000", "495.3000 292.1000 0.0000", "254.0000 292.1000 0.0000",
+            "242.8000 292.1000 0.0000", "204.4460 292.1000 -19.1770",
+        ];
+        assert_eq!(got, want);
     }
 
     #[test]
@@ -1103,10 +1195,12 @@ mod tests {
         let (cix, skipped) = panel_cix(&skin(), &opts);
         let r = routs(&cix);
         assert_eq!(r.len(), 2, "the V cut, then the outline as one open run");
-        assert!(r[0].contains("TNM,VALUE=\"VBIT\"") && r[0].contains("DP,VALUE=19.3500") && r[0].contains("CRC,VALUE=0"));
+        assert!(r[0].contains("TNM,VALUE=\"VBIT\"") && r[0].contains("ZE,VALUE=32.0500") && r[0].contains("CRC,VALUE=0"));
         // moved out by the 0.3 below the board
         assert!(r[0].contains("X,VALUE=1200.3000"));
         assert!(r[1].contains("TNM,VALUE=\"1_2CS\"") && r[1].contains("CRC,VALUE=2"));
+        // an open run with the tool to one side is plunged, not ramped back over the part
+        assert!(r[1].contains("DP,VALUE=19.1770"));
         assert_eq!(r[1].matches("NAME=LINE_EP").count(), 3, "three sides, not the mitred end");
         assert!(skipped.is_empty(), "{skipped:?}");
         // no V tool: the end is routed square and listed

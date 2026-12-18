@@ -6,8 +6,8 @@ It is built around cabinets made with the [Woodwork](https://workshop.solidcraft
 
 ![Three Woodwork cabinets, and below them the seven sheets their boards are nested on, each part drawn where it will be cut](docs/images/cabinets-to-sheets.png)
 
-> **Status: laying flat and nesting work on a full run of test cabinets. The Biesse CIX output is unproven.**
-> No CIX file from this plugin has run on a real machine yet, and several parts of the format are guesses (see [Known limitations](#known-limitations)). Treat the CIX output as a starting point: open every file in your Biesse simulation (bSuite / bSolid) before it goes near a machine, and expect to adjust it to your own tool table and post.
+> **Status: laying flat and nesting work on a full run of test cabinets, and since 0.2.1 the Biesse CIX output has cut parts on a Biesse Rover.**
+> Outlines and bores are proven on that machine. Grooves and V cuts are not yet (see [Known limitations](#known-limitations)). Open each new kind of job in your Biesse simulation (bSuite / bSolid) before it goes to the machine, and set the tool names to your own tool table. CIX files from 0.2.0 and earlier mirror the layout and cut outlines on the inside of the parts: don't run them.
 
 ![The Layflat dropdown on the ribbon](docs/images/ribbon.png)
 
@@ -60,7 +60,7 @@ The plugin tries to fail safe rather than cut something wrong:
 
 ## Install
 
-Install `layflat-nest-0.2.0.zip` from the SolidCraft Workshop or from a release. It works best with [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) installed too: Layflat reads grain and edge banding from Woodwork's part names, and leaves out its hardware and face frame parts. Woodwork isn't required. When it asks, choose an **output** folder: that is where **Write CIX files** writes. You can change it later in Preferences › Plugins.
+Install `layflat-nest-0.2.1.zip` from the SolidCraft Workshop or from a release. It works best with [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) installed too: Layflat reads grain and edge banding from Woodwork's part names, and leaves out its hardware and face frame parts. Woodwork isn't required. When it asks, choose an **output** folder: that is where **Write CIX files** writes. You can change it later in Preferences › Plugins.
 
 ## Inputs
 
@@ -133,13 +133,14 @@ Type your tools into the form once and run with **Save tooling** on, or write th
 
 ## Known limitations
 
-**Biesse CIX output (unverified).** The writer follows the CIX format as far as it is documented and has been checked in simulation only. Before you trust it:
+**Biesse CIX output.** The format is matched to programs that cut parts on a Biesse Rover, and 0.2.1's files have cut outlines and bores on it (see **CIX conventions** below). Still to prove:
 
-- **ROUT paths** (the `START_POINT` / `LINE_EP` form), **cutter compensation side** (CRC left/right) and **grooves** (cut as centreline passes) have not been tested on a machine.
+- **Grooves** (cut as centreline passes) and **V cuts** have not been cut on a machine yet.
+- **Open runs beside a V cut** (an outline broken by a mitred end) plunge straight to depth instead of ramping, because turning back along a compensated run would cut into the part.
 - **Parts turned 180° or 270°** on the sheet (only true-shape nesting does this) have not been checked in the CIX output.
 - **Edge bores and underside cuts are not written at all.** They are listed in `report.txt` and must be done another way.
 - **Countersinks** are not cut, only the hole under them.
-- Programs from other CAM software often use different conventions (negative `DP` with Z on each point, `TCL`, `BFC`, lead-in and lead-out settings). Compare with a CIX your machine already runs well, and simulate every file.
+- Another machine may be set up with a different origin or corner. If your parts come out mirrored or cut on the wrong side, compare with a CIX your machine already runs well.
 
 **Nesting**
 - Parts are not nested inside another part's cut-outs.
@@ -162,7 +163,13 @@ For scripting against the commands.
 
 **nest** returns `count`, `sheet` (`{length, width, margin, spacing, grain: "x"}`), `sheets` (each `{index, material, thickness, used, parts}`, each part `{id, x, y, rotation, length, width, origin}`), `unplaced`, `warnings`, `true_shape_groups` and the laid-flat `panels`. `(x, y)` is the sheet corner of the part's footprint; `nest::to_sheet` maps part points onto the sheet.
 
-**CIX conventions:** `CID3 REL=5.0`, mm, Z=0 at the top face, `DP` a positive depth, bores as `BG`, routing as `ROUT` with `AZ=90`, no TP0 or M-code at the end.
+**CIX conventions** (proven on the machine; change them only after a new machine test):
+- `CID3 REL=5.0`, mm, `ORLST="5"`, and every macro on corner `CRN="2"`. With these the machine's X/Y is a true top view. Origin 1 / corner 1 mirrored it, which put the cut on the wrong side.
+- No `GEO` block, and no TP0 or M-code at the end.
+- Bores are `BG`, with `DP` the depth into the panel. A through bore goes 0.1 mm below, with `THR=NO`.
+- Routing is `ROUT` with `AZ=90` and `TNM` naming the tool. Each path starts 12.7 mm above the top face (`DP=-12.7`), and each `LINE_EP`'s `ZE` is a change in depth.
+- A closed path ramps down at 1:2 onto the middle of its longest side, goes round, runs on one tool width past the middle and ramps back up. An open groove ramps in and back along its first segment, and ramps out back along its last. A through rout goes 0.127 mm below the panel.
+- Outlines run counter-clockwise with `CRC=2` (tool on the right), cut-outs clockwise with `CRC=2`, and pockets counter-clockwise with `CRC=1`.
 
 ## Build
 
@@ -170,7 +177,7 @@ You need `cargo` with the `wasm32-unknown-unknown` target, `wasm-tools`, and `so
 
 ```
 rustup target add wasm32-unknown-unknown
-python build.py        # cargo test, wasm build, dist/layflat-nest-0.2.0.zip, plugin check
+python build.py        # cargo test, wasm build, dist/layflat-nest-0.2.1.zip, plugin check
 ```
 
 `cargo test` runs without SolidCraft: every module is plain Rust over the app's JSON commands.
@@ -186,12 +193,13 @@ src/post.rs    posts: the job's files around the programs, and which post writes
 src/tooling.rs the tools every post cuts with, and the tooling file
 src/cix.rs     Biesse CIX post
 src/paper.rs   nest_sheets.html and labels.html
-cix-export/    older stand-alone CIX exporter plugin (python build_cix.py); Write CIX files replaces it
+cix-export/    older stand-alone CIX exporter plugin (python build_cix.py); Write CIX files replaces it.
+               It shares src/cix.rs: a zip built before 0.2.1 writes the old, mirrored format
 icons/         64x64 SVG icons
 wit/           SolidCraft plugin interface
 ```
 
-Issues and pull requests are welcome, above all from anyone who can check the CIX output against a real Biesse.
+Issues and pull requests are welcome, above all from anyone who can try the CIX output on another Biesse, or cut grooves with it.
 
 ## Licence
 
