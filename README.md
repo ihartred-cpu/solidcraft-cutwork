@@ -4,7 +4,7 @@ SolidCraft plugins that take the cabinets built with the Woodwork plugin (or blo
 
 | Plugin | Zip | What it adds |
 |---|---|---|
-| **Layflat Nest** (`layflat-nest`) | `dist/layflat-nest-0.2.0.zip` | Commands: **Cut body along section lines**, **List panels**, **Lay panels flat**, **Nest panels on sheets**, **Nest parts onto sheets in the model**, **Write CIX files**, under **Plugins › Layflat Nest** and in one **Layflat** dropdown on the ribbon |
+| **Layflat Nest** (`layflat-nest`) | `dist/layflat-nest-0.2.1.zip` | Commands: **Cut body along section lines**, **List panels**, **Lay panels flat**, **Nest panels on sheets**, **Nest parts onto sheets in the model**, **Write CIX files**, under **Plugins › Layflat Nest** and in one **Layflat** dropdown on the ribbon |
 | **Layflat CIX** (`layflat-cix`) | `dist/layflat-cix-0.1.0.zip` | An exporter: **Biesse CIX** (a zip of CIX programs, operator nest sheets and part labels). No longer needed: **Write CIX files** in Layflat Nest does the same into a folder |
 
 The exporter had to be a plugin of its own because a SolidCraft plugin can only have one kind of entry: commands, importers or exporters. **Write CIX files** writes the same files as a command, so the exporter is no longer needed. Both share the same Rust code. `cix-export/` is only a thin wasm wrapper around `src/cix.rs`.
@@ -18,7 +18,7 @@ Hardware (bodies named `HW ...`) and Woodwork face frame parts (`... Face frame 
 1. **Lay panels flat.** Each board is laid with its long side along x. The face with most of the drilling goes up, and a mitred board's show face goes down for the V-bit. It reads bores, grooves, countersinks, cut-outs and mitred ends from the board's own shape.
 2. **Nest.** Boards are grouped by material and thickness and nested on sheets, 4 x 8 ft by default. Every material is treated as grained, so parts keep their grain along the sheet.
 3. **See the nest in the model.** As in PYTHA, each sheet is drawn below the model with its material written over it, and a copy of every part lies on it where it will be cut.
-4. **Write CIX files.** One Biesse CIX per sheet,  `.bwkl` worklist that loads them in order. It also writes the operator's nest sheets, part labels and a `report.txt` of everything it left out.
+4. **Write CIX files.** One Biesse CIX per sheet, and a `.bwkl` worklist that loads them in order. It also writes the operator's nest sheets, part labels and a `report.txt` of everything it left out.
 
 ![A run of base cabinets nested on 4 x 8 sheets below the model](docs/images/nest-in-model.png)
 
@@ -31,7 +31,7 @@ These were fixed after a review of a real cabinet run (December 2026):
 - **Mitred ends** (the toe kick skin) are cut with a V-bit pass before the outlines, show face down. With no V tool named, or when the V-bit would reach a neighbouring part, the end is routed square and flagged.
 - **7 mm Confirmat holes** are drilled with the 8 mm bit (`bore_map` `7=8`), since there is no 7 mm drill on the CNC.
 
-Nothing it writes has run on the machine yet. Run every file through bSuite simulation first.
+Since 0.2.1 the CIX files have cut parts on the shop's Biesse Rover (December 2026). They are written like programs that already cut on that machine (see **CIX conventions** below). Files from 0.2.0 and earlier mirror the layout and cut outlines on the inside of the parts, so don't run them. Grooves have not been cut on the machine yet, so check the first job with dados in bSolid.
 
 ![report.txt after a run, with what was left out](docs/images/report.png)
 
@@ -41,13 +41,15 @@ You need `cargo` with the `wasm32-unknown-unknown` target, `wasm-tools`, and `so
 
 ```
 rustup target add wasm32-unknown-unknown
-python build.py        # cargo test, wasm build, dist/layflat-nest-0.2.0.zip, solidcraft-cli plugin check
+python build.py        # cargo test, wasm build, dist/layflat-nest-0.2.1.zip, solidcraft-cli plugin check
 python build_cix.py    # same for dist/layflat-cix-0.1.0.zip
 ```
 
+The Layflat CIX exporter shares `src/cix.rs`, so rebuild it to get the 0.2.1 CIX format. A `layflat-cix-0.1.0.zip` built before then writes the old format.
+
 `cargo test` runs on its own without SolidCraft, because every module is plain Rust over the app's JSON commands.
 
-Install `dist/layflat-nest-0.2.0.zip` in SolidCraft and choose its **output** folder (where Write CIX files writes) when it asks. The Layflat CIX zip is optional: it carries its own copy of the code and needs nothing from Layflat Nest.
+Install `dist/layflat-nest-0.2.1.zip` in SolidCraft and choose its **output** folder (where Write CIX files writes) when it asks. The Layflat CIX zip is optional: it carries its own copy of the code and needs nothing from Layflat Nest.
 
 ## Layout
 
@@ -58,7 +60,7 @@ src/geom.rs    laying a panel's mesh flat: outline, holes, bores, pockets, face 
 src/role.rs    grain and edge banding from Woodwork's part names
 src/nest.rs    nesting by boxes (MaxRects, best short side fit), grouping, the nest entry
 src/shape.rs   true-shape nesting (no-fit polygons) for shaped and curved parts
-src/cix.rs     Biesse CIX writer (ported from the Fabex biesse_cix.py post)
+src/cix.rs     Biesse CIX writer (format matched to programs that cut on the Rover)
 src/paper.rs   nest_sheets.html and labels.html
 cix-export/    the Layflat CIX plugin (own Cargo package, depends on this crate without "guest")
 icons/         64x64 SVG icons named by x-solidcraft-icon in the manifests (build.py and build_cix.py pack them)
@@ -149,7 +151,7 @@ Panels are grouped by material and thickness. The sheet's grain runs along its l
 
 **Biesse CIX** writes a zip that holds:
 - one `.cix` per sheet, or per panel;
-- `report.txt`, which lists the parts on each program, anything not nested or not written, and any unverified macros;
+- `report.txt`, which lists the parts on each program, and anything not nested or not written;
 - `nest_sheets.html`, one Letter landscape page per sheet with the program #, layout and parts list;
 - `labels.html`, one label per part.
 
@@ -159,11 +161,18 @@ Open the HTML files in a browser to print them.
 
 - **Drawer sides:** under `auto`, when only one face has a pocket, that face goes up (the groove side). This comes with a warning, and the slide holes stay underneath. This was a guess, to revisit if the shop wants it the other way.
 - **Cabinet turns:** these come from `component.list`. `model.mesh` is component-local.
-- **CIX conventions:** `CID3 REL=5.0`, FCN=1 (mm), Z=0 is the top face, `DP` is a positive depth, bores are `BG`, routing is `ROUT` with `AZ=90`, and there is no TP0 or M-code at the end.
+- **CIX conventions** (proven on the machine; change them only after a new machine test):
+  - `CID3 REL=5.0`, FCN=1 (mm), `ORLST="5"`, and every macro on corner `CRN="2"`. With these the machine's X/Y is a true top view. Origin 1 / corner 1 mirrored it, which put the cut on the wrong side.
+  - No `GEO` block, and no TP0 or M-code at the end.
+  - Bores are `BG`, with `DP` the depth into the panel. A through bore goes 0.1 mm below, with `THR=NO`.
+  - Routing is `ROUT` with `AZ=90` and `TNM` naming the tool. Each path starts 12.7 mm above the top face (`DP=-12.7`), and each `LINE_EP`'s `ZE` is a change in depth.
+  - A closed path ramps down at 1:2 onto the middle of its longest side, goes round, runs on one tool width past the middle and ramps back up. An open groove ramps in and back along its first segment, and ramps out back along its last. A through rout goes 0.127 mm below the panel.
+  - Outlines run counter-clockwise with `CRC=2` (tool on the right), cut-outs clockwise with `CRC=2`, and pockets counter-clockwise with `CRC=1`.
 
 ## Open items
 
-- **CIX not run on the machine yet.** S2M is the production route today. Its CIX files differ from these: `CRN "2"`, negative `DP` with Z on each path point, `TCL=1`, `BFC`, lead-in and lead-out parameters. Match them before anything runs, and run every file in bSuite simulation first.
+- **Grooves not yet cut on the machine.** Outlines and bores have cut on the Rover; the side-by-side groove passes and V cuts have only been checked in tests.
+- **Open runs beside a V cut** (an outline broken by a mitred end) plunge straight to depth instead of ramping, because turning back along a compensated run would cut into the part.
 - **Edge bores and underside cuts** are not written. They are listed in `report.txt`.
 - **Paperwork guesses:** Letter landscape nest sheets, 2 × 2 in labels, sizes length-first (grain direction first), sheet origin lower left, and program # = CIX file name. Confirm these with the shop.
 - **Woodwork settings** (sheet size, router) can't be read by an app command, so they are inputs here.
