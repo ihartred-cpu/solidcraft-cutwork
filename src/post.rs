@@ -198,6 +198,9 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     for f in out["failed"].as_array().into_iter().flatten() {
         let _ = writeln!(report, "NOT WRITTEN  {}: {}", f["name"].as_str().unwrap_or("?"), f["reason"].as_str().unwrap_or(""));
     }
+    for b in out["bent"].as_array().into_iter().flatten() {
+        let _ = writeln!(report, "BENT PART  {}: {}", b["name"].as_str().unwrap_or("?"), b["note"].as_str().unwrap_or(""));
+    }
     if paperwork {
         files.push(("labels.html".into(), crate::paper::labels(&labels, &panels, &paper_opts).into_bytes()));
     }

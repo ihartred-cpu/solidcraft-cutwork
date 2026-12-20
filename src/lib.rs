@@ -428,10 +428,15 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
             .map_or(Value::Null, |b| b["material"].clone())
     };
     let mut meshes: HashMap<&str, Result<(Value, Option<String>), String>> = HashMap::new();
-    let (mut done, mut failed) = (Vec::new(), Vec::new());
+    let (mut done, mut failed, mut bent) = (Vec::new(), Vec::new(), Vec::new());
     for body in &keep {
         let name = body.name.as_str();
         let read = meshes.entry(&body.definition).or_insert_with(|| mesh::read(&body.definition, body_of(name), tolerance, run));
+        // a bent part (a bowed run's front) is made on a form or bought, never laid flat
+        if read.as_ref().is_ok_and(|(mesh, _)| geom::bent(mesh)) {
+            bent.push(json!({"name": name, "note": "bent part: made on a form or bought, not cut from a flat sheet"}));
+            continue;
+        }
         let laid = read.as_ref().map_err(String::clone).and_then(|(mesh, note)| {
             let size = mesh_size(mesh);
             geom::lay(mesh).map(|l| (l, size, mesh, note.clone()))
@@ -485,8 +490,11 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
             Err(reason) => failed.push(json!({"name": name, "reason": reason})),
         }
     }
-    let message = format!("{} panels laid flat, {} failed", done.len(), failed.len());
-    Ok(json!({"count": done.len(), "panels": done, "failed": failed, "message": message}))
+    let mut message = format!("{} panels laid flat, {} failed", done.len(), failed.len());
+    if !bent.is_empty() {
+        message.push_str(&format!(", {} bent parts left out", bent.len()));
+    }
+    Ok(json!({"count": done.len(), "panels": done, "failed": failed, "bent": bent, "message": message}))
 }
 
 /// Writes one file into the plugin's output folder: (path inside it, bytes).

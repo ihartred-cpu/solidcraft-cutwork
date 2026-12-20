@@ -9,6 +9,7 @@
 //!   "router":   {"name": "R12", "dia": 12.7},
 //!   "grooves":  [{"name": "R6", "dia": 6.35}],
 //!   "v_bit":    {"name": "V90", "angle": 90, "below": 0.3},
+//!   "saw":      {"name": "SAW", "kerf": 4.0, "dia": 120},
 //!   "bore_map": [{"model": 7, "machine": 8}]
 //! }
 //! ```
@@ -35,6 +36,12 @@ pub struct Tooling {
     pub v_angle: f64,
     /// How far the V-bit's tip goes below the board, mm, so the mitre is cut clean through.
     pub v_extra: f64,
+    /// The saw blade for straight grooves that run edge to edge; empty routes every groove.
+    pub saw_tool: String,
+    /// The blade's kerf (cut width), mm.
+    pub saw_kerf: f64,
+    /// The blade's diameter, mm: how far its cut runs out past a groove's end at the top face.
+    pub saw_dia: f64,
     /// Bore diameters drilled with another bit: (in the model, on the machine), mm.
     pub bore_map: Vec<(f64, f64)>,
 }
@@ -48,6 +55,9 @@ impl Default for Tooling {
             v_tool: String::new(),
             v_angle: 90.0,
             v_extra: 0.3,
+            saw_tool: String::new(),
+            saw_kerf: 4.0,
+            saw_dia: 120.0,
             bore_map: Vec::new(),
         }
     }
@@ -96,6 +106,9 @@ impl Tooling {
             v_tool: text("v_tool"),
             v_angle: options["v_angle"].as_f64().unwrap_or(90.0),
             v_extra: options["v_extra"].as_f64().unwrap_or(0.3).max(0.0),
+            saw_tool: text("saw_tool"),
+            saw_kerf: options["saw_kerf"].as_f64().filter(|k| *k > 0.0).unwrap_or(4.0),
+            saw_dia: options["saw_dia"].as_f64().filter(|d| *d > 0.0).unwrap_or(120.0),
             bore_map: parse_bore_map(&text("bore_map"))?,
         })
     }
@@ -147,6 +160,16 @@ impl Tooling {
                 t.v_extra = vb["below"].as_f64().filter(|d| *d >= 0.0).ok_or("tooling file: v_bit below must be 0 or more")?;
             }
         }
+        let sw = &v["saw"];
+        if !sw.is_null() {
+            t.saw_tool = name(sw, "saw")?;
+            if !sw["kerf"].is_null() {
+                t.saw_kerf = positive(&sw["kerf"], "saw kerf")?;
+            }
+            if !sw["dia"].is_null() {
+                t.saw_dia = positive(&sw["dia"], "saw dia")?;
+            }
+        }
         if let Some(bm) = v.get("bore_map") {
             let bm = bm.as_array().ok_or("tooling file: bore_map must be a list")?;
             t.bore_map = bm
@@ -163,6 +186,7 @@ impl Tooling {
             "router": {"name": self.router_tool, "dia": self.router_dia},
             "grooves": self.groove_tools.iter().map(|(n, d)| json!({"name": n, "dia": d})).collect::<Vec<_>>(),
             "v_bit": {"name": self.v_tool, "angle": self.v_angle, "below": self.v_extra},
+            "saw": {"name": self.saw_tool, "kerf": self.saw_kerf, "dia": self.saw_dia},
             "bore_map": self.bore_map.iter().map(|(m, b)| json!({"model": m, "machine": b})).collect::<Vec<_>>(),
         })
     }
@@ -181,6 +205,9 @@ impl Tooling {
         }
         if !self.v_tool.is_empty() {
             s.push_str(&format!("  V-bit {} {}°\n", self.v_tool, self.v_angle));
+        }
+        if !self.saw_tool.is_empty() {
+            s.push_str(&format!("  saw {} kerf {} Ø{}\n", self.saw_tool, self.saw_kerf, self.saw_dia));
         }
         for (m, b) in &self.bore_map {
             s.push_str(&format!("  bore Ø{m} drilled Ø{b}\n"));
@@ -258,6 +285,9 @@ mod tests {
             v_tool: "V90".into(),
             v_angle: 90.0,
             v_extra: 0.5,
+            saw_tool: "SAW4".into(),
+            saw_kerf: 4.0,
+            saw_dia: 120.0,
             bore_map: vec![(7.0, 8.0)],
         }
     }

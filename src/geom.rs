@@ -921,6 +921,32 @@ pub fn flip(laid: &mut Laid) {
     }
 }
 
+/// Whether a body is a bent part, not a board: its two outermost faces across its main normal
+/// (a board's face and back) are a small part of its surface, the rest curved round (a front bent
+/// to an arc, as Woodwork's Bow fronts by makes it). A bent part is pressed on a form or bought:
+/// it is never laid flat or nested. A board's face and back are most of its surface (at least a
+/// third of it for a cube); a bent front's are its top and bottom edges.
+pub fn bent(mesh: &Value) -> bool {
+    let pts = points(mesh);
+    let tris = triangles(mesh);
+    let Some(n) = main_normal(&pts, &tris) else { return false };
+    let across: Vec<f64> = pts.iter().map(|&p| dot(p, n)).collect();
+    let hi = across.iter().cloned().fold(f64::MIN, f64::max);
+    let lo = across.iter().cloned().fold(f64::MAX, f64::min);
+    let on = |t: [usize; 3], v: f64| t.iter().all(|&i| across.get(i).is_some_and(|a| (a - v).abs() < 0.01));
+    let (mut total, mut faces) = (0.0, 0.0);
+    for &t in &tris {
+        let Some((a, b, c)) = corners(&pts, t) else { continue };
+        let m = cross(sub(b, a), sub(c, a));
+        let area = dot(m, m).sqrt() / 2.0;
+        total += area;
+        if on(t, hi) || on(t, lo) {
+            faces += area;
+        }
+    }
+    total > 0.0 && faces / total < 0.25
+}
+
 /// Just the flat shape.
 #[cfg(test)]
 pub fn flatten(mesh: &Value) -> Result<Flat, String> {
@@ -1047,6 +1073,39 @@ mod tests {
         assert_eq!(f.outline.len(), 4);
         assert_eq!(f.holes.len(), 1);
         assert!(near(area2(&f.holes[0]), -800.0));
+    }
+
+    #[test]
+    fn a_bent_front_is_not_a_board_but_a_flat_one_is() {
+        // a front 600 wide, 700 high and 19 thick, bent to an arc of radius 2000 (in 40 facets)
+        let (r, t, h, n) = (2000.0_f64, 19.0, 700.0, 40);
+        let span = 600.0 / r;
+        let mut pos = Vec::new();
+        for i in 0..=n {
+            let a = -span / 2.0 + span * i as f64 / n as f64;
+            for (rr, z) in [(r, 0.0), (r - t, 0.0), (r, h), (r - t, h)] {
+                pos.push(json!([rr * a.sin(), rr * a.cos(), z]));
+            }
+        }
+        let mut tri = Vec::new();
+        for i in 0..n {
+            let (p, q) = (4 * i, 4 * (i + 1));
+            // outside and inside faces, bottom and top edges
+            for [a, b, c, d] in [[0, 2, 0, 2], [1, 3, 1, 3], [0, 1, 0, 1], [2, 3, 2, 3]] {
+                tri.push(json!([p + a, q + c, p + b]));
+                tri.push(json!([p + b, q + c, q + d]));
+            }
+        }
+        // the two ends
+        for e in [0, 4 * n] {
+            tri.push(json!([e, e + 1, e + 3]));
+            tri.push(json!([e, e + 3, e + 2]));
+        }
+        let mesh = json!({"positions": pos, "triangles": tri});
+        assert!(bent(&mesh));
+        // a flat board, and a cube, are boards
+        assert!(!bent(&prism(&[[0.0, 0.0, 600.0, 700.0]], 19.0)));
+        assert!(!bent(&hexagon(10.0, 19.0, true)));
     }
 
     #[test]

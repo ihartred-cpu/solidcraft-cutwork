@@ -58,6 +58,7 @@ The plugin tries to fail safe rather than cut something wrong:
 - A groove narrower than the main router is cut with a smaller named router, in side-by-side passes. A groove narrower than every named router is left out and listed as `NOT CUT`. A groove is never cut wider than drawn.
 - Countersinks are not routed. The hole under one is drilled and the countersink is listed in the report.
 - Mitred ends get a V-bit pass, before the outlines, only when a V tool is named and the cut would not reach a neighbouring part. Otherwise the end is routed square and listed.
+- Biesse CIX only: with a saw blade named, a straight top-face groove that runs edge to edge is sawn (a `GEO` line and a `CUT_GEO` per pass, passes side by side when it is wider than the kerf). Stopped grooves, grooves narrower than the kerf or wider than four kerfs, cuts deeper than 0.35 of the blade, and cuts whose run-out would reach a neighbouring part are routed, and the reason is listed. Not yet cut on a machine: check saw cuts in bSolid first.
 - Anything it can't place or can't write is listed in `report.txt`.
 
 ## Install
@@ -105,6 +106,9 @@ The command refuses to run while an earlier nest is still in the design: delete 
 - `v_tool`, default empty: the V-bit for mitred ends. Empty writes no V cuts.
 - `v_angle`, default 90: the V-bit's included angle.
 - `v_extra`, default 0.3: how far the V-bit's tip goes below the board.
+- `saw_tool`, default empty: the saw blade for edge-to-edge grooves (CIX). Empty routes every groove.
+- `saw_kerf`, default 4: the blade's cut width, mm.
+- `saw_dia`, default 120: the blade's diameter, mm, for its run-out past a groove's end.
 - `bore_map`, default empty: bore diameters drilled with another bit, as `MODEL=MACHINE` (for example `7=8` drills 7 mm Confirmat holes with an 8 mm bit). Empty drills every hole as drawn.
 - `tooling_file`, default `tooling.json`: a tool list in the output folder, read with `use_tooling_file` and written with `save_tooling`. Empty never reads or saves one.
 - `use_tooling_file`, default off: cut with the tooling file's tools, when it is there, instead of the tool fields above. Off, the folder is never read.
@@ -142,6 +146,7 @@ Type your tools into the form once and run with **Save tooling** on, or write th
   "router":   {"name": "R12", "dia": 12.7},
   "grooves":  [{"name": "R6", "dia": 6.35}],
   "v_bit":    {"name": "V90", "angle": 90, "below": 0.3},
+  "saw":      {"name": "SAW", "kerf": 4.0, "dia": 120},
   "bore_map": [{"model": 7, "machine": 8}]
 }
 ```

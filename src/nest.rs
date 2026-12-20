@@ -379,7 +379,7 @@ pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool)
         "sheet": {"length": sheet.length, "width": sheet.width, "margin": sheet.margin,
                   "spacing": sheet.spacing, "grain": "x"},
         "sheets": sheets, "unplaced": unplaced, "warnings": warnings, "true_shape_groups": shaped_groups,
-        "panels": laid["panels"], "failed": laid["failed"], "message": message,
+        "panels": laid["panels"], "failed": laid["failed"], "bent": laid["bent"], "message": message,
     })
 }
 

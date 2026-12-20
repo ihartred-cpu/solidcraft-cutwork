@@ -15,6 +15,13 @@
 //! - `CRC` 1 = tool left of the path, 2 = tool right (outline counter-clockwise with 2);
 //! - the program ends after the last macro: no TP0, no M-code.
 //!
+//! Saw grooves (not yet cut on the machine; check them in bSolid): with a saw blade named, a
+//! straight top-face groove that runs edge to edge is cut with the blade, in passes side by side
+//! when it is wider than the kerf. Each pass is a `GEO` line along the blade's middle at the top
+//! face (`START_POINT`, one flat `LINE_EP`, `ENDPATH`) and a `CUT_GEO` naming it by `GID`, `DP`
+//! the depth, `TNM` the blade, `TH` its diameter: the macro set Autodesk's Biesse CIX post writes
+//! for a saw, with the depth carried by `DP` as the Rover's own `BG` and `ROUT` carry it.
+//!
 //! Edge (horizontal) bores and cuts on the underside are left out and listed, not written.
 //!
 //! Panel coordinates are layflat's: x along the long side, y across, origin at the box corner,
@@ -190,6 +197,56 @@ impl Writer {
     }
 }
 
+impl Writer {
+    /// One straight saw pass from `a` to `b` (the blade's middle), `depth` into the top face:
+    /// a `GEO` line and the `CUT_GEO` that cuts along it.
+    fn saw(&mut self, a: P2, b: P2, depth: f64, tool: &str, dia: f64) {
+        let gid = self.next_id();
+        self.mac("GEO", &[
+            ("ID", quoted(&gid)), ("SIDE", "0".into()), ("CRN", quoted(CRN)), ("DP", "0".into()),
+            ("RTY", "rpNO".into()), ("NRP", "0".into()), ("DX", "0".into()), ("DY", "0".into()),
+            ("RV", "NO".into()), ("COW", "NO".into()),
+        ]);
+        self.mac("START_POINT", &[("X", num(a[0])), ("Y", num(a[1])), ("Z", num(0.0))]);
+        let id = self.next_id();
+        self.mac("LINE_EP", &[
+            ("ID", quoted(&id)), ("XE", num(b[0])), ("YE", num(b[1])), ("ZS", num(0.0)), ("ZE", num(0.0)),
+        ]);
+        let id = self.next_id();
+        self.mac("ENDPATH", &[("ID", quoted(&id))]);
+        let id = self.next_id();
+        let mut params = vec![
+            ("ID", quoted(&id)), ("GID", quoted(&gid)), ("SIL", quoted("")), ("Z", num(0.0)),
+            ("DP", num(depth)), ("TH", num(dia)), ("THR", "0".into()), ("TTK", "0".into()),
+            ("CRC", "0".into()), ("RV", "NO".into()), ("CKA", "azrNO".into()), ("AZ", "0".into()),
+            ("OPT", "1".into()), ("RSP", "0".into()), ("IOS", "0".into()), ("WSP", "0".into()),
+            ("DSP", "0".into()), ("OVM", "0".into()), ("DIN", "0".into()), ("DOU", "0".into()),
+            ("TOS", "1".into()), ("VTR", "1".into()), ("GIP", "1".into()),
+        ];
+        if !tool.is_empty() {
+            params.push(("TNM", quoted(tool)));
+        }
+        params.extend([
+            ("SPI", quoted("")), ("BFC", "0".into()), ("SHP", "0".into()), ("BRC", "0".into()),
+            ("BDR", "1".into()), ("PRV", "1".into()), ("NRV", "0".into()), ("DVR", "0".into()),
+            ("KDT", "0".into()),
+        ]);
+        self.mac("CUT_GEO", &params);
+    }
+}
+
+/// How far a blade `dia` across, cutting `depth` deep, cuts past its centre at the top face.
+pub(crate) fn saw_run_out(dia: f64, depth: f64) -> f64 {
+    let r = dia / 2.0;
+    let d = depth.min(r);
+    (r * r - (r - d) * (r - d)).max(0.0).sqrt()
+}
+
+/// The deepest cut the saw is given, as a share of its diameter (the arbor and flange need the rest).
+const SAW_MAX_DEPTH: f64 = 0.35;
+/// The widest groove the saw is given, in kerfs: wider ones are cleared faster by a router.
+const SAW_MAX_KERFS: f64 = 4.0;
+
 fn along(a: P2, b: P2, d: f64) -> P2 {
     let u = unit2([b[0] - a[0], b[1] - a[1]]);
     [a[0] + u[0] * d, a[1] + u[1] * d]
@@ -256,6 +313,57 @@ impl Cuts<'_> {
             .max_by(|a, b| a.1.total_cmp(&b.1))
     }
 
+    /// Cuts a straight groove (centre line `a`-`b`, `width` wide, `depth` deep) with the saw
+    /// when one is named and the groove suits it: it runs edge to edge, is no narrower than the
+    /// kerf and no wider than `SAW_MAX_KERFS` of them, is not through, and its cut, run out past
+    /// each end, keeps off every other part (`others`). Returns whether it was sawn; when a saw
+    /// is named but the groove cannot be sawn, says why (the caller routes it).
+    #[allow(clippy::too_many_arguments)]
+    fn saw_groove(&mut self, name: &str, a: P2, b: P2, width: f64, depth: f64, through: bool, size: Option<P2>,
+                  place: Place, at: P2, others: &[Vec<P2>]) -> bool {
+        let o = self.opts;
+        if o.saw_tool.is_empty() || through {
+            return false;
+        }
+        let (kerf, dia) = (o.saw_kerf, o.saw_dia);
+        let at = fmt_pt(place.map(at));
+        let mut why = |s: String| self.skipped.push(format!("ROUTED, NOT SAWN  {name}: groove at {at}: {s}"));
+        if size.is_none() || trim_ends(a, b, kerf, size).2 {
+            why("it stops inside the panel".into());
+            return false;
+        }
+        if width < kerf - 0.01 {
+            why(format!("{} wide, narrower than the {} kerf", num_short(width), num_short(kerf)));
+            return false;
+        }
+        if width > SAW_MAX_KERFS * kerf + 0.01 {
+            // a wide dado is a router's job: no note needed
+            return false;
+        }
+        if depth > SAW_MAX_DEPTH * dia {
+            why(format!("{} deep is too deep for a Ø{} blade", num_short(depth), num_short(dia)));
+            return false;
+        }
+        let run = saw_run_out(dia, depth);
+        let passes: Vec<(P2, P2)> = groove_passes(a, b, width, kerf).into_iter().map(|(p, q)| (place.map(p), place.map(q))).collect();
+        let reaches = passes.iter().any(|&(p, q)| {
+            let seg = [along(q, p, len2d(p, q) + run), along(p, q, len2d(p, q) + run)];
+            others.iter().any(|other| poly_near_segment(other, seg, kerf / 2.0))
+        });
+        if reaches {
+            why(format!(
+                "the blade's cut runs {} mm out past its ends and would reach a neighbouring part",
+                num_short(run)
+            ));
+            return false;
+        }
+        let tool = o.saw_tool.clone();
+        for (p, q) in passes {
+            self.w.saw(p, q, depth, &tool, dia);
+        }
+        true
+    }
+
     /// The V cut along each mitred end whose long face lies underneath, before any outline: the
     /// tip runs `v_extra` below the board, moved out by as much as that widens the cut, so the
     /// mitre meets the long face's edge. Returns the long-face lines it cut, which the outline
@@ -318,7 +426,7 @@ impl Cuts<'_> {
     }
     /// Bores, then pockets, then through cut-outs, then (when `outline`) the outline: a part stays
     /// held until its last cut.
-    fn panel(&mut self, panel: &Value, place: Place, outline: bool) {
+    fn panel(&mut self, panel: &Value, place: Place, outline: bool, others: &[Vec<P2>]) {
         let name = panel["name"].as_str().unwrap_or("?");
         let t = panel["thickness"].as_f64().unwrap_or(0.0);
         let ops: Vec<&Value> = panel["ops"].as_array().into_iter().flatten().collect();
@@ -359,6 +467,10 @@ impl Cuts<'_> {
             let mapped: Vec<P2> = mouth.iter().map(|&p| place.map(p)).collect();
             let size = pt(&panel["size"]);
             match narrow_groove(&mouth) {
+                // a straight groove that runs edge to edge: sawn, when a saw is named and fits
+                Some((a, b, width))
+                    if self.saw_groove(name, a, b, width, depth, through, size, place,
+                                       pt(&op["center"]).unwrap_or([0.0, 0.0]), others) => {}
                 // a straight groove: passes side by side down its length with the largest router
                 // that is not wider than it; none fits, it is left out
                 Some((a, b, width)) => match self.groove_tool(width) {
@@ -606,7 +718,7 @@ pub fn panel_cix(panel: &Value, opts: &Opts) -> (String, Vec<String>) {
     let outline = pts(&panel["outline"]);
     let shaped = outline.len() >= 3 && !is_box(&outline, size);
     let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new() };
-    cuts.panel(panel, Place::Panel, false);
+    cuts.panel(panel, Place::Panel, false, &[]);
     let vcut = cuts.vcuts(panel, Place::Panel, &[]);
     if shaped || !vcut.is_empty() {
         cuts.outline(panel, Place::Panel, &vcut);
@@ -633,19 +745,21 @@ pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Resu
             .ok_or_else(|| format!("the sheet places `{}`, which was not laid flat", pl.id))?;
         placed.push((panel, pl));
     }
-    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new() };
-    for (panel, pl) in &placed {
-        cuts.panel(panel, Place::On(pl), false);
-    }
-    // every part's outline on the sheet, to keep a V cut off its neighbours
+    // every part's outline on the sheet, to keep a saw's run-out and a V cut off its neighbours
     let footprints: Vec<Vec<P2>> = placed
         .iter()
         .map(|(panel, pl)| pts(&panel["outline"]).into_iter().map(|p| nest::to_sheet(pl, p)).collect())
         .collect();
+    let others = |k: usize| -> Vec<Vec<P2>> {
+        footprints.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, f)| f.clone()).collect()
+    };
+    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new() };
+    for (k, (panel, pl)) in placed.iter().enumerate() {
+        cuts.panel(panel, Place::On(pl), false, &others(k));
+    }
     let mut vcuts = Vec::new();
     for (k, (panel, pl)) in placed.iter().enumerate() {
-        let others: Vec<Vec<P2>> = footprints.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, f)| f.clone()).collect();
-        vcuts.push(cuts.vcuts(panel, Place::On(pl), &others));
+        vcuts.push(cuts.vcuts(panel, Place::On(pl), &others(k)));
     }
     for ((panel, pl), vcut) in placed.iter().zip(&vcuts) {
         cuts.outline(panel, Place::On(pl), vcut);
@@ -709,6 +823,14 @@ impl crate::post::Post for BiesseCix {
         );
         if tools.router_tool.is_empty() {
             report.push_str("No router tool named: ROUT macros carry no TNM.\n\n");
+        }
+        if !tools.saw_tool.is_empty() {
+            let _ = writeln!(
+                report,
+                "Edge-to-edge grooves sawn with {} ({} kerf, Ø{}) as GEO + CUT_GEO: not yet cut on the machine, \
+                 check them in bSolid.\n",
+                tools.saw_tool, num_short(tools.saw_kerf), num_short(tools.saw_dia)
+            );
         }
         if tools.v_tool.is_empty() {
             report.push_str("No V tool named: mitred ends are routed square.\n\n");
@@ -1169,6 +1291,83 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
         let xs = values(&cix, "X").into_iter().chain(values(&cix, "XE")).collect::<Vec<_>>();
         assert!(xs.contains(&"106.3500".to_string()) && xs.contains(&"655.6500".to_string()), "{xs:?}");
         assert!(skipped.iter().any(|s| s.contains("stopped groove")));
+    }
+
+    fn sawing() -> Opts {
+        Opts { saw_tool: "SAW4".into(), saw_kerf: 4.0, saw_dia: 120.0, ..shop() }
+    }
+
+    fn saws(cix: &str) -> Vec<&str> {
+        cix.split("NAME=CUT_GEO\n").skip(1).collect()
+    }
+
+    #[test]
+    fn an_edge_to_edge_groove_is_sawn_in_passes_along_geo_lines() {
+        let (cix, skipped) = panel_cix(&dado(6.731), &sawing());
+        assert!(routs(&cix).is_empty(), "no router touches it");
+        let s = saws(&cix);
+        assert_eq!(s.len(), 2, "two 4 mm kerfs clear 6.731");
+        assert_eq!(cix.matches("NAME=GEO\n").count(), 2);
+        assert!(s.iter().all(|x| x.contains("TNM,VALUE=\"SAW4\"") && x.contains("DP,VALUE=6.3500")
+            && x.contains("TH,VALUE=120.0000") && x.contains("CRC,VALUE=0")));
+        // each CUT_GEO names the GEO just before it
+        let gids = values(&cix, "GID");
+        let geo_ids: Vec<String> = cix.split("NAME=GEO\n").skip(1).map(|g| values(g, "ID")[0].clone()).collect();
+        assert_eq!(gids, geo_ids);
+        // the passes' edges are the dado's: blade middles 19.05 + 2 and 25.781 - 2, edge to edge
+        let mut ys = values(&cix, "Y");
+        ys.sort();
+        assert_eq!(ys, ["21.0500".to_string(), "23.7810".to_string()]);
+        let ends: Vec<(String, String)> = values(&cix, "X").into_iter().zip(values(&cix, "XE")).collect();
+        assert!(ends.iter().all(|(x, xe)| (x == "0.0000" && xe == "762.0000") || (x == "762.0000" && xe == "0.0000")), "{ends:?}");
+        assert!(values(&cix, "ZE").iter().all(|z| z == "0.0000"), "the depth is DP's, the line is flat");
+        assert!(skipped.is_empty(), "{skipped:?}");
+    }
+
+    #[test]
+    fn without_a_saw_named_every_groove_is_routed() {
+        let (cix, _) = panel_cix(&dado(6.731), &shop());
+        assert!(saws(&cix).is_empty() && !cix.contains("NAME=GEO\n"));
+        assert_eq!(routs(&cix).len(), 2);
+    }
+
+    #[test]
+    fn a_stopped_or_wide_groove_is_routed_even_with_a_saw() {
+        let mut p = dado(6.731);
+        p["ops"][0]["outline"] = json!([[100, 19.05, 0], [662, 19.05, 0], [662, 25.781, 0], [100, 25.781, 0]]);
+        let (cix, skipped) = panel_cix(&p, &sawing());
+        assert!(saws(&cix).is_empty());
+        assert_eq!(routs(&cix).len(), 2);
+        assert!(skipped.iter().any(|s| s.starts_with("ROUTED, NOT SAWN") && s.contains("stops inside")), "{skipped:?}");
+        // a 3/4 dado is five kerfs: the router clears it, without a note
+        let (cix, skipped) = panel_cix(&dado(19.05), &sawing());
+        assert!(saws(&cix).is_empty());
+        assert!(!skipped.iter().any(|s| s.contains("NOT SAWN")), "{skipped:?}");
+    }
+
+    #[test]
+    fn a_saw_whose_run_out_reaches_a_neighbour_is_routed_instead() {
+        // 6.35 deep with a 120 blade runs 26.9 out past each end
+        assert!((saw_run_out(120.0, 6.35) - 26.85).abs() < 0.05);
+        let p = dado(6.731);
+        let sheet = |x2: f64| json!({"material": "m", "thickness": 19.05, "parts": [
+            {"id": "CNC BC2 Left Side", "x": 10.0, "y": 10.0, "rotation": 0, "length": 762.0, "width": 584.2},
+            {"id": "Next", "x": x2, "y": 10.0, "rotation": 0, "length": 100.0, "width": 584.2}]});
+        let mut next = p.clone();
+        next["name"] = json!("Next");
+        next["size"] = json!([100.0, 584.2]);
+        next["outline"] = json!([[0, 0], [100, 0], [100, 584.2], [0, 584.2]]);
+        next["ops"] = json!([]);
+        let panels = [p, next];
+        // 12 apart: the blade would cut the next part
+        let (cix, skipped) = sheet_cix(&sheet(784.0), [2800.0, 2070.0], &panels, &sawing()).unwrap();
+        assert!(saws(&cix).is_empty());
+        assert!(skipped.iter().any(|s| s.contains("NOT SAWN") && s.contains("neighbouring")), "{skipped:?}");
+        // 60 apart: sawn, on the sheet
+        let (cix, _) = sheet_cix(&sheet(832.0), [2800.0, 2070.0], &panels, &sawing()).unwrap();
+        assert_eq!(saws(&cix).len(), 2);
+        let xs: Vec<String> = values(&cix, "X").into_iter().chain(values(&cix, "XE")).collect();
+        assert!(xs.contains(&"772.0000".to_string()) && xs.contains(&"10.0000".to_string()), "{xs:?}");
     }
 
     #[test]

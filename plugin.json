@@ -537,6 +537,28 @@
               "minimum": 0,
               "maximum": 3
             },
+            "saw_tool": {
+              "type": "string",
+              "title": "Saw blade",
+              "description": "The saw blade's name in the machine's tool table (TNM), for straight grooves that run edge to edge on the top face (Biesse CIX only). Empty routes every groove. Stopped grooves, grooves wider than four kerfs and cuts whose run-out would reach another part are routed.",
+              "default": ""
+            },
+            "saw_kerf": {
+              "type": "number",
+              "title": "Saw kerf",
+              "description": "The blade's cut width in mm. A groove wider than the kerf is sawn in passes side by side; one narrower is routed.",
+              "default": 4,
+              "minimum": 0.5,
+              "maximum": 20
+            },
+            "saw_dia": {
+              "type": "number",
+              "title": "Saw diameter",
+              "description": "The blade's diameter in mm, for how far its cut runs out past a groove's end at the top face (checked against neighbouring parts on a sheet).",
+              "default": 120,
+              "minimum": 20,
+              "maximum": 600
+            },
             "bore_map": {
               "type": "string",
               "title": "Bore map",
@@ -546,7 +568,7 @@
             "tooling_file": {
               "type": "string",
               "title": "Tooling file",
-              "description": "A tool list in the output folder (router, groove routers, V-bit, bore map): read with Use tooling file, written with Save tooling. Empty never reads or saves one.",
+              "description": "A tool list in the output folder (router, groove routers, V-bit, saw, bore map): read with Use tooling file, written with Save tooling. Empty never reads or saves one.",
               "default": "tooling.json"
             },
             "use_tooling_file": {
