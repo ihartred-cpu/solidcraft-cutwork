@@ -221,8 +221,10 @@ impl Source {
 }
 
 /// The run's tooling: with `save_tooling`, the form's fields (which the caller then writes to the
-/// file); otherwise the tooling file when it is there, filling in over the form; otherwise the form.
-/// `tooling_file` names the file (empty: never read or save one).
+/// file); otherwise, with `use_tooling_file`, the tooling file when it is there, filling in over the
+/// form; otherwise the form. `tooling_file` names the file (empty: never read or save one).
+/// The file is read only when asked: SolidCraft cancels the whole run (the form's preview too) on
+/// a read the folder's grant does not allow, even when the plugin would carry on without the file.
 pub fn resolve(options: &Value, read: Read) -> Result<(Tooling, Source), String> {
     let form = Tooling::from_options(options)?;
     let file = options["tooling_file"].as_str().unwrap_or(FILE).trim().to_string();
@@ -231,6 +233,9 @@ pub fn resolve(options: &Value, read: Read) -> Result<(Tooling, Source), String>
     }
     if options["save_tooling"].as_bool().unwrap_or(false) {
         return Ok((form, Source::Saved(file)));
+    }
+    if !options["use_tooling_file"].as_bool().unwrap_or(false) {
+        return Ok((form, Source::Form));
     }
     match read(&file)? {
         None => Ok((form, Source::Form)),
@@ -283,15 +288,18 @@ mod tests {
     fn resolve_prefers_the_file_unless_saving() {
         let file = serde_json::to_vec(&shop().to_json()).unwrap();
         let mut read = |p: &str| Ok(if p == FILE { Some(file.clone()) } else { None });
-        let (t, src) = resolve(&json!({}), &mut read).unwrap();
+        // never read unless asked
+        let mut never = |_: &str| -> Result<Option<Vec<u8>>, String> { panic!("read without use_tooling_file") };
+        assert_eq!(resolve(&json!({"router_tool": "X"}), &mut never).unwrap().1, Source::Form);
+        let (t, src) = resolve(&json!({"use_tooling_file": true}), &mut read).unwrap();
         assert_eq!((t, src), (shop(), Source::File(FILE.into())));
         let (t, src) = resolve(&json!({"router_tool": "X", "save_tooling": true}), &mut read).unwrap();
         assert_eq!((t.router_tool.as_str(), src), ("X", Source::Saved(FILE.into())));
-        let (t, src) = resolve(&json!({"router_tool": "X", "tooling_file": ""}), &mut read).unwrap();
+        let (t, src) = resolve(&json!({"router_tool": "X", "tooling_file": "", "use_tooling_file": true}), &mut read).unwrap();
         assert_eq!((t.router_tool.as_str(), src), ("X", Source::Form));
         // no file there: the form
         let mut none = |_: &str| Ok(None);
-        assert_eq!(resolve(&json!({"router_tool": "X"}), &mut none).unwrap().1, Source::Form);
+        assert_eq!(resolve(&json!({"router_tool": "X", "use_tooling_file": true}), &mut none).unwrap().1, Source::Form);
     }
 
     #[test]

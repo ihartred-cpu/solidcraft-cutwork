@@ -882,7 +882,7 @@ mod tests {
         let file: Value = serde_json::from_slice(&saved).unwrap();
         assert_eq!(file["router"]["name"], "R12");
         assert_eq!(file["bore_map"][0]["machine"], 8.0);
-        // a later run with empty tool fields cuts with the file's tools
+        // a later run with empty tool fields and Use tooling file on cuts with the file's tools
         let mut cix = String::new();
         let mut read = |path: &str| Ok(if path == "tooling.json" { Some(saved.clone()) } else { None });
         let mut write = |path: &str, data: &[u8]| {
@@ -894,7 +894,7 @@ mod tests {
             }
             Ok(())
         };
-        write_cix(&json!({"match": "Side"}), &mut run, &mut read, &mut write).unwrap();
+        write_cix(&json!({"match": "Side", "use_tooling_file": true}), &mut run, &mut read, &mut write).unwrap();
         assert!(cix.contains("VALUE=\"R12\""), "the router named in the file");
         assert!(reports[0].contains("saved to tooling.json"));
         assert!(reports[1].contains("Tooling from tooling.json"));
@@ -984,7 +984,7 @@ mod tests {
     fn a_router_from_the_tooling_file_is_named() {
         // the form's spacing and router agree; the file's router, which the form does not show, is wider
         let file = json!({"router": {"name": "R19", "dia": 19.05}});
-        let (out, wrote) = cix_run(json!({"router_dia": 12.7}), Some(file));
+        let (out, wrote) = cix_run(json!({"router_dia": 12.7, "use_tooling_file": true}), Some(file));
         let e = out.unwrap_err();
         assert!(e.starts_with("Part spacing 12.7 mm is narrower than the 19.05 mm router (from tooling.json)"), "{e}");
         assert!(wrote.is_empty());
@@ -1125,7 +1125,7 @@ mod guest {
                 let mut write = |path: &str, data: &[u8]| {
                     craft::plugin::files::write_file(OUTPUT, path, data).map_err(|e| format!("{e:?}"))
                 };
-                // a tooling file that is not there, or a folder granted for writing only, reads as none
+                // only with use_tooling_file: a read the grant refuses cancels the whole run
                 let mut read = |path: &str| Ok(craft::plugin::files::read_file(OUTPUT, path).ok());
                 crate::write_cix(&params, &mut run, &mut read, &mut write)
             } else {

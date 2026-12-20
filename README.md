@@ -1,6 +1,6 @@
 # Layflat Nest
-> A SolidCraft plugin that takes cabinet panels from the design to CNC files. It lays each board flat and nests the boards on sheets, by their boxes or by their true shape. Then it writes the machine files: Biesse CIX programs with a worklist, or generic G-code (.nc) for hobby routers such as Onefinity, Buildbotics or Masso, along with nest sheets and part labels.
 
+A SolidCraft plugin that takes cabinet panels from the design to CNC files. It lays each board flat, nests the boards on sheets (by their boxes or by their true shape), draws the nest under the model, and writes Biesse CIX programs with a worklist, nest sheets and part labels.
 
 It is built around cabinets made with the [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) plugin, but any flat, even-thickness body works. Thick blocks such as worktops can first be cut into boards along section lines.
 
@@ -106,7 +106,8 @@ The command refuses to run while an earlier nest is still in the design: delete 
 - `v_angle`, default 90: the V-bit's included angle.
 - `v_extra`, default 0.3: how far the V-bit's tip goes below the board.
 - `bore_map`, default empty: bore diameters drilled with another bit, as `MODEL=MACHINE` (for example `7=8` drills 7 mm Confirmat holes with an 8 mm bit). Empty drills every hole as drawn.
-- `tooling_file`, default `tooling.json`: a tool list in the output folder. When it is there, its tools are cut with and the tool fields above are not used. Empty never reads or saves one.
+- `tooling_file`, default `tooling.json`: a tool list in the output folder, read with `use_tooling_file` and written with `save_tooling`. Empty never reads or saves one.
+- `use_tooling_file`, default off: cut with the tooling file's tools, when it is there, instead of the tool fields above. Off, the folder is never read.
 - `save_tooling`, default off: cut with the tool fields above and save them to the tooling file, so later runs pick them up without retyping.
 - `job`, default empty: the job name. It leads every file name and is printed on the paperwork.
 - `zip`, default off: write one `cix.zip` instead of separate files.
@@ -134,7 +135,7 @@ It is an `edit` command only because SolidCraft does not let read-only commands 
 
 ### Tooling file
 
-Type your tools into the form once and run with **Save tooling** on, or write the file yourself. Every key is optional; a missing one keeps the form's value. Sizes are in mm.
+Type your tools into the form once and run with **Save tooling** on, or write the file yourself, then turn on **Use tooling file** to cut with it. Every key is optional; a missing one keeps the form's value. Sizes are in mm.
 
 ```json
 {
@@ -145,7 +146,7 @@ Type your tools into the form once and run with **Save tooling** on, or write th
 }
 ```
 
-`report.txt` says which tooling each run used, and the part spacing. The output folder is asked for with read access as well as write so the plugin can read this file.
+`report.txt` says which tooling each run used, and the part spacing. The output folder is asked for with read access as well as write so the plugin can read this file. It is read only with **Use tooling file** on: SolidCraft stops the whole run, preview included, on a read the folder's access doesn't allow, so an install that granted write only still works with the tools on the form.
 
 ## Known limitations
 
