@@ -1,6 +1,6 @@
 # Layflat Nest
+> A SolidCraft plugin that takes cabinet panels from the design to CNC files. It lays each board flat and nests the boards on sheets, by their boxes or by their true shape. Then it writes the machine files: Biesse CIX programs with a worklist, or generic G-code (.nc) for hobby routers such as Onefinity, Buildbotics or Masso, along with nest sheets and part labels.
 
-A SolidCraft plugin that takes cabinet panels from the design to CNC files. It lays each board flat, nests the boards on sheets (by their boxes or by their true shape), draws the nest under the model, and writes Biesse CIX programs with a worklist, nest sheets and part labels.
 
 It is built around cabinets made with the [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) plugin, but any flat, even-thickness body works. Thick blocks such as worktops can first be cut into boards along section lines.
 
