@@ -227,6 +227,9 @@ td.i { width: 0.45in; padding: 0; }
 .cols { columns: 2; column-gap: 12px; }
 .cols table { break-inside: auto; }
 .warn { margin-top: 6px; font-size: 8pt; }
+.cuts { font-size: 8pt; margin: 2px 0 6px; }
+.cuts ol { margin: 2px 0 0; padding-left: 0; list-style: none; columns: 2; column-gap: 12px; }
+.cuts li { break-inside: avoid; }
 ";
 
 /// The nest sheets: one page per sheet of `nest`'s output `out`, its program name from `programs`
@@ -255,7 +258,13 @@ pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts)
         let material = sheet["material"].as_str().unwrap_or("");
         let t = sheet["thickness"].as_f64().unwrap_or(0.0);
         let used = sheet["used"].as_f64().unwrap_or(0.0);
-        h.push_str("<section class=\"page\">\n<div class=\"head\"><div class=\"prog\"><small>Program #</small>");
+        let cuts: Vec<&Value> = sheet["cuts"].as_array().into_iter().flatten().collect();
+        let sawn = !sheet["cuts"].is_null();
+        let _ = write!(
+            h,
+            "<section class=\"page\">\n<div class=\"head\"><div class=\"prog\"><small>{}</small>",
+            if sawn { "Saw pattern" } else { "Program #" }
+        );
         let _ = write!(h, "{}</div><div class=\"facts\">", esc(program));
         if !o.job.is_empty() {
             let _ = write!(h, "Job <b>{}</b> · ", esc(&o.job));
@@ -265,7 +274,10 @@ pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts)
             "Sheet <b>{}</b> of {}<br><b>{}</b> · {} thick<br>Sheet {} × {} · {} parts · {:.0}% used</div></div>\n",
             i + 1, sheets.len(), esc(material), len(t, u), len(size[0], u), len(size[1], u), parts.len(), used * 100.0
         );
-        h.push_str(&layout_svg(size, &parts));
+        h.push_str(&layout_svg(size, &parts, &cuts_svg(size, &cuts)));
+        if sawn {
+            h.push_str(&cut_sequence(sheet, &cuts, u));
+        }
         h.push_str("<div class=\"cols\"><table><tr><th>#</th><th></th><th>Part</th><th>Cabinet</th><th>Size</th><th>Band</th></tr>\n");
         for (k, (pl, panel)) in parts.iter().enumerate() {
             let Some(panel) = panel else {
@@ -300,7 +312,7 @@ pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts)
 }
 
 /// The sheet drawn to scale with each part's outline and its number: origin lower left.
-fn layout_svg(size: P2, parts: &[(nest::Placement, Option<&Value>)]) -> String {
+fn layout_svg(size: P2, parts: &[(nest::Placement, Option<&Value>)], extra: &str) -> String {
     let (sw, sh) = (size[0].max(1.0), size[1].max(1.0));
     let stroke = sw.max(sh) / 800.0;
     let flip = |p: P2| [p[0], sh - p[1]];
@@ -333,6 +345,7 @@ fn layout_svg(size: P2, parts: &[(nest::Placement, Option<&Value>)]) -> String {
             c[0], c[1], k + 1
         );
     }
+    s.push_str(extra);
     // origin marker: the CIX's X0 Y0
     let m = sh / 25.0;
     let _ = write!(
@@ -342,6 +355,179 @@ fn layout_svg(size: P2, parts: &[(nest::Placement, Option<&Value>)]) -> String {
         sh - m, stroke * 4.0, -stroke * 6.0, sh, sh / 40.0
     );
     s
+}
+
+/// What a saw cut is called on the sheet, by its level.
+fn cut_name(c: &Value) -> &'static str {
+    match (c["trim"] == true, c["level"].as_u64().unwrap_or(0)) {
+        (true, _) => "Trim",
+        (_, 1) => "Rip",
+        (_, 2) => "Cross",
+        (_, 3) => "Recut",
+        _ => "Trim to size",
+    }
+}
+
+const CUT_COLOURS: [&str; 5] = ["#000", "#d00", "#06c", "#090", "#e80"];
+
+/// The saw's cuts drawn on the sheet (origin lower left, as `layout_svg`), each with its number
+/// at its start: rips red, cross-cuts blue, recuts green, trims to size orange; edge trims dashed.
+fn cuts_svg(size: P2, cuts: &[&Value]) -> String {
+    let (sw, sh) = (size[0].max(1.0), size[1].max(1.0));
+    let stroke = sw.max(sh) / 800.0;
+    let mut s = String::new();
+    for c in cuts {
+        let (at, from, to) = (c["at"].as_f64().unwrap_or(0.0), c["from"].as_f64().unwrap_or(0.0), c["to"].as_f64().unwrap_or(0.0));
+        let level = c["level"].as_u64().unwrap_or(1).min(4) as usize;
+        let colour = CUT_COLOURS[level];
+        let along_x = c["along"] == "x";
+        // the kerf's near side, y flipped for the SVG
+        let (a, b) = if along_x { ([from, sh - at], [to, sh - at]) } else { ([at, sh - from], [at, sh - to]) };
+        let width = stroke * if level == 1 { 2.5 } else { 1.6 };
+        let dash = if c["trim"] == true { format!(" stroke-dasharray=\"{:.1} {:.1}\"", stroke * 8.0, stroke * 5.0) } else { String::new() };
+        let _ = write!(
+            s,
+            "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"{colour}\" stroke-width=\"{width:.2}\"{dash}/>",
+            a[0], a[1], b[0], b[1]
+        );
+        if c["trim"] != true {
+            let fs = sh / 55.0;
+            let (tx, ty) = (a[0] + fs * 0.3, a[1] - fs * 0.3);
+            let _ = write!(
+                s,
+                "<text x=\"{tx:.1}\" y=\"{ty:.1}\" font-size=\"{fs:.1}\" fill=\"{colour}\">{}</text>",
+                esc(c["label"].as_str().unwrap_or(""))
+            );
+        }
+    }
+    s
+}
+
+/// The cuts in the order the saw makes them, a line per strip: its rip, then its cross-cuts and
+/// their recuts, each with the size it cuts off.
+fn cut_sequence(sheet: &Value, cuts: &[&Value], u: Units) -> String {
+    let mut h = String::from("<div class=\"cuts\"><b>Cut sequence</b>");
+    if let Some(r) = sheet["rip"].as_str() {
+        let _ = write!(h, " · rips run {} the sheet", if r == "along" { "along" } else { "across" });
+    }
+    h.push_str("<ol>");
+    let mut open = false;
+    for c in cuts {
+        let label = c["label"].as_str().unwrap_or("");
+        let size = len(c["size"].as_f64().unwrap_or(0.0), u);
+        if c["level"] == 1 {
+            if open {
+                h.push_str("</li>");
+            }
+            let _ = write!(h, "<li><b>{} {}</b> {size}", cut_name(c), esc(label));
+            open = true;
+        } else {
+            if !open {
+                h.push_str("<li>");
+                open = true;
+            }
+            let _ = write!(h, " · {} {} {size}", cut_name(c), esc(label));
+        }
+    }
+    if open {
+        h.push_str("</li>");
+    }
+    h.push_str("</ol></div>\n");
+    h
+}
+
+fn csv_field(s: &str) -> String {
+    if s.contains([',', '"', '\n']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s.to_string() }
+}
+
+fn mm(v: f64) -> String {
+    let s = format!("{v:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Every saw cut of every pattern, in order, in mm: for the saw operator or to check a saw
+/// optimiser's patterns against.
+pub fn saw_cuts_csv(out: &Value, patterns: &[String]) -> String {
+    let mut s = String::from("pattern,material,thickness_mm,cut,level,type,direction,size_mm,at_mm,from_mm,to_mm\n");
+    for (i, sheet) in out["sheets"].as_array().into_iter().flatten().enumerate() {
+        let name = patterns.get(i).cloned().unwrap_or_else(|| format!("{}", i + 1));
+        for c in sheet["cuts"].as_array().into_iter().flatten() {
+            let _ = writeln!(
+                s,
+                "{},{},{},{},{},{},{},{},{},{},{}",
+                csv_field(&name),
+                csv_field(sheet["material"].as_str().unwrap_or("")),
+                mm(sheet["thickness"].as_f64().unwrap_or(0.0)),
+                csv_field(c["label"].as_str().unwrap_or("")),
+                c["level"].as_u64().unwrap_or(0),
+                cut_name(c),
+                if c["along"] == "x" { "along" } else { "across" },
+                mm(c["size"].as_f64().unwrap_or(0.0)),
+                mm(c["at"].as_f64().unwrap_or(0.0)),
+                mm(c["from"].as_f64().unwrap_or(0.0)),
+                mm(c["to"].as_f64().unwrap_or(0.0)),
+            );
+        }
+    }
+    s
+}
+
+/// A decimal size for a spreadsheet or optimiser: inches to 1/10000, or mm to 1/100.
+fn decimal(v: f64, units: Units) -> String {
+    let s = match units {
+        Units::Inch => format!("{:.4}", v / 25.4),
+        Units::Mm => format!("{v:.2}"),
+    };
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// The parts the saw cuts, one row each, for a cutting optimiser's parts import (the shop uses
+/// Optimalon) or a spreadsheet: length (along the grain when it has one), width, quantity 1, a
+/// label naming the part, whether it may turn, then material, thickness, cabinet and where this
+/// nest put it (`S1 #3`, as on the nest sheets and labels). Sizes are decimal, in `o.units`.
+pub fn saw_parts_csv(out: &Value, patterns: &[String], panels: &[Value], o: &Opts) -> String {
+    let unit = if o.units == Units::Mm { "mm" } else { "in" };
+    let mut s = format!("Length ({unit}),Width ({unit}),Quantity,Label,Can rotate,Material,Thickness ({unit}),Cabinet,Ref,Pattern\n");
+    for (i, sheet) in out["sheets"].as_array().into_iter().flatten().enumerate() {
+        let name = patterns.get(i).cloned().unwrap_or_else(|| format!("{}", i + 1));
+        let index = sheet["index"].as_u64().unwrap_or(i as u64 + 1);
+        for (k, p) in sheet["parts"].as_array().into_iter().flatten().enumerate() {
+            let id = p["id"].as_str().unwrap_or("");
+            let panel = find(panels, id);
+            let (l, w) = panel.map_or((p["length"].as_f64().unwrap_or(0.0), p["width"].as_f64().unwrap_or(0.0)), size_of);
+            let (_, cabinet) = panel.map_or((id.to_string(), String::new()), names);
+            let turns = panel.is_none_or(|p| p["no_turn"] != true);
+            let _ = writeln!(
+                s,
+                "{},{},1,{},{},{},{},{},S{index} #{},{}",
+                decimal(l, o.units),
+                decimal(w, o.units),
+                csv_field(id),
+                if turns { "Yes" } else { "No" },
+                csv_field(sheet["material"].as_str().unwrap_or("")),
+                decimal(sheet["thickness"].as_f64().unwrap_or(0.0), o.units),
+                csv_field(&cabinet),
+                k + 1,
+                csv_field(&name),
+            );
+        }
+    }
+    s
+}
+
+#[cfg(test)]
+#[test]
+fn saw_parts_csv_lists_each_part_in_the_shops_units() {
+    let out = serde_json::json!({"sheets": [{"index": 1, "material": "Birch plywood", "thickness": 19.05, "parts": [
+        {"id": "Base Side L", "x": 10.0, "y": 10.0, "rotation": 0, "length": 762.0, "width": 584.2}]}]});
+    let mut panel = serde_json::json!({"name": "Base Side L", "size": [762.0, 584.2], "grain": "x", "no_turn": true,
+        "banding": {"cabinet": "Base", "part": "Side L", "sides": []}});
+    let csv = saw_parts_csv(&out, &["Saw01".into()], std::slice::from_ref(&panel), &Opts::default());
+    assert_eq!(csv.lines().nth(1).unwrap(), "30,23,1,Base Side L,No,Birch plywood,0.75,Base,S1 #1,Saw01");
+    panel["no_turn"] = serde_json::json!(false);
+    let csv = saw_parts_csv(&out, &["Saw01".into()], &[panel], &Opts { units: Units::Mm, ..Opts::default() });
+    assert!(csv.starts_with("Length (mm),Width (mm)"));
+    assert_eq!(csv.lines().nth(1).unwrap(), "762,584.2,1,Base Side L,Yes,Birch plywood,19.05,Base,S1 #1,Saw01");
 }
 
 /// The labels, one per printed page of `o.label_w` × `o.label_h` inches.

@@ -6,6 +6,7 @@ mod geom;
 mod mesh;
 mod model;
 mod nest;
+pub mod saw;
 pub mod paper;
 pub mod gcode;
 pub mod post;
@@ -986,6 +987,47 @@ mod tests {
         // a hair under is rounding, not a gap
         let (out, _) = cix_run(json!({"spacing": 19.045, "router_dia": 19.05}), None);
         out.unwrap();
+    }
+
+    #[test]
+    fn sheets_cut_by_saw_get_patterns_and_a_program_per_part() {
+        // a 6 mm kerf would be refused as router spacing; the saw takes it
+        let form = json!({"cut_by": "saw", "kerf": 4.4, "spacing": 6.0, "router_dia": 19.05, "router_tool": "R19"});
+        let (out, wrote) = cix_run(form, None);
+        out.unwrap();
+        let names: Vec<&str> = wrote.iter().map(|(n, _)| n.as_str()).collect();
+        let cix: Vec<&&str> = names.iter().filter(|n| n.ends_with(".cix")).collect();
+        assert_eq!(cix.len(), 2, "a program per part, none per sheet: {names:?}");
+        assert!(!cix.iter().any(|n| n.starts_with("Saw")));
+        let cuts = &wrote.iter().find(|(n, _)| n == "saw_cuts.csv").unwrap().1;
+        assert!(cuts.starts_with("pattern,material,thickness_mm,cut,level,type"));
+        assert!(cuts.contains(",Rip,") && cuts.contains(",Cross,"), "{cuts}");
+        let parts = &wrote.iter().find(|(n, _)| n == "saw_parts.csv").unwrap().1;
+        assert_eq!(parts.lines().count(), 3, "{parts}");
+        let sheets = &wrote.iter().find(|(n, _)| n == "nest_sheets.html").unwrap().1;
+        assert!(sheets.contains("<small>Saw pattern</small>Saw01_") && sheets.contains("Cut sequence"));
+        let report = report_of(&wrote);
+        assert!(report.contains("Sheets cut on the beam saw") && report.contains("kerf 4.4 mm"), "{report}");
+        assert!(!report.contains("part spacing"), "{report}");
+        // paperwork only: no programs, the patterns still drawn
+        let (out, wrote) = cix_run(json!({"cut_by": "saw", "post": "none"}), None);
+        out.unwrap();
+        assert!(!wrote.iter().any(|(n, _)| n.ends_with(".cix")));
+        assert!(wrote.iter().any(|(n, _)| n == "saw_cuts.csv"));
+    }
+
+    #[test]
+    fn the_nest_entry_cuts_by_saw_when_asked() {
+        let mut sent = Vec::new();
+        let out = execute("nest", &json!({"match": "", "cut_by": "saw", "first_cut": "along"}), &mut two_cabinets(&mut sent, false)).unwrap();
+        assert_eq!(out["method"], "saw");
+        assert_eq!(out["sheet"]["kerf"], 4.4);
+        let sheet = &out["sheets"][0];
+        assert_eq!(sheet["rip"], "along");
+        assert!(sheet["cuts"].as_array().unwrap().iter().any(|c| c["level"] == 1 && c["along"] == "x"));
+        let routed = execute("nest", &json!({"match": ""}), &mut two_cabinets(&mut sent, false)).unwrap();
+        assert_eq!(routed["method"], "router");
+        assert!(routed["sheets"][0]["cuts"].is_null());
     }
 
     #[test]

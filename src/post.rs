@@ -95,8 +95,10 @@ fn check_spacing(spacing: Option<f64>, post: &dyn Post, tools: &Tooling, source:
 /// spacing is narrower than the router before anything is laid flat (`check_spacing`).
 pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling, source: &Source) -> Result<Vec<(String, Vec<u8>)>, String> {
     let layout = options["layout"].as_str().unwrap_or("sheets");
-    // the gap nest keeps between parts; a panel per program nests nothing
-    let spacing = if layout == "sheets" { Some(crate::nest::sheet_of(options)?.spacing) } else { None };
+    // sheets cut on the beam saw: the router only bores and shapes each part, a program per part
+    let saw = if layout == "sheets" && crate::saw::wanted(options) { Some(crate::saw::saw_of(options)?) } else { None };
+    // the gap nest keeps between parts; a panel per program nests nothing, the saw's kerf is no router
+    let spacing = if layout == "sheets" && saw.is_none() { Some(crate::nest::sheet_of(options)?.spacing) } else { None };
     check_spacing(spacing, post, tools, source)?;
     let out = match layout {
         "sheets" => crate::nest::entry(options, run)?,
@@ -118,6 +120,21 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
             ""
         };
         let _ = writeln!(report, "  part spacing {} mm{warn}", num_short(s));
+    }
+    if let Some(saw) = &saw {
+        let _ = writeln!(
+            report,
+            "Sheets cut on the beam saw (saw_patterns in nest_sheets.html, saw_cuts.csv, saw_parts.csv):\n  kerf {} mm, edge trim {} mm, {} cut levels, first cuts {}\n  {}",
+            num_short(saw.kerf),
+            num_short(saw.trim),
+            saw.levels,
+            match saw.first {
+                crate::saw::First::Auto => "the better way",
+                crate::saw::First::Along => "along the sheet",
+                crate::saw::First::Across => "across the sheet",
+            },
+            if post.ext().is_some() { "a program per part for its drilling and shaping, run after the saw" } else { "no programs written" }
+        );
     }
     report.push('\n');
     let file_name = |stem: &str| match post.ext() {
@@ -146,12 +163,33 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
         let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
         for sheet in out["sheets"].as_array().into_iter().flatten() {
             let material = sheet["material"].as_str().unwrap_or("");
+            let lead = if saw.is_some() { "Saw" } else { "Sheet" };
             let stem = unique(
-                file_stem(&format!("Sheet{:02}_{}_{}", sheet["index"].as_u64().unwrap_or(0), material, num_short(sheet["thickness"].as_f64().unwrap_or(0.0)))),
+                file_stem(&format!("{lead}{:02}_{}_{}", sheet["index"].as_u64().unwrap_or(0), material, num_short(sheet["thickness"].as_f64().unwrap_or(0.0)))),
                 &mut taken,
             );
-            let (text, skipped) = post.sheet(sheet, size, &panels, tools)?;
             let names: Vec<&str> = sheet["parts"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str()).collect();
+            if saw.is_some() {
+                // the pattern is the saw's; each part's own program follows
+                let _ = writeln!(report, "{stem} (saw pattern)  {} parts: {}", names.len(), names.join(", "));
+                for (k, name) in names.iter().enumerate() {
+                    let program = match (post.ext(), panels.iter().find(|p| p["name"] == *name)) {
+                        (Some(_), Some(panel)) => {
+                            let pstem = unique(file_stem(name), &mut taken);
+                            let (text, skipped) = post.panel(panel, tools)?;
+                            let _ = writeln!(report, "  {}  {name}{}", file_name(&pstem), if panel["flipped"] == true { "  (turned over)" } else { "" });
+                            note(&mut report, &skipped);
+                            push(&mut files, &pstem, text);
+                            pstem
+                        }
+                        _ => stem.clone(),
+                    };
+                    labels.push(crate::paper::Label { panel: name.to_string(), program, number: k + 1, sheet: sheet["index"].as_u64().unwrap_or(0) });
+                }
+                programs.push(stem.clone());
+                continue;
+            }
+            let (text, skipped) = post.sheet(sheet, size, &panels, tools)?;
             for (k, name) in names.iter().enumerate() {
                 labels.push(crate::paper::Label {
                     panel: name.to_string(),
@@ -164,6 +202,10 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
             let _ = writeln!(report, "{}  {} parts: {}", file_name(&stem), names.len(), names.join(", "));
             note(&mut report, &skipped);
             push(&mut files, &stem, text);
+        }
+        if saw.is_some() {
+            files.push(("saw_cuts.csv".into(), crate::paper::saw_cuts_csv(&out, &programs).into_bytes()));
+            files.push(("saw_parts.csv".into(), crate::paper::saw_parts_csv(&out, &programs, &panels, &paper_opts).into_bytes()));
         }
         for u in out["unplaced"].as_array().into_iter().flatten() {
             let _ = writeln!(report, "NOT NESTED  {}: {}", u["id"].as_str().unwrap_or("?"), u["reason"].as_str().unwrap_or(""));

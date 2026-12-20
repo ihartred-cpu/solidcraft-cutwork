@@ -216,6 +216,43 @@
               "minimum": 0,
               "maximum": 50
             },
+            "cut_by": {
+              "type": "string",
+              "title": "Cut sheets by",
+              "description": "router nests parts for the CNC, spacing them by the router. saw makes rip-cut patterns for a beam saw: straight cuts right across the sheet (rips, then cross-cuts, then recuts), parts a kerf apart, each by its box.",
+              "enum": [
+                "router",
+                "saw"
+              ],
+              "default": "router"
+            },
+            "kerf": {
+              "type": "number",
+              "title": "Beam saw kerf",
+              "description": "The beam saw blade's cut width, in mm, when cutting by saw (not the CNC's groove saw). Edge trim is cut off the edges the saw starts from.",
+              "default": 4.4,
+              "minimum": 0.5,
+              "maximum": 19
+            },
+            "saw_levels": {
+              "type": "integer",
+              "title": "Saw cut levels",
+              "description": "3: rip, cross-cut, recut. 4 also trims a part narrower than the piece it is stacked in, which fills sheets better but takes more handling.",
+              "default": 3,
+              "minimum": 3,
+              "maximum": 4
+            },
+            "first_cut": {
+              "type": "string",
+              "title": "First cuts",
+              "description": "Which way the rips run: along the sheet's length, across it, or auto to keep whichever uses fewer sheets.",
+              "enum": [
+                "auto",
+                "along",
+                "across"
+              ],
+              "default": "auto"
+            },
             "rotate": {
               "type": "boolean",
               "title": "Turn parts",
@@ -312,6 +349,43 @@
               "default": 12.7,
               "minimum": 0,
               "maximum": 50
+            },
+            "cut_by": {
+              "type": "string",
+              "title": "Cut sheets by",
+              "description": "router nests parts for the CNC, spacing them by the router. saw makes rip-cut patterns for a beam saw: straight cuts right across the sheet (rips, then cross-cuts, then recuts), parts a kerf apart, each by its box.",
+              "enum": [
+                "router",
+                "saw"
+              ],
+              "default": "router"
+            },
+            "kerf": {
+              "type": "number",
+              "title": "Beam saw kerf",
+              "description": "The beam saw blade's cut width, in mm, when cutting by saw (not the CNC's groove saw). Edge trim is cut off the edges the saw starts from.",
+              "default": 4.4,
+              "minimum": 0.5,
+              "maximum": 19
+            },
+            "saw_levels": {
+              "type": "integer",
+              "title": "Saw cut levels",
+              "description": "3: rip, cross-cut, recut. 4 also trims a part narrower than the piece it is stacked in, which fills sheets better but takes more handling.",
+              "default": 3,
+              "minimum": 3,
+              "maximum": 4
+            },
+            "first_cut": {
+              "type": "string",
+              "title": "First cuts",
+              "description": "Which way the rips run: along the sheet's length, across it, or auto to keep whichever uses fewer sheets.",
+              "enum": [
+                "auto",
+                "along",
+                "across"
+              ],
+              "default": "auto"
             },
             "rotate": {
               "type": "boolean",
@@ -650,6 +724,43 @@
               "default": 12.7,
               "minimum": 0,
               "maximum": 50
+            },
+            "cut_by": {
+              "type": "string",
+              "title": "Cut sheets by",
+              "description": "router nests parts for the CNC, spacing them by the router. saw makes rip-cut patterns for a beam saw: straight cuts right across the sheet (rips, then cross-cuts, then recuts), parts a kerf apart, each by its box.",
+              "enum": [
+                "router",
+                "saw"
+              ],
+              "default": "router"
+            },
+            "kerf": {
+              "type": "number",
+              "title": "Beam saw kerf",
+              "description": "The beam saw blade's cut width, in mm, when cutting by saw (not the CNC's groove saw). Edge trim is cut off the edges the saw starts from.",
+              "default": 4.4,
+              "minimum": 0.5,
+              "maximum": 19
+            },
+            "saw_levels": {
+              "type": "integer",
+              "title": "Saw cut levels",
+              "description": "3: rip, cross-cut, recut. 4 also trims a part narrower than the piece it is stacked in, which fills sheets better but takes more handling.",
+              "default": 3,
+              "minimum": 3,
+              "maximum": 4
+            },
+            "first_cut": {
+              "type": "string",
+              "title": "First cuts",
+              "description": "Which way the rips run: along the sheet's length, across it, or auto to keep whichever uses fewer sheets.",
+              "enum": [
+                "auto",
+                "along",
+                "across"
+              ],
+              "default": "auto"
             },
             "rotate": {
               "type": "boolean",

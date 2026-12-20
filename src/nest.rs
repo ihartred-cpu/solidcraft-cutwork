@@ -283,7 +283,14 @@ fn area_of(part: &Part, outline: &[[f64; 2]]) -> f64 {
 /// sheets. A group with a shaped part is nested both by boxes and by true shape (when
 /// `true_shape`), and the better is kept. The laid panels come back too, so one run gives a CIX
 /// writer all it needs.
+#[cfg(test)]
 pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool) -> Value {
+    nest_layflat_by(laid, sheet, rotate, true_shape, None)
+}
+
+/// `nest_layflat`, or with `saw` the rip-cut patterns a beam saw follows (`saw::nest`): every
+/// part by its box, each sheet with its cuts. A shaped part is cut to its box and warned of.
+pub fn nest_layflat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool, saw: Option<&crate::saw::Saw>) -> Value {
     struct Group {
         material: Value,
         thickness: f64,
@@ -318,11 +325,31 @@ pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool)
     let mut sheets: Vec<Value> = Vec::new();
     let mut shaped_groups = 0;
     for g in &groups {
-        let boxes = nest(&g.parts, sheet);
-        let (mut placed_sheets, mut left) = (boxes.sheets, boxes.unplaced);
+        let mut cuts_of: Vec<Option<(Vec<crate::saw::Cut>, bool)>> = Vec::new();
         // a part is shaped when its outline fills less of its box than a rectangle does
-        let shaped = g.parts.iter().zip(&g.outlines).any(|(p, o)| o.len() >= 3 && area_of(p, o) < 0.999 * p.length * p.width);
-        if true_shape && shaped {
+        let is_shaped = |p: &Part, o: &Vec<[f64; 2]>| o.len() >= 3 && area_of(p, o) < 0.999 * p.length * p.width;
+        let shaped = g.parts.iter().zip(&g.outlines).any(|(p, o)| is_shaped(p, o));
+        let (mut placed_sheets, mut left) = match saw {
+            Some(saw) => {
+                for (p, o) in g.parts.iter().zip(&g.outlines) {
+                    if is_shaped(p, o) {
+                        warnings.push(format!("{}: shaped, cut to its box on the saw; its shape is left for the CNC", p.id));
+                    }
+                }
+                let n = crate::saw::nest(&g.parts, saw);
+                let mut placed = Vec::new();
+                for s in n.sheets {
+                    cuts_of.push(Some((s.cuts, s.rip_along)));
+                    placed.push(s.parts);
+                }
+                (placed, n.unplaced)
+            }
+            None => {
+                let boxes = nest(&g.parts, sheet);
+                (boxes.sheets, boxes.unplaced)
+            }
+        };
+        if saw.is_none() && true_shape && shaped {
             let shapes: Vec<crate::shape::ShapePart> = g
                 .parts
                 .iter()
@@ -345,7 +372,7 @@ pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool)
         for (id, why) in left {
             unplaced.push(json!({"id": id, "material": g.material, "thickness": g.thickness, "reason": why}));
         }
-        for placed in placed_sheets {
+        for (k, placed) in placed_sheets.into_iter().enumerate() {
             let used: f64 = placed
                 .iter()
                 .map(|p| {
@@ -362,10 +389,22 @@ pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool)
                            "origin": origin.map(round3)})
                 })
                 .collect();
-            sheets.push(json!({
+            let mut out = json!({
                 "index": sheets.len() + 1, "material": g.material, "thickness": g.thickness,
                 "used": round3(if area > 0.0 { used / area } else { 0.0 }), "parts": parts,
-            }));
+            });
+            if let Some(Some((cuts, along))) = cuts_of.get(k) {
+                out["rip"] = json!(if *along { "along" } else { "across" });
+                out["cuts"] = cuts
+                    .iter()
+                    .map(|c| {
+                        json!({"label": c.label, "level": c.level, "along": if c.along_x { "x" } else { "y" },
+                               "at": round3(c.at), "from": round3(c.from), "to": round3(c.to),
+                               "size": round3(c.size), "trim": c.trim})
+                    })
+                    .collect();
+            }
+            sheets.push(out);
         }
     }
     let message = format!(
@@ -374,10 +413,17 @@ pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool)
         sheets.iter().map(|s| s["parts"].as_array().map_or(0, Vec::len)).sum::<usize>(),
         unplaced.len()
     );
+    let mut sheet_json = json!({"length": sheet.length, "width": sheet.width, "margin": sheet.margin,
+                                "spacing": sheet.spacing, "grain": "x"});
+    if let Some(saw) = saw {
+        sheet_json["spacing"] = json!(saw.kerf);
+        sheet_json["kerf"] = json!(saw.kerf);
+        sheet_json["saw_levels"] = json!(saw.levels);
+    }
     json!({
         "count": sheets.len(),
-        "sheet": {"length": sheet.length, "width": sheet.width, "margin": sheet.margin,
-                  "spacing": sheet.spacing, "grain": "x"},
+        "method": if saw.is_some() { "saw" } else { "router" },
+        "sheet": sheet_json,
         "sheets": sheets, "unplaced": unplaced, "warnings": warnings, "true_shape_groups": shaped_groups,
         "panels": laid["panels"], "failed": laid["failed"], "bent": laid["bent"], "message": message,
     })
@@ -402,12 +448,14 @@ pub fn sheet_of(params: &Value) -> Result<Sheet, String> {
     Ok(sheet)
 }
 
-/// The `nest` entry: lays the panels flat as `layflat` does, then nests them.
+/// The `nest` entry: lays the panels flat as `layflat` does, then nests them, for the router or,
+/// with `cut_by` `saw`, as rip-cut patterns for a beam saw.
 pub fn entry(params: &Value, run: crate::Run) -> Result<Value, String> {
     let sheet = sheet_of(params)?;
     let laid = crate::layflat(params, run)?;
     let rotate = params["rotate"].as_bool().unwrap_or(true);
-    Ok(nest_layflat(&laid, &sheet, rotate, params["true_shape"].as_bool().unwrap_or(true)))
+    let saw = if crate::saw::wanted(params) { Some(crate::saw::saw_of(params)?) } else { None };
+    Ok(nest_layflat_by(&laid, &sheet, rotate, params["true_shape"].as_bool().unwrap_or(true), saw.as_ref()))
 }
 
 #[cfg(test)]
