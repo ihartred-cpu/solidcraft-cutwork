@@ -340,10 +340,11 @@
       {
         "name": "cix",
         "effect": "edit",
+        "job": true,
         "slots": [
           {
             "kind": "menu",
-            "name": "Write CIX files"
+            "name": "Write machine files"
           }
         ],
         "input_schema": {
