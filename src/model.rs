@@ -1,7 +1,9 @@
 //! The nest drawn in the design, as PYTHA does it: each sheet an outline on the XY plane with
 //! its material written over it, and a copy of each part laid flat on it where the nest put it.
 //! The parts are copies (`solid.move` with `copy`), named `NEST S01 <part>`; the originals stay
-//! where they are. Laid out below the model, one sheet under another.
+//! where they are. Laid out below the model, one sheet under another. A copy is made from the
+//! body's definition, the only name `solid.move` knows a body by, so both placings of a cabinet
+//! pasted twice are copied from the same body, each to its own place on the sheet.
 
 use crate::{cix, geom, nest, Run};
 use serde_json::{json, Value};
@@ -81,7 +83,8 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
     }
     let sheets = out["sheets"].as_array().cloned().unwrap_or_default();
     let parts: usize = sheets.iter().map(|s| s["parts"].as_array().map_or(0, Vec::len)).sum();
-    // one run may send 256 commands: the model's box, then per sheet a sketch (4), per part a copy
+    // one run may send 256 commands: those sent so far (laying flat, a free-form body's coarse
+    // mesh among them), then the model's box, per sheet a sketch (4), per part a copy
     let needed = 1 + 4 * sheets.len() + parts;
     if sent + needed > 256 {
         return Err(format!(
@@ -126,7 +129,8 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
                 warnings.push(format!("{}: it could not be laid flat without mirroring it: not copied", pl.id));
                 continue;
             };
-            match run("solid.move", json!({"bodies": [pl.id], "copy": true, "matrix": m, "tolerance": 1e-6, "body_name": copy})) {
+            let body = panel["definition"].as_str().unwrap_or(&pl.id);
+            match run("solid.move", json!({"bodies": [body], "copy": true, "matrix": m, "tolerance": 1e-6, "body_name": copy})) {
                 Ok(_) => copies.push(copy),
                 Err(e) => warnings.push(format!("{}: not copied: {e}", pl.id)),
             }
@@ -239,6 +243,30 @@ mod tests {
         // the sheet sits below the model: its top edge 300 under the model's lowest y
         let line = &calls.iter().find(|(c, _)| c == "sketch.line").unwrap().1;
         assert_eq!(line["points"][3], json!([0.0, -300.0]));
+    }
+
+    /// A free-form part's coarse mesh (see `mesh`) counts against the commands one run may send:
+    /// 40 parts, a sheet each, fit in one run as boards but not as free-form bodies.
+    #[test]
+    fn a_free_form_parts_coarse_mesh_counts_toward_the_run() {
+        let mesh = board(600.0, 300.0, 18.0, [0.0, 0.0, 0.0]);
+        let names: Vec<Value> = (0..40).map(|i| json!({"name": format!("Top {i}")})).collect();
+        let nest = |kind: &str| {
+            let mut run = |c: &str, a: Value| -> Result<Value, String> {
+                match c {
+                    "inspect.measure" if a["names_only"] == true => Ok(json!({"bodies": names})),
+                    "inspect.measure" => Ok(json!({"bodies": a["bodies"].as_array().unwrap().iter().map(|n| json!({
+                        "name": n, "material": "Oak", "face_types": {kind: 1},
+                        "bbox": {"min": [0, 0, 0], "max": [600, 300, 18]}})).collect::<Vec<_>>()})),
+                    "model.mesh" => Ok(mesh.clone()),
+                    _ => Ok(json!({})),
+                }
+            };
+            entry(&json!({"sheet_length": 640, "sheet_width": 340}), &mut run)
+        };
+        assert_eq!(nest("plane").unwrap()["copies"].as_array().unwrap().len(), 40);
+        let e = nest("bspline_surface").unwrap_err();
+        assert!(e.contains("left in one run"), "{e}");
     }
 
     #[test]

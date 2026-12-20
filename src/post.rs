@@ -3,10 +3,11 @@
 //! The job around the programs (nesting, nest sheets, labels, report.txt) is the same for every
 //! post and lives here; a post only writes one program per sheet or panel, plus any files the
 //! job needs beside them (a worklist). Adding a machine means one `Post` and a line in `by_id`.
-//! Every post cuts with the same `Tooling`.
+//! Every post cuts with the same `Tooling`, and any that writes programs is refused parts nested
+//! closer than the router is wide.
 
 use crate::cix::{file_stem, num_short, unique};
-use crate::tooling::Tooling;
+use crate::tooling::{Source, Tooling};
 use serde_json::Value;
 use std::fmt::Write as _;
 
@@ -50,22 +51,53 @@ impl Post for NoPost {
 }
 
 /// The posts the form offers, default first.
-pub const IDS: &[&str] = &["biesse-cix", "none"];
+pub const IDS: &[&str] = &["biesse-cix", "gcode", "none"];
 
-/// The post the form's `post` field names (empty or missing: the default).
-pub fn by_id(id: &str) -> Result<&'static dyn Post, String> {
+/// The post the form's `post` field names (empty or missing: the default), with its own settings
+/// from the rest of the form.
+pub fn by_id(id: &str, options: &Value) -> Result<Box<dyn Post>, String> {
     match id.trim() {
-        "" | "biesse-cix" => Ok(&crate::cix::BiesseCix),
-        "none" => Ok(&NoPost),
-        other => Err(format!("unknown post `{other}`: {}", IDS.join(" or "))),
+        "" | "biesse-cix" => Ok(Box::new(crate::cix::BiesseCix)),
+        "gcode" => Ok(Box::new(crate::gcode::GCode(crate::gcode::Opts::from_options(options)?))),
+        "none" => Ok(Box::new(NoPost)),
+        other => Err(format!("unknown post `{other}`: {}", IDS.join(", "))),
+    }
+}
+
+/// How much narrower than the router the part spacing may be, mm: rounding, not a real gap.
+const SPACING_SLACK: f64 = 0.01;
+
+/// Whether parts `spacing` apart are closer than the router that cuts their outlines is wide.
+fn narrower_than_router(spacing: f64, tools: &Tooling) -> bool {
+    spacing < tools.router_dia - SPACING_SLACK
+}
+
+/// Outlines on a sheet are routed with the tool outside the line (CRC 2), so parts nested closer
+/// than the router is wide would each be cut into by the outline beside them. Refuses that when
+/// the post writes programs; equal is fine (neighbours share one cut). `spacing` is the nest's
+/// gap, `None` when nothing is nested (`layout` `panels`); `source` says where the router came from.
+fn check_spacing(spacing: Option<f64>, post: &dyn Post, tools: &Tooling, source: &Source) -> Result<(), String> {
+    match spacing {
+        Some(s) if post.ext().is_some() && narrower_than_router(s, tools) => Err(format!(
+            "Part spacing {} mm is narrower than the {} mm router (from {}): each outline would cut into the part beside it. Set Part spacing to at least {} mm.",
+            num_short(s),
+            num_short(tools.router_dia),
+            source.router_from(),
+            num_short(tools.router_dia)
+        )),
+        _ => Ok(()),
     }
 }
 
 /// The job's files, as (file name, bytes): a program per sheet (`layout` `sheets`, nested by the
 /// plugin's own `nest`) or per panel (`panels`), the paperwork and `report.txt`, which opens with
-/// the post's notes, then `tooling_note` (where the tooling came from, or empty).
-pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling, tooling_note: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// the post's notes, then the tooling (from `source`) and the part spacing. Refuses a nest whose
+/// spacing is narrower than the router before anything is laid flat (`check_spacing`).
+pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling, source: &Source) -> Result<Vec<(String, Vec<u8>)>, String> {
     let layout = options["layout"].as_str().unwrap_or("sheets");
+    // the gap nest keeps between parts; a panel per program nests nothing
+    let spacing = if layout == "sheets" { Some(crate::nest::sheet_of(options)?.spacing) } else { None };
+    check_spacing(spacing, post, tools, source)?;
     let out = match layout {
         "sheets" => crate::nest::entry(options, run)?,
         "panels" => crate::execute("layflat", options, run)?,
@@ -77,7 +109,17 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     }
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut report = post.notes(tools);
-    report.push_str(tooling_note);
+    report.push_str(&source.note(tools));
+    if let Some(s) = spacing {
+        // only a post with no programs gets here with parts closer than the router
+        let warn = if narrower_than_router(s, tools) {
+            ", narrower than the router: routed outside the line, each outline would cut into the part beside it"
+        } else {
+            ""
+        };
+        let _ = writeln!(report, "  part spacing {} mm{warn}", num_short(s));
+    }
+    report.push('\n');
     let file_name = |stem: &str| match post.ext() {
         Some(ext) => format!("{stem}.{ext}"),
         None => stem.to_string(),
@@ -169,11 +211,13 @@ mod tests {
 
     #[test]
     fn posts_are_picked_by_id() {
-        assert_eq!(by_id("").unwrap().id(), "biesse-cix");
-        assert_eq!(by_id("none").unwrap().ext(), None);
-        assert!(by_id("fanuc").err().unwrap().contains("biesse-cix"));
+        let o = Value::Null;
+        assert_eq!(by_id("", &o).unwrap().id(), "biesse-cix");
+        assert_eq!(by_id("none", &o).unwrap().ext(), None);
+        assert_eq!(by_id("gcode", &o).unwrap().ext(), Some("nc"));
+        assert!(by_id("fanuc", &o).err().unwrap().contains("gcode"));
         for id in IDS {
-            assert_eq!(by_id(id).unwrap().id(), *id);
+            assert_eq!(by_id(id, &o).unwrap().id(), *id);
         }
     }
 }

@@ -1,7 +1,7 @@
 {
   "id": "layflat-cix",
   "name": "Layflat CIX",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Exports the panels, laid flat and nested on sheets, as Biesse CIX files.",
   "capabilities": [
     "formats@0.2"
@@ -137,7 +137,7 @@
             "spacing": {
               "type": "number",
               "title": "Part spacing",
-              "description": "The gap between parts, in mm: the cutter's diameter for a router, the kerf for a saw.",
+              "description": "The gap between parts, in mm: the router's diameter or more, since outlines are routed outside the line. With Files set to sheets, a spacing narrower than Router diameter is refused.",
               "default": 12.7,
               "minimum": 0,
               "maximum": 50

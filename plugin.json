@@ -1,8 +1,8 @@
 {
   "id": "layflat-nest",
   "name": "Layflat Nest",
-  "version": "0.2.1",
-  "description": "Lays panels flat and nests them on sheets, for Biesse CIX.",
+  "version": "0.3.0",
+  "description": "Lays panels flat and nests them on sheets, for Biesse CIX or plain G-code.",
   "capabilities": [
     "commands@0.2"
   ],
@@ -349,15 +349,16 @@
         "input_schema": {
           "x-solidcraft-icon": "icons/cix.svg",
           "type": "object",
-          "description": "Writes machine programs (a Biesse CIX per sheet or panel by default), nest sheets, labels and report.txt straight into the output folder chosen when the plugin was installed. Tools come from tooling.json in that folder when it is there.",
+          "description": "Writes machine programs (a Biesse CIX or a plain G-code file per sheet or panel), nest sheets, labels and report.txt straight into the output folder chosen when the plugin was installed. Tools come from tooling.json in that folder when it is there.",
           "required": [],
           "properties": {
             "post": {
               "type": "string",
               "title": "Post",
-              "description": "What the files are for. biesse-cix: a Biesse CIX program per sheet or panel, with a worklist. none: the nest sheets, labels and report only, no programs.",
+              "description": "What the files are for. biesse-cix: a Biesse CIX program per sheet or panel, with a worklist. gcode: plain G-code (.nc) for hobby and small-shop routers (Onefinity, Masso, GRBL and the like), tool path offset and tabbed; set it up with the G-code fields. none: the nest sheets, labels and report only, no programs.",
               "enum": [
                 "biesse-cix",
+                "gcode",
                 "none"
               ],
               "default": "biesse-cix"
@@ -371,6 +372,127 @@
                 "panels"
               ],
               "default": "sheets"
+            },
+            "gcode_units": {
+              "type": "string",
+              "title": "G-code units",
+              "description": "Units the G-code is written in (G21 mm or G20 inch). Every field on this form stays in mm.",
+              "enum": [
+                "mm",
+                "inch"
+              ],
+              "default": "mm"
+            },
+            "gcode_z_zero": {
+              "type": "string",
+              "title": "G-code Z zero",
+              "description": "Where Z0 is set on the machine: top of the stock, or the spoilboard (bed). X0 Y0 is always the sheet's corner, X along its length.",
+              "enum": [
+                "top",
+                "bed"
+              ],
+              "default": "top"
+            },
+            "gcode_feed": {
+              "type": "number",
+              "title": "G-code feed",
+              "description": "Cutting feed in mm/min (2540 is 100 in/min).",
+              "default": 2500,
+              "minimum": 1,
+              "maximum": 50000
+            },
+            "gcode_plunge_feed": {
+              "type": "number",
+              "title": "G-code plunge feed",
+              "description": "Feed going down, in mm/min. The router plunges straight down, so it must be centre cutting.",
+              "default": 600,
+              "minimum": 1,
+              "maximum": 20000
+            },
+            "gcode_rpm": {
+              "type": "number",
+              "title": "G-code spindle speed",
+              "description": "Spindle rpm for M3 S. 0 writes no M3 (a router switched by hand).",
+              "default": 18000,
+              "minimum": 0,
+              "maximum": 60000
+            },
+            "gcode_pass_depth": {
+              "type": "number",
+              "title": "G-code depth per pass",
+              "description": "How deep each pass cuts, in mm. Every cut is split into even passes no deeper than this.",
+              "default": 5,
+              "minimum": 0.1,
+              "maximum": 50
+            },
+            "gcode_cut_below": {
+              "type": "number",
+              "title": "G-code cut below",
+              "description": "How far through cuts go into the spoilboard, in mm.",
+              "default": 0.5,
+              "minimum": 0,
+              "maximum": 5
+            },
+            "gcode_safe_z": {
+              "type": "number",
+              "title": "G-code safe Z",
+              "description": "Height above the stock for moves between cuts, in mm.",
+              "default": 10,
+              "minimum": 1,
+              "maximum": 100
+            },
+            "gcode_stepover": {
+              "type": "number",
+              "title": "G-code stepover",
+              "description": "How far apart clearing passes are in pockets and wide grooves, as a percent of the router's diameter.",
+              "default": 40,
+              "minimum": 5,
+              "maximum": 90
+            },
+            "gcode_direction": {
+              "type": "string",
+              "title": "G-code cut direction",
+              "description": "climb or conventional milling, for a spindle turning clockwise (M3).",
+              "enum": [
+                "climb",
+                "conventional"
+              ],
+              "default": "climb"
+            },
+            "gcode_tabs": {
+              "type": "number",
+              "title": "G-code tabs",
+              "description": "Tabs per part to hold it in the sheet (fewer on small parts, up to two in a cut-out). 0 cuts parts free: hold them down another way.",
+              "default": 4,
+              "minimum": 0,
+              "maximum": 20
+            },
+            "gcode_tab_length": {
+              "type": "number",
+              "title": "G-code tab length",
+              "description": "Length of each tab, in mm.",
+              "default": 10,
+              "minimum": 1,
+              "maximum": 100
+            },
+            "gcode_tab_height": {
+              "type": "number",
+              "title": "G-code tab height",
+              "description": "How much material each tab leaves, from the bottom of the sheet, in mm.",
+              "default": 3,
+              "minimum": 0,
+              "maximum": 20
+            },
+            "gcode_drills": {
+              "type": "string",
+              "title": "G-code drilling",
+              "description": "Holes smaller than the router: m6 drills them with a drill per size, after M6 Tn (Buildbotics, Masso); m0 pauses with M0 instead (GRBL); skip lists them in report.txt. Holes the router's size or larger are milled with it.",
+              "enum": [
+                "m6",
+                "m0",
+                "skip"
+              ],
+              "default": "m6"
             },
             "router_tool": {
               "type": "string",
@@ -495,7 +617,7 @@
             "spacing": {
               "type": "number",
               "title": "Part spacing",
-              "description": "The gap between parts, in mm: the cutter's diameter for a router, the kerf for a saw.",
+              "description": "The gap between parts, in mm: the router's diameter or more, since outlines are routed outside the line. When sheets are written as programs, a spacing narrower than the router (the form's, or the tooling file's) is refused.",
               "default": 12.7,
               "minimum": 0,
               "maximum": 50

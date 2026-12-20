@@ -3,14 +3,17 @@
 
 pub mod cix;
 mod geom;
+mod mesh;
 mod model;
 mod nest;
 pub mod paper;
+pub mod gcode;
 pub mod post;
 mod role;
 mod section;
 mod shape;
 pub mod tooling;
+mod woodwork;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -18,10 +21,11 @@ use std::collections::HashMap;
 /// Runs one app command with its JSON arguments and returns its JSON reply.
 pub type Run<'a> = &'a mut dyn FnMut(&str, Value) -> Result<Value, String>;
 
-/// Hardware models (hinges, slides) are not panels, nor a Woodwork face frame's parts: solid
-/// wood cut on the saw from timber (Woodwork's cut list buys them by length), never on a sheet.
+/// The bodies that are not panels: Woodwork's hardware models (hinges, slides, fasteners, shelf
+/// clips, pilaster strips), aluminium door bars, glass, legs and casters, and its face frames'
+/// parts, solid wood cut on the saw (`woodwork::not_a_board`); and the plugin's own nest copies.
 fn is_hardware(name: &str) -> bool {
-    name.starts_with("HW ") || name.contains(" Face frame ") || name.starts_with(model::PREFIX)
+    woodwork::not_a_board(name) || name.starts_with(model::PREFIX)
 }
 
 /// A body's box from `inspect.measure`'s `bbox`, as its three sides, longest first.
@@ -34,14 +38,67 @@ fn sides(body: &Value) -> Option<[f64; 3]> {
     Some(s)
 }
 
-/// The names of the panels of the open design (hardware left out) containing `wanted`.
-fn panel_names(wanted: &str, run: Run) -> Result<Vec<String>, String> {
+/// A body of the design by its two names in `inspect.measure`: `name` is this placing's own and
+/// `definition` the body it is a placing of. They differ for a component placed more than once
+/// (Paste (Instance)): the second cabinet's side is `Base Side L (Base:2)`, a placing of `Base
+/// Side L`. The name is the part's own everywhere (lists, nests, labels, CIX). `model.mesh`,
+/// `model.faces` and `solid.move` know a body only by its definition, and so do the naming rules.
+#[derive(Clone, Debug, PartialEq)]
+struct Named {
+    name: String,
+    definition: String,
+}
+
+impl Named {
+    /// What its name adds to its definition's: ` (Base:2)`, or nothing.
+    fn suffix(&self) -> &str {
+        self.name.strip_prefix(self.definition.as_str()).unwrap_or("")
+    }
+
+    /// The placing it is in: the path in its name's brackets (`Base:2`, `Base:2/Base Door L:1`)
+    /// up to the first component that is not placed first (`Base:2`). A body placed first all
+    /// the way up has a plain name, so every such body is in placing "".
+    fn placing(&self) -> &str {
+        let path = self.suffix().strip_prefix(" (").and_then(|p| p.strip_suffix(')')).unwrap_or("");
+        let mut end = 0;
+        for step in path.split('/') {
+            end += step.len();
+            if !step.ends_with(":1") {
+                return &path[..end];
+            }
+            end += 1;
+        }
+        ""
+    }
+}
+
+/// How near placing `p` is to placing `at`: 0 the same, then the placings `at` is inside,
+/// nearest first, then the rest. A body's own cabinet is read before another placing of it.
+fn nearness(at: &str, p: &str) -> usize {
+    if p == at {
+        0
+    } else if p.is_empty() || at.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')) {
+        1 + at.len() - p.len()
+    } else {
+        usize::MAX
+    }
+}
+
+/// The bodies' own names, as `inspect.measure` takes them.
+fn names_of(bodies: &[Named]) -> Vec<&str> {
+    bodies.iter().map(|b| b.name.as_str()).collect()
+}
+
+/// The panels of the open design (hardware left out, by its definition) whose name contains
+/// `wanted`. A body the app gives no definition for is its own.
+fn panel_names(wanted: &str, run: Run) -> Result<Vec<Named>, String> {
     let names = run("inspect.measure", json!({"names_only": true}))?;
-    let mut keep: Vec<String> = Vec::new();
+    let mut keep: Vec<Named> = Vec::new();
     for body in names["bodies"].as_array().into_iter().flatten() {
         let Some(name) = body["name"].as_str() else { continue };
-        if !is_hardware(name) && name.contains(wanted) && !keep.iter().any(|k| k == name) {
-            keep.push(name.to_string());
+        let definition = body["definition"].as_str().filter(|d| !d.is_empty()).unwrap_or(name);
+        if !is_hardware(definition) && name.contains(wanted) && !keep.iter().any(|k| k.name == name) {
+            keep.push(Named { name: name.to_string(), definition: definition.to_string() });
         }
     }
     Ok(keep)
@@ -54,7 +111,7 @@ fn panels(params: &Value, run: Run) -> Result<Value, String> {
     if keep.is_empty() {
         return Ok(json!({"count": 0, "panels": [], "message": "no panels"}));
     }
-    let measured = run("inspect.measure", json!({"bodies": keep}))?;
+    let measured = run("inspect.measure", json!({"bodies": names_of(&keep)}))?;
     let found: Vec<Value> = measured["bodies"]
         .as_array()
         .into_iter()
@@ -75,19 +132,6 @@ fn cut(op: &geom::Op) -> Value {
     }
 }
 
-/// The mesh of a body, finer first: a body with too many triangles for the app is asked again
-/// at a coarser tolerance.
-fn mesh_of(name: &str, tolerance: f64, run: Run) -> Result<Value, String> {
-    let mut last = String::new();
-    for t in [tolerance, tolerance * 10.0, tolerance * 100.0] {
-        match run("model.mesh", json!({"body": name, "tolerance": t.min(5.0)})) {
-            Ok(mesh) => return Ok(mesh),
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
-}
-
 /// The sides of a mesh's box along its own axes.
 fn mesh_size(mesh: &Value) -> [f64; 3] {
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
@@ -101,41 +145,46 @@ fn mesh_size(mesh: &Value) -> [f64; 3] {
     [0, 1, 2].map(|i| (hi[i] - lo[i]).max(0.0))
 }
 
-/// The grain direction and the banded sides of a laid panel, by its name as Woodwork's cut list
-/// reads it. The grain is `(panel side it runs along, must not be turned on the sheet)`; the
-/// banding is `{cabinet, part, sides, note}`. Parts of no cabinet get neither.
+/// The grain direction and the banded sides of a laid panel, by its definition's name as
+/// Woodwork's cut list reads it. The grain is `(panel side it runs along, must not be turned on
+/// the sheet)`; the banding is `{cabinet, part, sides, note}`, the cabinet named as this placing
+/// of it is (`Base (Base:2)`). Parts of no cabinet get neither. `boxes` are named by definition,
+/// the body's own placing first.
 fn grain_and_banding(
-    name: &str,
+    body: &Named,
     material: &Value,
     mesh_size: [f64; 3],
     laid: &geom::Laid,
     boxes: &[role::Body],
     cabinets: &[&str],
-    turn: Option<&role::Turn>,
+    turn: &Turned,
 ) -> ((Value, bool), Value) {
     // Every material is grained (TM, M-020): no part may be turned on the sheet. A part whose
     // grain axis is not known has its grain along its longest side, as laid (x).
     let _ = material;
     let grained = true;
+    let name = body.definition.as_str();
     let Some(plan) = role::plan(name, boxes, cabinets) else {
         let note = "the part is in no cabinet: no banding; grain along its longest side";
         return ((json!("x"), true), json!({"note": note}));
     };
+    let cabinet = format!("{}{}", plan.cabinet, body.suffix());
     // the board's axes in the design's: from its component's placement, else by matching the
     // mesh's sides to the body's box (which cannot tell a turned board's directions)
     let frame = match turn {
-        Some(r) => role::Frame {
+        Turned::Known(r) => role::Frame {
             x: role::turned(r, laid.x_axis),
             y: role::turned(r, laid.y_axis),
             signed: true,
         },
-        None => {
+        Turned::Unknown | Turned::Several => {
             let world = boxes.iter().find(|b| b.name == name).map(|b| [0, 1, 2].map(|i| b.hi[i] - b.lo[i]));
             let Some((perm, signed)) = world.and_then(|w| role::mesh_axes(mesh_size, w)) else {
                 let note = "the mesh's axes could not be matched to the design's: grain along its longest side";
-                return ((json!("x"), true), json!({"cabinet": plan.cabinet, "part": plan.part, "note": note}));
+                return ((json!("x"), true), json!({"cabinet": cabinet, "part": plan.part, "note": note}));
             };
-            role::frame(laid.x_axis, laid.y_axis, perm, signed)
+            // a board placed turned several ways may be turned half round, which its box hides
+            role::frame(laid.x_axis, laid.y_axis, perm, signed && matches!(turn, Turned::Unknown))
         }
     };
     let fallback = role::side_front(&plan.cabinet, boxes, name);
@@ -150,106 +199,122 @@ fn grain_and_banding(
     if grained && along.is_none() {
         notes.push("the grain axis is not square to the board".to_string());
     }
-    let banding = json!({"cabinet": plan.cabinet, "part": plan.part, "sides": sides, "notes": notes});
+    let banding = json!({"cabinet": cabinet, "part": plan.part, "sides": sides, "notes": notes});
     ((json!(grain), grained), banding)
 }
 
-/// Each body's turn in the world, from `component.list`: its component's placement times each
-/// parent's up to the top. A body whose component, or a parent, is placed more than once is
-/// left out.
-fn body_turns<'a>(list: &'a Value) -> HashMap<String, role::Turn> {
-    const ONE: role::Turn = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let comps: Vec<&'a Value> = list["components"].as_array().into_iter().flatten().collect();
-    let by_id: HashMap<i64, &'a Value> = comps.iter().filter_map(|c| Some((c["id"].as_i64()?, *c))).collect();
-    let turn_of = |mut c: &'a Value| -> Option<role::Turn> {
-        let mut r = ONE;
-        for _ in 0..64 {
-            let occ = c["occurrences"].as_array()?;
-            match occ.len() {
-                0 => return Some(r),
-                1 => {}
-                _ => return None,
-            }
-            let m = &occ[0]["transform"];
-            let mut local = ONE;
-            if m.is_array() {
-                // column-major: m[column][row]
-                for (row, line) in local.iter_mut().enumerate() {
-                    for (col, v) in line.iter_mut().enumerate() {
-                        *v = m[col][row].as_f64()?;
-                    }
-                }
-            }
-            r = [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|k| local[i][k] * r[k][j]).sum()));
-            c = by_id.get(&occ[0]["parent"].as_i64()?)?;
+/// A placing in the world: (turn, shift), so a point `p` of the mesh is at `turn · p + shift`.
+type Place = (role::Turn, [f64; 3]);
+
+/// How a board is turned in the design, as `component.list` tells it.
+enum Turned {
+    /// Its turn: world = turn × mesh.
+    Known(role::Turn),
+    /// Not told (no list, or a parent that cannot be followed).
+    Unknown,
+    /// Its component is placed turned more than one way, and which way this board is could not
+    /// be told.
+    Several,
+}
+
+impl Turned {
+    fn known(&self) -> Option<&role::Turn> {
+        match self {
+            Turned::Known(r) => Some(r),
+            _ => None,
         }
-        None
-    };
+    }
+}
+
+/// Every placing of each body in the world, from `component.list`, by its definition: its
+/// component's placement after each parent's up to the top, once for each way down from the
+/// top (a cabinet pasted twice has two). A body whose parents cannot be followed is left out.
+fn body_placings(list: &Value) -> HashMap<String, Vec<Place>> {
+    let comps: Vec<&Value> = list["components"].as_array().into_iter().flatten().collect();
+    let by_id: HashMap<i64, &Value> = comps.iter().filter_map(|c| Some((c["id"].as_i64()?, *c))).collect();
     let mut out = HashMap::new();
     for c in &comps {
         let names: Vec<&str> = c["bodies"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        if names.is_empty() {
-            continue;
-        }
-        if let Some(r) = turn_of(c) {
-            out.extend(names.into_iter().map(|n| (n.to_string(), r)));
+        if let (false, Some(p)) = (names.is_empty(), placings_of(c, &by_id, 64)) {
+            out.extend(names.into_iter().map(|n| (n.to_string(), p.clone())));
         }
     }
     out
 }
 
-/// Each body's placement in the world, from `component.list`: (turn, shift), so a point of its
-/// mesh `p` is at `turn · p + shift`. Left out as `body_turns` leaves them out.
-fn body_places<'a>(list: &'a Value) -> HashMap<String, (role::Turn, [f64; 3])> {
+/// Every placing of component `c` in the world, going at most `depth` parents up. None when a
+/// parent is missing, a transform cannot be read, or there are more than 64.
+fn placings_of(c: &Value, by_id: &HashMap<i64, &Value>, depth: usize) -> Option<Vec<Place>> {
     const ONE: role::Turn = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let comps: Vec<&'a Value> = list["components"].as_array().into_iter().flatten().collect();
-    let by_id: HashMap<i64, &'a Value> = comps.iter().filter_map(|c| Some((c["id"].as_i64()?, *c))).collect();
-    let place_of = |mut c: &'a Value| -> Option<(role::Turn, [f64; 3])> {
-        let (mut r, mut t) = (ONE, [0.0; 3]);
-        for _ in 0..64 {
-            let occ = c["occurrences"].as_array()?;
-            match occ.len() {
-                0 => return Some((r, t)),
-                1 => {}
-                _ => return None,
-            }
-            let m = &occ[0]["transform"];
-            let (mut lr, mut lt) = (ONE, [0.0; 3]);
-            if m.is_array() {
-                for (row, line) in lr.iter_mut().enumerate() {
-                    for (col, v) in line.iter_mut().enumerate() {
-                        *v = m[col][row].as_f64()?;
-                    }
+    let occ = c["occurrences"].as_array()?;
+    if occ.is_empty() {
+        return Some(vec![(ONE, [0.0; 3])]);
+    }
+    let mut out = Vec::new();
+    for o in occ {
+        let m = &o["transform"];
+        let (mut lr, mut lt) = (ONE, [0.0; 3]);
+        if m.is_array() {
+            // column-major: m[column][row]
+            for (row, line) in lr.iter_mut().enumerate() {
+                for (col, v) in line.iter_mut().enumerate() {
+                    *v = m[col][row].as_f64()?;
                 }
-                lt = [0, 1, 2].map(|i| m[3][i].as_f64().unwrap_or(0.0));
             }
-            // the parent's placement after this one's: local first
-            t = [0, 1, 2].map(|i| (0..3).map(|k| lr[i][k] * t[k]).sum::<f64>() + lt[i]);
-            r = [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|k| lr[i][k] * r[k][j]).sum()));
-            c = by_id.get(&occ[0]["parent"].as_i64()?)?;
+            lt = [0, 1, 2].map(|i| m[3][i].as_f64().unwrap_or(0.0));
         }
-        None
-    };
-    let mut out = HashMap::new();
-    for c in &comps {
-        let names: Vec<&str> = c["bodies"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        if let (false, Some(p)) = (names.is_empty(), place_of(c)) {
-            out.extend(names.into_iter().map(|n| (n.to_string(), p)));
+        let parent = by_id.get(&o["parent"].as_i64()?)?;
+        for (r, t) in placings_of(parent, by_id, depth.checked_sub(1)?)? {
+            // this placement first, then the parent's
+            let turn = [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|k| r[i][k] * lr[k][j]).sum()));
+            let shift = [0, 1, 2].map(|i| (0..3).map(|k| r[i][k] * lt[k]).sum::<f64>() + t[i]);
+            out.push((turn, shift));
+        }
+        if out.len() > 64 {
+            return None;
         }
     }
-    out
+    Some(out)
+}
+
+/// A board's turn from its component's placings: theirs when they are all turned the same way,
+/// else the one placing that lays its mesh on its own box (`own`, from `inspect.measure`). Its
+/// name says which placing it is, but not how that placing lies.
+fn turn_of(placings: Option<&Vec<Place>>, mesh: &Value, own: Option<([f64; 3], [f64; 3])>) -> Turned {
+    let Some(places) = placings.filter(|p| !p.is_empty()) else { return Turned::Unknown };
+    let same = |a: &role::Turn, b: &role::Turn| (0..3).all(|i| (0..3).all(|j| (a[i][j] - b[i][j]).abs() < 1e-6));
+    let (first, _) = &places[0];
+    if places.iter().all(|(r, _)| same(r, first)) {
+        return Turned::Known(*first);
+    }
+    let Some((lo, hi)) = own else { return Turned::Several };
+    let pts: Vec<[f64; 3]> = (mesh["positions"].as_array().into_iter().flatten())
+        .filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?]))
+        .collect();
+    let lands = |(r, t): &&Place| {
+        let moved: Vec<[f64; 3]> = pts.iter().map(|&p| role::turned(r, p)).map(|q| [0, 1, 2].map(|i| q[i] + t[i])).collect();
+        let near = |i: usize| {
+            let (a, b) = moved.iter().fold((f64::MAX, f64::MIN), |(a, b), q| (a.min(q[i]), b.max(q[i])));
+            (a - lo[i]).abs() < 1.0 && (b - hi[i]).abs() < 1.0
+        };
+        !moved.is_empty() && (0..3).all(near)
+    };
+    let fits: Vec<&Place> = places.iter().filter(lands).collect();
+    match fits.first() {
+        Some((r, _)) if fits.iter().all(|(q, _)| same(q, r)) => Turned::Known(*r),
+        _ => Turned::Several,
+    }
 }
 
 /// The faces picked to lie up (`up_faces`, selection references `{type: face, body, index}`),
-/// as each picked body's face normal, read with `model.faces`. A pick that is not a flat face,
-/// or names a body twice, says why instead. Only bodies in `keep` are looked at.
-fn up_picks(params: &Value, keep: &[String], run: Run) -> Result<HashMap<String, Result<[f64; 3], String>>, String> {
+/// as each picked body's face normal, read with `model.faces` (by its definition). A pick that
+/// is not a flat face, or names a body twice, says why instead. Only bodies in `keep` are
+/// looked at.
+fn up_picks(params: &Value, keep: &[Named], run: Run) -> Result<HashMap<String, Result<[f64; 3], String>>, String> {
     let mut out: HashMap<String, Result<[f64; 3], String>> = HashMap::new();
     for pick in params["up_faces"].as_array().into_iter().flatten() {
         let Some(body) = pick["body"].as_str() else { continue };
-        if !keep.iter().any(|k| k == body) {
-            continue;
-        }
+        let Some(named) = keep.iter().find(|k| k.name == body) else { continue };
         if out.contains_key(body) {
             out.insert(body.to_string(), Err("more than one face was picked to lie up".into()));
             continue;
@@ -258,7 +323,7 @@ fn up_picks(params: &Value, keep: &[String], run: Run) -> Result<HashMap<String,
             out.insert(body.to_string(), Err("the picked face has no index".into()));
             continue;
         };
-        let faces = run("model.faces", json!({"body": body}))?;
+        let faces = run("model.faces", json!({"body": named.definition}))?;
         let face = faces["faces"].as_array().into_iter().flatten().find(|f| f["index"].as_i64() == Some(index));
         let normal = face.ok_or_else(|| "the picked face is gone".to_string()).and_then(|f| {
             if f["surface_type"].as_str().is_some_and(|t| t != "plane") {
@@ -290,72 +355,99 @@ fn flip_for_pick(up: [f64; 3], normal: [f64; 3], turn: Option<&role::Turn>) -> O
 
 /// Each panel laid flat with what is cut into it: its outline and holes seen from its larger
 /// face (long side along x), then its drill holes and pockets, in mm. A body whose mesh cannot
-/// be read is listed under `failed`, the rest still come.
+/// be read, or is too big for the app to give, is listed under `failed`, the rest still come.
+/// A free-form body too detailed for the tolerance asked is meshed coarser, with a warning.
 fn layflat(params: &Value, run: Run) -> Result<Value, String> {
     let keep = panel_names(params["match"].as_str().unwrap_or_default(), run)?;
     let tolerance = params["tolerance"].as_f64().unwrap_or(0.05);
     let face_up = params["face_up"].as_str().unwrap_or("auto");
-    // one run may send 256 commands: the two lists, a mesh each and a face list per picked body
+    // one run may send 256 commands: the lists, a mesh per body (the placings of one body share
+    // it; a free-form body's coarse one too) and a face list per picked body
     let picked_bodies = (params["up_faces"].as_array().into_iter().flatten())
         .filter_map(|p| p["body"].as_str())
-        .filter(|b| keep.iter().any(|k| k == b))
+        .filter(|b| keep.iter().any(|k| k.name == *b))
         .collect::<std::collections::HashSet<_>>()
         .len();
-    if keep.len() + picked_bodies > 240 {
-        return Err(format!(
-            "{} panels are more than one run can read (240): narrow it with Name contains",
-            keep.len()
-        ));
-    }
     // the boxes of every panel, not only the picked: a cabinet's back and side say which way
     // its width and its front run
     let every = panel_names("", run)?;
     let measured = if keep.is_empty() {
         json!({"bodies": []})
     } else {
-        run("inspect.measure", json!({"bodies": every}))?
+        run("inspect.measure", json!({"bodies": names_of(&every)}))?
     };
-    let boxes: Vec<role::Body> = measured["bodies"]
+    // each panel as measured: its faces say how its mesh is read
+    let body_of = |name: &str| (measured["bodies"].as_array().into_iter().flatten()).find(|b| b["name"] == name).unwrap_or(&Value::Null);
+    // one mesh read per definition, however many placings it has
+    let mut seen = std::collections::HashSet::new();
+    let calls: usize = (keep.iter())
+        .filter(|k| seen.insert(k.definition.as_str()))
+        .map(|k| mesh::calls(body_of(&k.name), tolerance))
+        .sum();
+    if calls + picked_bodies > 240 {
+        return Err(format!(
+            "{} panels need {} app commands, more than one run can send (240): narrow it with Name contains",
+            keep.len(),
+            calls + picked_bodies
+        ));
+    }
+    // each box named by its body's definition, as the naming rules read it, with the body
+    let boxes: Vec<(role::Body, &Named)> = measured["bodies"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|b| {
+            let named = every.iter().find(|n| b["name"] == n.name.as_str())?;
             let corner = |k: &str| -> Option<[f64; 3]> {
                 Some([0, 1, 2].map(|i| b["bbox"][k][i].as_f64().unwrap_or(f64::NAN)))
                     .filter(|c| c.iter().all(|v| v.is_finite()))
             };
-            Some(role::Body { name: b["name"].as_str()?, lo: corner("min")?, hi: corner("max")? })
+            Some((role::Body { name: &named.definition, lo: corner("min")?, hi: corner("max")? }, named))
         })
         .collect();
-    let cabinets = role::cabinet_names(&boxes);
+    let cabinets = role::cabinet_names(&boxes.iter().map(|b| b.0).collect::<Vec<_>>());
+    // the boxes the naming rules read for a body: its own placing's first, so a cabinet pasted
+    // twice reads its own back and sides
+    let boxes_for = |body: &Named| -> Vec<role::Body> {
+        let mut near: Vec<&(role::Body, &Named)> = boxes.iter().collect();
+        near.sort_by_key(|(_, n)| nearness(body.placing(), n.placing()));
+        near.into_iter().map(|b| b.0).collect()
+    };
+    let own_box = |name: &str| boxes.iter().find(|(_, n)| n.name == name).map(|(b, _)| (b.lo, b.hi));
     // how each cabinet is turned in the design; without it a turned cabinet's fronts are unknown
     let list = if keep.is_empty() {
         Value::Null
     } else {
         run("component.list", json!({"compact": true, "bodies": true})).unwrap_or(Value::Null)
     };
-    let turns = body_turns(&list);
-    let places = body_places(&list);
+    let placings = body_placings(&list);
     let picks = up_picks(params, &keep, run)?;
     let material = |name: &str| {
         (measured["bodies"].as_array().into_iter().flatten())
             .find(|b| b["name"] == name)
             .map_or(Value::Null, |b| b["material"].clone())
     };
+    let mut meshes: HashMap<&str, Result<(Value, Option<String>), String>> = HashMap::new();
     let (mut done, mut failed) = (Vec::new(), Vec::new());
-    for name in &keep {
-        let laid = mesh_of(name, tolerance, run).and_then(|mesh| {
-            let size = mesh_size(&mesh);
-            geom::lay(&mesh).map(|l| (l, size, mesh))
+    for body in &keep {
+        let name = body.name.as_str();
+        let read = meshes.entry(&body.definition).or_insert_with(|| mesh::read(&body.definition, body_of(name), tolerance, run));
+        let laid = read.as_ref().map_err(String::clone).and_then(|(mesh, note)| {
+            let size = mesh_size(mesh);
+            geom::lay(mesh).map(|l| (l, size, mesh, note.clone()))
         });
         match laid {
-            Ok((mut l, mesh_size, mesh)) => {
+            Ok((mut l, mesh_size, mesh, note)) => {
+                l.warnings.extend(note);
+                let turn = turn_of(placings.get(&body.definition), mesh, own_box(name));
                 let (top, back) = geom::faces_used(&l);
                 // which face goes up: the one picked, else the one most of the drilling opens on
-                let picked = match picks.get(name.as_str()) {
+                let picked = match picks.get(name) {
                     None => None,
                     Some(Ok(normal)) => {
-                        let flip = flip_for_pick(l.up, *normal, turns.get(name.as_str()));
+                        // the face was read on the definition, the placing named as it is: its turn
+                        let named = turn_of(placings.get(&body.definition), mesh, own_box(&body.definition));
+                        let flip = flip_for_pick(l.up, *normal, named.known());
                         if flip.is_none() {
                             l.warnings.push("the face picked to lie up is an edge, not the board's face or back: Face up was used".into());
                         }
@@ -380,14 +472,14 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                     geom::flip(&mut l);
                 }
                 let under = if flipped { top } else { back };
-                let (grain, banding) = grain_and_banding(name, &material(name), mesh_size, &l, &boxes, &cabinets, turns.get(name.as_str()));
+                let (grain, banding) = grain_and_banding(body, &material(name), mesh_size, &l, &boxes_for(body), &cabinets, &turn);
                 done.push(json!({
-                    "name": name, "material": material(name), "thickness": l.flat.thickness,
+                    "name": name, "definition": body.definition, "material": material(name), "thickness": l.flat.thickness,
                     "size": l.flat.size, "outline": l.flat.outline, "holes": l.flat.holes,
                     "flipped": flipped, "up_picked": picked.is_some(), "other_side_cuts": under,
                     "grain": grain.0, "no_turn": grain.1, "banding": banding,
                     "ops": l.ops.iter().map(cut).collect::<Vec<_>>(), "warnings": l.warnings,
-                    "frame": model::frame(&mesh, &l), "place": places.get(name.as_str()).map(|(r, t)| json!({"turn": r, "shift": t})),
+                    "frame": model::frame(mesh, &l),
                 }));
             }
             Err(reason) => failed.push(json!({"name": name, "reason": reason})),
@@ -403,17 +495,13 @@ pub type Write<'a> = &'a mut dyn FnMut(&str, &[u8]) -> Result<(), String>;
 /// The `cix` entry: what the chosen post makes (by default a CIX per sheet or panel), the shop
 /// paperwork and `report.txt`, written straight into the output folder, each name led by the
 /// job's (`Job_`), or as one zip with `zip`. Tooling comes from `tooling.json` in that folder when
-/// it is there, else the form; `save_tooling` writes the form's tooling to that file.
+/// it is there, else the form; `save_tooling` writes the form's tooling to that file. A nest whose
+/// parts are closer than the router is wide is refused and nothing is written (`post::files`).
 pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) -> Result<Value, String> {
-    let post = post::by_id(params["post"].as_str().unwrap_or(""))?;
+    let post = post::by_id(params["post"].as_str().unwrap_or(""), params)?;
+    let post = post.as_ref();
     let (tools, source) = tooling::resolve(params, read)?;
-    let tooling_note = match &source {
-        tooling::Source::Form => "Tooling from the form:\n".to_string(),
-        tooling::Source::File(f) => format!("Tooling from {f} (the form's tool fields were not used):\n"),
-        tooling::Source::Saved(f) => format!("Tooling from the form, saved to {f}:\n"),
-    } + &tools.summary()
-        + "\n";
-    let files = post::files(params, run, post, &tools, &tooling_note)?;
+    let files = post::files(params, run, post, &tools, &source)?;
     let job = params["job"].as_str().unwrap_or("").trim();
     let prefix = if job.is_empty() { String::new() } else { format!("{}_", cix::file_stem(job)) };
     let mut files: Vec<(String, Vec<u8>)> = files.into_iter().map(|(name, bytes)| (format!("{prefix}{name}"), bytes)).collect();
@@ -553,11 +641,218 @@ mod tests {
             {"id": 363, "bodies": ["Return Side L"], "occurrences": [{"id": 364, "parent": 0,
              "transform": [[0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [2290.0, -995.0, 0.0, 1.0]]}]},
             {"id": 5, "bodies": ["Twice"], "occurrences": [{"id": 6, "parent": 0}, {"id": 7, "parent": 0}]}]});
-        let t = body_turns(&list);
-        assert_eq!(t["Base Side L"], [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        let p = body_placings(&list);
+        assert_eq!(p["Base Side L"], vec![([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0; 3])]);
         // local x runs along world -y
-        assert_eq!(role::turned(&t["Return Side L"], [1.0, 0.0, 0.0]), [0.0, -1.0, 0.0]);
-        assert!(!t.contains_key("Twice"));
+        assert_eq!(role::turned(&p["Return Side L"][0].0, [1.0, 0.0, 0.0]), [0.0, -1.0, 0.0]);
+        assert_eq!(p["Return Side L"][0].1, [2290.0, -995.0, 0.0]);
+        // a component placed twice has a placing each
+        assert_eq!(p["Twice"].len(), 2);
+    }
+
+    #[test]
+    fn a_board_placed_turned_two_ways_takes_the_placing_its_box_fits() {
+        const ONE: role::Turn = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        // a side 18 × 500 × 700 at the component's origin; the copy turned half round about z
+        // and moved 2000 along x, so it lies from (1982, -500) to (2000, 0)
+        let mesh = json!({"positions": [[0, 0, 0], [18, 500, 700]]});
+        let half: role::Turn = [[-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]];
+        let two = vec![(ONE, [0.0; 3]), (half, [2000.0, 0.0, 0.0])];
+        let copy = ([1982.0, -500.0, 0.0], [2000.0, 0.0, 700.0]);
+        assert_eq!(turn_of(Some(&two), &mesh, Some(copy)).known(), Some(&half));
+        assert_eq!(turn_of(Some(&two), &mesh, Some(([0.0; 3], [18.0, 500.0, 700.0]))).known(), Some(&ONE));
+        // its box fits neither, or there is no box: not told
+        assert!(matches!(turn_of(Some(&two), &mesh, Some(([5.0; 3], [9.0; 3]))), Turned::Several));
+        assert!(matches!(turn_of(Some(&two), &mesh, None), Turned::Several));
+        // placings all turned the same way need no box; none at all is unknown
+        let moved = vec![(half, [0.0; 3]), (half, [3000.0, 0.0, 0.0])];
+        assert_eq!(turn_of(Some(&moved), &mesh, None).known(), Some(&half));
+        assert!(matches!(turn_of(None, &mesh, None), Turned::Unknown));
+    }
+
+    #[test]
+    fn a_placing_is_named_by_its_first_component_not_placed_first() {
+        let named = |name: &str, definition: &str| Named { name: name.into(), definition: definition.into() };
+        assert_eq!(named("Base Side L", "Base Side L").placing(), "");
+        assert_eq!(named("Base Side L (Base:2)", "Base Side L").placing(), "Base:2");
+        assert_eq!(named("Base Door L (Base:2/Base Door L:1)", "Base Door L").placing(), "Base:2");
+        assert_eq!(named("Base Shelf (Base:1/Shelf:2)", "Base Shelf").placing(), "Base:1/Shelf:2");
+        assert_eq!(named("Base Side L (Base:11)", "Base Side L").suffix(), " (Base:11)");
+        // a cabinet's own placing first, then the placings it is inside, then the rest
+        assert_eq!(nearness("Base:2", "Base:2"), 0);
+        assert!(nearness("Base:2/Shelf:2", "Base:2") < nearness("Base:2/Shelf:2", ""));
+        assert!(nearness("Base:2", "") < nearness("Base:2", "Base:3"));
+        assert_eq!(nearness("", "Base:2"), usize::MAX);
+    }
+
+    /// A box's mesh, as `model.mesh` gives it.
+    fn box_mesh(lo: [f64; 3], hi: [f64; 3]) -> Value {
+        let at = |i: usize, far: bool| if far { hi[i] } else { lo[i] };
+        let corners: Vec<Value> = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]
+            .iter()
+            .map(|&(x, y, z)| json!([at(0, x == 1), at(1, y == 1), at(2, z == 1)]))
+            .collect();
+        json!({"positions": corners, "triangles": [[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7],
+                                                   [0,3,2],[0,2,1],[4,5,6],[4,6,7]]})
+    }
+
+    /// A cabinet (a side and a back, 18 and 6 thick, its front toward +y) and its copy pasted with
+    /// Paste (Instance) 1000 along x, or with `half_round` turned half round about z and moved 2000
+    /// along x (its front toward -y), with a hinge in the copy's door. Like SolidCraft, the app
+    /// meshes a body only by its definition and answers any other name with "unknown body". Every
+    /// command goes into `sent`.
+    fn two_cabinets(sent: &mut Vec<(String, Value)>, half_round: bool) -> impl FnMut(&str, Value) -> Result<Value, String> + '_ {
+        let local = |definition: &str| match definition {
+            "Base Side L" => Some(([0.0, 0.0, 0.0], [18.0, 500.0, 700.0])),
+            "Base Back" => Some(([18.0, 0.0, 0.0], [582.0, 6.0, 700.0])),
+            _ => None,
+        };
+        move |command: &str, args: Value| {
+            sent.push((command.to_string(), args.clone()));
+            match command {
+                "inspect.measure" if args["names_only"] == true => Ok(json!({"bodies": [
+                    {"name": "Base Side L", "definition": "Base Side L"},
+                    {"name": "Base Back", "definition": "Base Back"},
+                    {"name": "Base Side L (Base:2)", "definition": "Base Side L"},
+                    {"name": "Base Back (Base:2)", "definition": "Base Back"},
+                    {"name": "HW hinge (Base:2/Base Door L:1/HW hinge:2)", "definition": "HW hinge"}]})),
+                "inspect.measure" => {
+                    let bodies: Vec<Value> = (args["bodies"].as_array().unwrap().iter().map(|n| {
+                        let name = n.as_str().unwrap();
+                        let copy = name.ends_with(" (Base:2)");
+                        let (lo, hi) = local(name.trim_end_matches(" (Base:2)")).expect("only panels are measured");
+                        let (lo, hi) = match (copy, half_round) {
+                            (false, _) => (lo, hi),
+                            (true, false) => ([lo[0] + 1000.0, lo[1], lo[2]], [hi[0] + 1000.0, hi[1], hi[2]]),
+                            (true, true) => ([2000.0 - hi[0], -hi[1], lo[2]], [2000.0 - lo[0], -lo[1], hi[2]]),
+                        };
+                        json!({"name": name, "material": "Birch plywood", "bbox": {"min": lo, "max": hi}})
+                    }))
+                    .collect();
+                    Ok(json!({"bodies": bodies}))
+                }
+                "model.mesh" => match args["body"].as_str().and_then(local) {
+                    Some((lo, hi)) => Ok(box_mesh(lo, hi)),
+                    None => Err("invalid parameters for model.mesh: unknown body".to_string()),
+                },
+                "component.list" => Ok(json!({"components": [
+                    {"id": 0, "bodies": [], "occurrences": []},
+                    {"id": 1, "bodies": ["Base Side L", "Base Back"], "occurrences": [
+                        {"id": 2, "parent": 0},
+                        {"id": 3, "parent": 0, "transform": if half_round {
+                            json!([[-1.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [2000.0, 0.0, 0.0, 1.0]])
+                        } else {
+                            json!([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [1000.0, 0.0, 0.0, 1.0]])
+                        }}]},
+                    {"id": 4, "bodies": ["HW hinge"], "occurrences": [{"id": 5, "parent": 1}, {"id": 6, "parent": 1}]}]})),
+                // the side's outer face, as the definition (the first placing) has it
+                "model.faces" => Ok(json!({"faces": [{"index": 1, "surface_type": "plane", "plane_normal": [-1.0, 0.0, 0.0]}]})),
+                _ => Ok(json!({})),
+            }
+        }
+    }
+
+    /// Whether a command named a body by a placing's own name where the app knows only
+    /// definitions, or named the hardware at all.
+    fn a_command_would_fail(sent: &[(String, Value)]) -> bool {
+        sent.iter().any(|(c, a)| match c.as_str() {
+            "model.mesh" | "model.faces" => a["body"].as_str().is_some_and(|b| b.contains(" (")),
+            "solid.move" => a["bodies"].to_string().contains(" ("),
+            _ => a.to_string().contains("HW hinge"),
+        })
+    }
+
+    #[test]
+    fn a_cabinet_pasted_twice_lays_flat_as_two_cabinets() {
+        let mut sent = Vec::new();
+        let out = execute("layflat", &json!({"match": "Side"}), &mut two_cabinets(&mut sent, false)).unwrap();
+        assert!(!a_command_would_fail(&sent), "{sent:?}");
+        // one mesh for both placings of the side
+        assert_eq!(sent.iter().filter(|(c, _)| c == "model.mesh").count(), 1);
+        assert_eq!(out["failed"], json!([]));
+        let names: Vec<&str> = out["panels"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Base Side L", "Base Side L (Base:2)"]);
+        let (first, copy) = (&out["panels"][0], &out["panels"][1]);
+        assert_eq!(copy["definition"], "Base Side L");
+        // the copy's side is a cabinet's side as the first is: banded on its front, grain up
+        assert_eq!(copy["banding"]["part"], "Side L");
+        assert_eq!(copy["banding"]["cabinet"], "Base (Base:2)");
+        assert_eq!(first["banding"]["cabinet"], "Base");
+        assert_eq!(copy["banding"]["sides"].as_array().unwrap().len(), 1);
+        assert_eq!(copy["banding"]["sides"], first["banding"]["sides"]);
+        assert_eq!((copy["grain"].clone(), copy["no_turn"].clone()), (json!("x"), json!(true)));
+    }
+
+    #[test]
+    fn a_cabinet_pasted_turned_half_round_is_banded_on_its_own_front() {
+        let mut sent = Vec::new();
+        let out = execute("layflat", &json!({"match": "Side"}), &mut two_cabinets(&mut sent, true)).unwrap();
+        assert!(!a_command_would_fail(&sent), "{sent:?}");
+        let (first, copy) = (&out["panels"][0], &out["panels"][1]);
+        assert_eq!(copy["name"], "Base Side L (Base:2)");
+        // the same edge of the same board is each cabinet's front, though they face apart
+        assert_eq!(first["banding"]["sides"].as_array().unwrap().len(), 1);
+        assert_eq!(copy["banding"]["sides"], first["banding"]["sides"]);
+        assert_eq!(copy["banding"]["notes"], json!([]));
+    }
+
+    #[test]
+    fn a_face_picked_on_either_placing_is_the_same_face() {
+        let mut sent = Vec::new();
+        let pick = |body: &str| json!({"type": "face", "body": body, "index": 1});
+        let params = json!({"match": "Side", "up_faces": [pick("Base Side L"), pick("Base Side L (Base:2)")]});
+        let out = execute("layflat", &params, &mut two_cabinets(&mut sent, true)).unwrap();
+        assert!(!a_command_would_fail(&sent), "{sent:?}");
+        let (first, copy) = (&out["panels"][0], &out["panels"][1]);
+        assert_eq!((first["up_picked"].clone(), copy["up_picked"].clone()), (json!(true), json!(true)));
+        assert_eq!(first["flipped"], copy["flipped"]);
+    }
+
+    #[test]
+    fn a_cabinet_pasted_twice_nests_and_writes_both() {
+        let mut sent = Vec::new();
+        let out = execute("nest", &json!({"match": ""}), &mut two_cabinets(&mut sent, false)).unwrap();
+        assert!(!a_command_would_fail(&sent), "{sent:?}");
+        let mut ids: Vec<&str> = (out["sheets"].as_array().unwrap().iter())
+            .flat_map(|s| s["parts"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()))
+            .collect();
+        ids.sort();
+        assert_eq!(ids, ["Base Back", "Base Back (Base:2)", "Base Side L", "Base Side L (Base:2)"]);
+        // the cix entry: each placing in the report and on its own label
+        let mut sent = Vec::new();
+        let (mut report, mut labels) = (String::new(), String::new());
+        let mut write = |path: &str, data: &[u8]| {
+            match path {
+                "report.txt" => report = String::from_utf8_lossy(data).into_owned(),
+                "labels.html" => labels = String::from_utf8_lossy(data).into_owned(),
+                _ => {}
+            }
+            Ok(())
+        };
+        write_cix(&json!({"match": ""}), &mut two_cabinets(&mut sent, false), &mut no_file(), &mut write).unwrap();
+        assert!(!a_command_would_fail(&sent), "{sent:?}");
+        assert!(report.contains("Base Side L (Base:2)") && report.contains("Base Back (Base:2)"), "{report}");
+        assert_eq!(labels.matches("class=\"label\"").count(), 4);
+        assert!(labels.contains("<div class=\"cab\">Base (Base:2)</div>"));
+    }
+
+    #[test]
+    fn a_cabinet_pasted_twice_is_copied_into_the_model_from_its_definition() {
+        let mut sent = Vec::new();
+        let out = model::entry(&json!({"match": "Side"}), &mut two_cabinets(&mut sent, false)).unwrap();
+        assert!(!a_command_would_fail(&sent), "{sent:?}");
+        let moves: Vec<&Value> = sent.iter().filter(|(c, _)| c == "solid.move").map(|(_, a)| a).collect();
+        assert_eq!(moves.len(), 2, "{out}");
+        let copy = moves.iter().find(|a| a["body_name"].as_str().unwrap().ends_with(" Base Side L (Base:2)")).unwrap();
+        assert_eq!(copy["bodies"], json!(["Base Side L"]));
+        assert!(copy["body_name"].as_str().unwrap().starts_with("NEST S01 "));
+    }
+
+    #[test]
+    fn a_name_with_no_definition_is_its_own() {
+        let mut run = |_: &str, _: Value| Ok(json!({"bodies": [{"name": "Top"}, {"name": "Shelf", "definition": ""}, {"name": "HW screw"}]}));
+        let names = panel_names("", &mut run).unwrap();
+        assert_eq!(names.iter().map(|n| (n.name.as_str(), n.definition.as_str())).collect::<Vec<_>>(), [("Top", "Top"), ("Shelf", "Shelf")]);
     }
 
     /// A 600 x 300 x 18 board lying in z, and `model.faces` answering with `normal` for face 4.
@@ -619,6 +914,96 @@ mod tests {
         assert!(out["message"].as_str().unwrap().contains("0 PROGRAM files"));
         let mut write = |_: &str, _: &[u8]| Ok(());
         assert!(write_cix(&json!({"post": "fanuc"}), &mut run, &mut no_file(), &mut write).unwrap_err().contains("unknown post"));
+    }
+
+    #[test]
+    fn post_gcode_writes_an_nc_per_sheet_and_no_worklist() {
+        let mut run = board_with_face([0.0, 0.0, 1.0]);
+        let mut wrote: Vec<(String, String)> = Vec::new();
+        let mut write = |path: &str, data: &[u8]| {
+            wrote.push((path.to_string(), String::from_utf8_lossy(data).into_owned()));
+            Ok(())
+        };
+        let params = json!({"match": "Side", "post": "gcode", "router_dia": 6.35, "spacing": 6.35, "gcode_units": "inch"});
+        let out = write_cix(&params, &mut run, &mut no_file(), &mut write).unwrap();
+        let nc: Vec<&(String, String)> = wrote.iter().filter(|(n, _)| n.ends_with(".nc")).collect();
+        assert_eq!(nc.len(), 1, "{wrote:?}");
+        assert!(nc[0].1.contains("G20") && nc[0].1.trim_end().ends_with("M30"));
+        assert!(!wrote.iter().any(|(n, _)| n.ends_with(".bwkl") || n.ends_with(".cix")));
+        let report = &wrote.iter().find(|(n, _)| n == "report.txt").unwrap().1;
+        assert!(report.starts_with("G-code export"), "{report}");
+        assert!(out["message"].as_str().unwrap().contains("1 NC files"));
+        let mut write = |_: &str, _: &[u8]| Ok(());
+        assert!(write_cix(&json!({"post": "gcode", "gcode_units": "cubits"}), &mut run, &mut no_file(), &mut write).unwrap_err().contains("mm or inch"));
+    }
+
+    /// `write_cix` over two 600 x 300 boards with `form`, and `file` as tooling.json when given:
+    /// its result and the files it wrote, as (name, text).
+    fn cix_run(form: Value, file: Option<Value>) -> (Result<Value, String>, Vec<(String, String)>) {
+        let mut run = board_with_face([0.0, 0.0, 1.0]);
+        let bytes = file.map(|t| serde_json::to_vec(&t).unwrap());
+        let mut read = |path: &str| Ok(if path == tooling::FILE { bytes.clone() } else { None });
+        let mut wrote = Vec::new();
+        let mut write = |path: &str, data: &[u8]| {
+            wrote.push((path.to_string(), String::from_utf8_lossy(data).into_owned()));
+            Ok(())
+        };
+        let out = write_cix(&form, &mut run, &mut read, &mut write);
+        (out, wrote)
+    }
+
+    fn report_of(wrote: &[(String, String)]) -> &str {
+        &wrote.iter().find(|(n, _)| n == "report.txt").expect("report.txt written").1
+    }
+
+    #[test]
+    fn spacing_narrower_than_the_router_is_refused() {
+        // parts 6 apart, outlines routed outside the line with a 19.05 router: each cut would
+        // reach 13 mm into the next part
+        let (out, wrote) = cix_run(json!({"spacing": 6.0, "router_dia": 19.05, "router_tool": "R19"}), None);
+        assert_eq!(
+            out.unwrap_err(),
+            "Part spacing 6 mm is narrower than the 19.05 mm router (from the form): each outline would cut \
+             into the part beside it. Set Part spacing to at least 19.05 mm."
+        );
+        assert!(wrote.is_empty(), "nothing is written: {wrote:?}");
+    }
+
+    #[test]
+    fn spacing_equal_to_the_router_passes_and_is_reported() {
+        let (out, wrote) = cix_run(json!({"spacing": 19.05, "router_dia": 19.05, "router_tool": "R19"}), None);
+        out.unwrap();
+        assert!(wrote.iter().any(|(n, _)| n.ends_with(".cix")));
+        assert!(report_of(&wrote).contains("Tooling from the form:\n  router R19 Ø19.05\n  part spacing 19.05 mm\n"), "{}", report_of(&wrote));
+        // a hair under is rounding, not a gap
+        let (out, _) = cix_run(json!({"spacing": 19.045, "router_dia": 19.05}), None);
+        out.unwrap();
+    }
+
+    #[test]
+    fn a_router_from_the_tooling_file_is_named() {
+        // the form's spacing and router agree; the file's router, which the form does not show, is wider
+        let file = json!({"router": {"name": "R19", "dia": 19.05}});
+        let (out, wrote) = cix_run(json!({"router_dia": 12.7}), Some(file));
+        let e = out.unwrap_err();
+        assert!(e.starts_with("Part spacing 12.7 mm is narrower than the 19.05 mm router (from tooling.json)"), "{e}");
+        assert!(wrote.is_empty());
+    }
+
+    #[test]
+    fn paperwork_only_is_not_refused_but_the_report_says() {
+        let (out, wrote) = cix_run(json!({"spacing": 6.0, "router_dia": 19.05, "post": "none"}), None);
+        out.unwrap();
+        assert!(report_of(&wrote).contains("  part spacing 6 mm, narrower than the router"), "{}", report_of(&wrote));
+    }
+
+    #[test]
+    fn a_panel_per_program_is_not_refused() {
+        // nothing is nested: each panel is its own program
+        let (out, wrote) = cix_run(json!({"spacing": 6.0, "router_dia": 19.05, "layout": "panels"}), None);
+        out.unwrap();
+        assert!(wrote.iter().any(|(n, _)| n.ends_with(".cix")));
+        assert!(!report_of(&wrote).contains("part spacing"));
     }
 
     fn board_with_face(normal: [f64; 3]) -> impl FnMut(&str, Value) -> Result<Value, String> {

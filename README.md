@@ -22,9 +22,11 @@ Everything is under **Plugins › Layflat Nest**, and in one **Layflat** dropdow
 | **Lay panels flat** | Lays each board flat and reads its holes, grooves, pockets and mitred ends. |
 | **Nest panels on sheets** | Groups boards by material and thickness and nests them on sheets. |
 | **Nest parts onto sheets in the model** | Draws each sheet below the model, with a copy of every part where it will be cut. |
-| **Write CIX files** | Writes one Biesse CIX per sheet, a worklist, nest sheets, labels and a report. |
+| **Write CIX files** | Writes one Biesse CIX (or plain G-code) program per sheet, a worklist, nest sheets, labels and a report. |
 
-Bodies named `HW ...` (hardware), Woodwork face frame parts (`... Face frame ...`, which are solid wood for the saw) and the plugin's own nest copies (`NEST ...`) are always left out.
+Some bodies are never boards for the router, so they are always left out: Woodwork's hardware (hinges and slides `HW ...`, joint fasteners `... fastener`, shelf clips `... clip`, pilaster strips `... pilaster front (684 mm)`), aluminium door bars (`... alu stile L`), glass (`... glass`), legs and casters (`... Leg 1`, `... Caster 1`), face frame parts (`... Face frame ...`, which are solid wood for the saw), their copies (`... clip (2)`), and the plugin's own nest copies (`NEST ...`). The names follow Woodwork 0.8.0 and its branches that `src/woodwork.rs` names.
+
+A cabinet pasted with **Paste (Instance)** works like any other. Each placing's boards are parts of their own, under the names SolidCraft gives them (`Base Side L (Base:2)`), with their own grain and banding, and their labels name the cabinet `Base (Base:2)`. Section body leaves a second placing's bodies uncut and says so.
 
 ![Section body: a sculpted bench top with three section lines drawn over it (an S-curve, a straight line and an arc), and the four boards it is cut into](docs/images/section-body.png)
 
@@ -60,7 +62,7 @@ The plugin tries to fail safe rather than cut something wrong:
 
 ## Install
 
-Install `layflat-nest-0.2.1.zip` from the SolidCraft Workshop or from a release. It works best with [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) installed too: Layflat reads grain and edge banding from Woodwork's part names, and leaves out its hardware and face frame parts. Woodwork isn't required. When it asks, choose an **output** folder: that is where **Write CIX files** writes. You can change it later in Preferences › Plugins.
+Install `layflat-nest-0.3.0.zip` from the SolidCraft Workshop or from a release. It works best with [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) installed too: Layflat reads grain and edge banding from Woodwork's part names, and leaves out its hardware, glass, legs and face frame parts. Woodwork isn't required. When it asks, choose an **output** folder: that is where **Write CIX files** writes. You can change it later in Preferences › Plugins.
 
 ## Inputs
 
@@ -86,7 +88,7 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`, ..
 - `sheet_length`, default 2438.4 (8 ft): the sheet's side along its grain.
 - `sheet_width`, default 1219.2 (4 ft).
 - `margin`, default 10: kept clear at every edge.
-- `spacing`, default 12.7: the gap between parts. Use your router's diameter.
+- `spacing`, default 12.7: the gap between parts. Use your router's diameter or more: **Write CIX files** refuses less.
 - `rotate`, default on: parts with no locked grain may turn 90°.
 - `true_shape`, default on: also nest groups with shaped parts by their outlines. Off nests every part by its box.
 
@@ -96,7 +98,7 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`, ..
 The command refuses to run while an earlier nest is still in the design: delete the `NEST` bodies and sketches first. One run can send at most 256 app commands; each sheet takes 4 and each part 1.
 
 **Write CIX files** (`cix`): the nest inputs, plus
-- `post`, default `biesse-cix`: what the files are for. `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist; `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way.
+- `post`, default `biesse-cix`: what the files are for. `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist; `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way; `gcode` writes plain G-code for hobby and small-shop routers (see **G-code post** below).
 - `router_tool`, default empty: the main router's name (TNM) in your tool table. Empty leaves TNM out, so set it before you run anything.
 - `router_dia`, default 12.7: the main router's diameter.
 - `groove_tools`, default empty: smaller routers for grooves, as `NAME:DIA` (for example `T6:6.35`), comma separated. A groove narrower than the main router and every named one is left out and listed as `NOT CUT`.
@@ -114,6 +116,20 @@ The command refuses to run while an earlier nest is still in the design: delete 
 - `units`, default `in`: units for the paperwork, `in` (to 1/32) or `mm`. The CIX files are always in mm.
 - `label_width`, `label_height`, default 2 × 2 in.
 
+### G-code post
+
+With `post` set to `gcode`, **Write CIX files** writes one `.nc` program per sheet (or per panel) in plain G0/G1/G2/G3, for routers such as a Onefinity (Buildbotics or Masso controller), a Masso-driven machine or a GRBL one. It is new and has not cut parts yet: air-cut a program first (Z0 set well above the stock) and look at it in a G-code viewer.
+
+- X0 Y0 is the sheet's corner, X along its length; Z0 is the top of the stock, or the spoilboard with `gcode_z_zero` `bed`. Set **Sheet length** and **Sheet width** to what your machine can cut.
+- The tool offset is in the path (no G41/G42): outlines run outside the parts, cut-outs and pocket walls inside. A notch, slot or groove narrower than the router is left out and listed as `NOT CUT`.
+- On each sheet: holes smaller than the router are drilled first, a drill per size after `M6 Tn` (or `M0`, or not at all, with `gcode_drills`); then the router mills larger holes, clears grooves and pockets, cuts the cut-outs, and cuts every outline last with tabs.
+- Set **Router diameter** to your bit and **Part spacing** to at least that. The router plunges straight down, so it must be centre cutting.
+- Mitred ends (V cuts), edge bores and cuts on the underside are not written; they are listed in `report.txt`.
+
+Its fields (all in mm, feeds in mm/min): `gcode_units` (`mm` or `inch`, for the program only), `gcode_z_zero`, `gcode_feed` (2500), `gcode_plunge_feed` (600), `gcode_rpm` (18000; 0 writes no M3), `gcode_pass_depth` (5), `gcode_cut_below` (0.5 into the spoilboard), `gcode_safe_z` (10), `gcode_stepover` (40 % of the router), `gcode_direction` (`climb` or `conventional`), `gcode_tabs` (4 a part, fewer on small parts, up to 2 in a cut-out; 0 for none), `gcode_tab_length` (10), `gcode_tab_height` (3), `gcode_drills` (`m6`, `m0` or `skip`).
+
+Outlines are routed outside the line, so parts on a sheet must be at least the router's diameter apart. When the files are nested sheets (the default) and the post writes programs, the run refuses a `spacing` narrower than the router, whether its size came from the form or the tooling file, and writes nothing: each outline would cut into the part beside it. Equal is fine: neighbouring parts then share one cut. `report.txt` lists the spacing under the tooling. With `post` `none` the run goes ahead and `report.txt` says the spacing is narrower than the router.
+
 It is an `edit` command only because SolidCraft does not let read-only commands write files. It changes nothing in the design.
 
 ### Tooling file
@@ -129,7 +145,7 @@ Type your tools into the form once and run with **Save tooling** on, or write th
 }
 ```
 
-`report.txt` says which tooling each run used. The output folder is asked for with read access as well as write so the plugin can read this file.
+`report.txt` says which tooling each run used, and the part spacing. The output folder is asked for with read access as well as write so the plugin can read this file.
 
 ## Known limitations
 
@@ -150,6 +166,8 @@ Type your tools into the form once and run with **Save tooling** on, or write th
 **Laying flat**
 - When only one face of a drawer side has a groove, `auto` puts the groove side up and warns. Use `face_up` or **Faces up** if you want the other side.
 - Grain and edge banding are taken from Woodwork's part names. Bodies from elsewhere get their grain along their longest side and no banding.
+- A cabinet pasted as an instance and turned another way from the first is told apart by where its boards lie. Where that can't be told, its front edges are left unbanded rather than banded on the wrong edge.
+- SolidCraft limits how big a mesh a plugin may read. Very detailed curved bodies (sculpted or textured tops) are meshed coarser than `tolerance` to fit, with a warning saying how coarse; an imported mesh body over the limit is listed as failed: use Reduce Mesh on it first.
 - Woodwork's settings (sheet size, router) can't be read by a plugin, so they are inputs here.
 
 **Paperwork**
@@ -159,7 +177,7 @@ Type your tools into the form once and run with **Save tooling** on, or write th
 
 For scripting against the commands.
 
-**layflat** returns one entry per panel: `outline` (CCW polygon, long side on x), `holes` (through cut-outs), `ops` (bores, pockets, countersinks, bevels; z from the face that is up), `flipped`, `other_side_cuts`, `grain` (`"x"`, `"y"` or null), `no_turn`, `banding` (`{cabinet, part, sides x0/x1/y0/y1, notes}`) and `warnings`.
+**layflat** returns one entry per panel: `name`, `definition` (the body it is a placing of: its own name unless its cabinet was pasted as an instance), `outline` (CCW polygon, long side on x), `holes` (through cut-outs), `ops` (bores, pockets, countersinks, bevels; z from the face that is up), `flipped`, `other_side_cuts`, `grain` (`"x"`, `"y"` or null), `no_turn`, `banding` (`{cabinet, part, sides x0/x1/y0/y1, notes}`) and `warnings`.
 
 **nest** returns `count`, `sheet` (`{length, width, margin, spacing, grain: "x"}`), `sheets` (each `{index, material, thickness, used, parts}`, each part `{id, x, y, rotation, length, width, origin}`), `unplaced`, `warnings`, `true_shape_groups` and the laid-flat `panels`. `(x, y)` is the sheet corner of the part's footprint; `nest::to_sheet` maps part points onto the sheet.
 
@@ -177,7 +195,7 @@ You need `cargo` with the `wasm32-unknown-unknown` target, `wasm-tools`, and `so
 
 ```
 rustup target add wasm32-unknown-unknown
-python build.py        # cargo test, wasm build, dist/layflat-nest-0.2.1.zip, plugin check
+python build.py        # cargo test, wasm build, dist/layflat-nest-0.3.0.zip, plugin check
 ```
 
 `cargo test` runs without SolidCraft: every module is plain Rust over the app's JSON commands.
@@ -186,12 +204,15 @@ python build.py        # cargo test, wasm build, dist/layflat-nest-0.2.1.zip, pl
 src/lib.rs     entries, hardware filter, wasm guest (feature "guest")
 src/section.rs cutting bodies into boards along sketch lines
 src/geom.rs    laying a panel flat: outline, holes, bores, pockets, face up
+src/woodwork.rs Woodwork's names: which bodies are not boards, each part's banding and grain
+src/mesh.rs    reading a body's mesh within SolidCraft's limit on what a plugin may read
 src/role.rs    grain and edge banding from Woodwork's part names
 src/nest.rs    nesting by boxes (MaxRects, best short side fit), grouping
 src/shape.rs   true-shape nesting (no-fit polygons)
 src/post.rs    posts: the job's files around the programs, and which post writes them
 src/tooling.rs the tools every post cuts with, and the tooling file
 src/cix.rs     Biesse CIX post
+src/gcode.rs   plain G-code post (tool offset paths, tabs, pockets, drilling)
 src/paper.rs   nest_sheets.html and labels.html
 cix-export/    older stand-alone CIX exporter plugin (python build_cix.py); Write CIX files replaces it.
                It shares src/cix.rs: a zip built before 0.2.1 writes the old, mirrored format

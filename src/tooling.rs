@@ -200,6 +200,26 @@ pub enum Source {
     Saved(String),
 }
 
+impl Source {
+    /// Where the router's size came from, for a message: the tooling file by name, else the form.
+    pub fn router_from(&self) -> &str {
+        match self {
+            Source::File(f) => f,
+            Source::Form | Source::Saved(_) => "the form",
+        }
+    }
+
+    /// report.txt's tooling lines: where the tools came from, then one line per tool.
+    pub fn note(&self, tools: &Tooling) -> String {
+        let head = match self {
+            Source::Form => "Tooling from the form:\n".to_string(),
+            Source::File(f) => format!("Tooling from {f} (the form's tool fields were not used):\n"),
+            Source::Saved(f) => format!("Tooling from the form, saved to {f}:\n"),
+        };
+        head + &tools.summary()
+    }
+}
+
 /// The run's tooling: with `save_tooling`, the form's fields (which the caller then writes to the
 /// file); otherwise the tooling file when it is there, filling in over the form; otherwise the form.
 /// `tooling_file` names the file (empty: never read or save one).

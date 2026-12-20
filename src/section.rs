@@ -286,10 +286,7 @@ fn will_cut(chain: &[Curve], shadow: &Shadow, extend: bool) -> bool {
 /// sculpted or textured top), whose fine mesh runs past the app's limit on what a plugin may read
 /// (16384 triangles). The shadow only has to tell inside from outside.
 fn mesh_tolerance(body: &Value) -> f64 {
-    let free_form = body["face_types"]
-        .as_object()
-        .map_or(false, |t| t.iter().any(|(k, n)| k != "plane" && k != "cylinder" && n.as_u64().unwrap_or(0) > 0));
-    if free_form {
+    if crate::mesh::free_form(body) {
         1.0
     } else {
         0.1
@@ -333,7 +330,7 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
     if names.is_empty() {
         return Err("no bodies to cut".into());
     }
-    let measured = run("inspect.measure", json!({"bodies": names}))?;
+    let measured = run("inspect.measure", json!({"bodies": crate::names_of(&names)}))?;
     let bodies: Vec<Value> = measured["bodies"].as_array().cloned().unwrap_or_default();
 
     let extend = params["extend"] == true;
@@ -342,6 +339,12 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
     for body in &bodies {
         let Some(base) = body["name"].as_str() else { continue };
         if !chains.iter().any(|c| drawn_over(c, &plane, body)) {
+            continue;
+        }
+        // A second placing of a component (Paste (Instance)) is read and cut by its definition
+        // only, which every placing shares: it is not cut here.
+        if let Some(b) = names.iter().find(|n| n.name == base && n.name != n.definition) {
+            warnings.push(format!("{base} is another placing of {} (Paste (Instance)), so it was left uncut", b.definition));
             continue;
         }
         // The body's pieces as it is cut, each with its measure and its shadow on the sketch. A
@@ -582,6 +585,27 @@ mod tests {
         let out = entry(&json!({"sketch": "S"}), &mut run).unwrap();
         assert!(out["cut"].as_array().unwrap().is_empty());
         assert!(out["warnings"][0].as_str().unwrap().contains("stops short"), "{out}");
+    }
+
+    #[test]
+    fn a_second_placing_is_left_uncut_and_never_named_to_the_app() {
+        let mut run = |cmd: &str, args: Value| -> Result<Value, String> {
+            match cmd {
+                "sketch.inspect" => Ok(json!({"id": 3, "name": "S",
+                    "plane": {"origin": [0, 0, 18], "x_dir": [1, 0, 0], "y_dir": [0, 1, 0]},
+                    "curves": [line("l1", [400.0, -50.0], [400.0, 650.0], "l1.start", "l1.end")]})),
+                "inspect.measure" if args["names_only"] == true => {
+                    Ok(json!({"bodies": [{"name": "Top (Base:2)", "definition": "Top"}]}))
+                }
+                "inspect.measure" => {
+                    Ok(json!({"bodies": [{"name": "Top (Base:2)", "bbox": {"min": [0, 0, 0], "max": [800, 600, 18]}}]}))
+                }
+                other => Err(format!("unexpected {other} {args}")),
+            }
+        };
+        let out = entry(&json!({"sketch": "S"}), &mut run).unwrap();
+        assert!(out["cut"].as_array().unwrap().is_empty());
+        assert!(out["warnings"][0].as_str().unwrap().contains("another placing of Top"), "{out}");
     }
 
     #[test]

@@ -81,16 +81,16 @@ fn quoted(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
 }
 
-fn pt(v: &Value) -> Option<P2> {
+pub(crate) fn pt(v: &Value) -> Option<P2> {
     Some([v[0].as_f64()?, v[1].as_f64()?])
 }
 
-fn pts(v: &Value) -> Vec<P2> {
+pub(crate) fn pts(v: &Value) -> Vec<P2> {
     v.as_array().into_iter().flatten().filter_map(pt).collect()
 }
 
 /// Twice the signed area: positive when counter-clockwise.
-fn area2(p: &[P2]) -> f64 {
+pub(crate) fn area2(p: &[P2]) -> f64 {
     (0..p.len()).map(|i| {
         let (a, b) = (p[i], p[(i + 1) % p.len()]);
         a[0] * b[1] - b[0] * a[1]
@@ -98,7 +98,7 @@ fn area2(p: &[P2]) -> f64 {
 }
 
 /// The outline is just its box (nothing to route when the panel is cut to size).
-fn is_box(outline: &[P2], size: P2) -> bool {
+pub(crate) fn is_box(outline: &[P2], size: P2) -> bool {
     let corners = [[0.0, 0.0], [size[0], 0.0], [size[0], size[1]], [0.0, size[1]]];
     outline.len() == 4
         && corners.iter().all(|c| outline.iter().any(|p| (p[0] - c[0]).abs() < 0.01 && (p[1] - c[1]).abs() < 0.01))
@@ -300,13 +300,14 @@ impl Cuts<'_> {
             }
             let shift = self.opts.v_extra * half.to_radians().tan();
             let path: Vec<P2> = long.iter().map(|p| place.map([p[0] + out[0] * shift, p[1] + out[1] * shift])).collect();
-            // at the top the cone reaches this far out from its line
+            // at the top face the cone is widest: this far all round its line, ends included. The
+            // line runs `shift` out past the part's edge, so outward it reaches `shift + reach`.
             let reach = (t + self.opts.v_extra) * half.to_radians().tan();
-            if others.iter().any(|o| poly_near_segment(o, [path[0], path[1]], reach - shift)) {
+            if others.iter().any(|o| poly_near_segment(o, [path[0], path[1]], reach)) {
                 self.skipped.push(format!(
-                    "NOT V-CUT  {name}: mitre at {at}: the V-bit reaches {} mm out and would cut a neighbouring part; \
-                     give it more room on the sheet. End routed square",
-                    num_short(reach)
+                    "NOT V-CUT  {name}: mitre at {at}: the V-bit reaches {} mm out past the part's edge and would cut \
+                     a neighbouring part; give it more room on the sheet. End routed square",
+                    num_short(shift + reach)
                 ));
                 continue;
             }
@@ -488,7 +489,7 @@ impl Cuts<'_> {
     }
 }
 
-fn fmt_pt(p: P2) -> String {
+pub(crate) fn fmt_pt(p: P2) -> String {
     format!("({}, {})", num(p[0]), num(p[1]))
 }
 
@@ -504,7 +505,7 @@ fn dist_to_line(p: P2, l: [P2; 2]) -> f64 {
 }
 
 /// How far `p` is from the segment `l`.
-fn dist_to_segment(p: P2, l: [P2; 2]) -> f64 {
+pub(crate) fn dist_to_segment(p: P2, l: [P2; 2]) -> f64 {
     let (a, b) = (l[0], l[1]);
     let ab = [b[0] - a[0], b[1] - a[1]];
     let len2 = ab[0] * ab[0] + ab[1] * ab[1];
@@ -512,7 +513,7 @@ fn dist_to_segment(p: P2, l: [P2; 2]) -> f64 {
     (p[0] - a[0] - k * ab[0]).hypot(p[1] - a[1] - k * ab[1])
 }
 
-fn segments_cross(a: [P2; 2], b: [P2; 2]) -> bool {
+pub(crate) fn segments_cross(a: [P2; 2], b: [P2; 2]) -> bool {
     let side = |p: P2, l: [P2; 2]| (l[1][0] - l[0][0]) * (p[1] - l[0][1]) - (l[1][1] - l[0][1]) * (p[0] - l[0][0]);
     side(a[0], b) * side(a[1], b) < 0.0 && side(b[0], a) * side(b[1], a) < 0.0
 }
@@ -533,7 +534,7 @@ fn poly_near_segment(poly: &[P2], l: [P2; 2], r: f64) -> bool {
 /// A groove's centre line from `a` to `b`, cut with a `d` router: an end inside the panel is
 /// pulled in by `d/2` so the cut stops at the groove's end (and is reported as stopped); an end
 /// on the panel's edge stays. Without the panel's `size` both ends stay.
-fn trim_ends(a: P2, b: P2, d: f64, size: Option<P2>) -> (P2, P2, bool) {
+pub(crate) fn trim_ends(a: P2, b: P2, d: f64, size: Option<P2>) -> (P2, P2, bool) {
     let Some(size) = size else { return (a, b, false) };
     let on_edge = |p: P2| p[0] < 0.01 || p[1] < 0.01 || p[0] > size[0] - 0.01 || p[1] > size[1] - 0.01;
     let dir = unit2([b[0] - a[0], b[1] - a[1]]);
@@ -555,7 +556,7 @@ fn trim_ends(a: P2, b: P2, d: f64, size: Option<P2>) -> (P2, P2, bool) {
 /// The passes that clear a groove `width` wide along `a`–`b` with a `d` router: one down the
 /// middle when the router is the groove's width, else side by side from edge to edge, each
 /// overlapping the last by at least a fifth of the router.
-fn groove_passes(a: P2, b: P2, width: f64, d: f64) -> Vec<(P2, P2)> {
+pub(crate) fn groove_passes(a: P2, b: P2, width: f64, d: f64) -> Vec<(P2, P2)> {
     let spare = (width - d).max(0.0);
     if spare < 0.01 {
         return vec![(a, b)];
@@ -573,7 +574,7 @@ fn groove_passes(a: P2, b: P2, width: f64, d: f64) -> Vec<(P2, P2)> {
 }
 
 /// A rectangle's two short-side midpoints and its width, when it is a rectangle.
-fn narrow_groove(p: &[P2]) -> Option<(P2, P2, f64)> {
+pub(crate) fn narrow_groove(p: &[P2]) -> Option<(P2, P2, f64)> {
     if p.len() != 4 {
         return None;
     }
@@ -681,10 +682,11 @@ pub fn export(options: &Value, run: crate::Run) -> Result<Vec<u8>, String> {
 }
 
 /// What `export` zips, as (file name, bytes): the CIX files, the paperwork and `report.txt`,
-/// cut with the form's tooling. The command plugin's `cix` entry goes through `crate::post`.
+/// cut with the form's tooling (this exporter never reads a tooling file). The command plugin's
+/// `cix` entry goes through `crate::post` too, so both refuse parts nested closer than the router.
 pub fn files(options: &Value, run: crate::Run) -> Result<Vec<(String, Vec<u8>)>, String> {
     let tools = Opts::from_options(options)?;
-    crate::post::files(options, run, &BiesseCix, &tools, "")
+    crate::post::files(options, run, &BiesseCix, &tools, &crate::tooling::Source::Form)
 }
 
 /// The Biesse CIX post: one CIX per sheet or panel, and a bSuite worklist for the job.
@@ -1104,6 +1106,14 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
         assert!(export(&json!({"layout": "nope"}), &mut run).is_err());
     }
 
+    #[test]
+    fn the_exporter_refuses_spacing_narrower_than_the_router() {
+        // refused before the design is read
+        let mut run = |command: &str, _: Value| -> Result<Value, String> { panic!("{command} was run") };
+        let e = export(&json!({"spacing": 6.0, "router_dia": 19.05}), &mut run).unwrap_err();
+        assert!(e.contains("Part spacing 6 mm is narrower than the 19.05 mm router (from the form)"), "{e}");
+    }
+
     fn dado(width: f64) -> Value {
         // the back dado along a 762 side, running edge to edge, 6.35 deep
         let (y0, y1) = (19.05, 19.05 + width);
@@ -1226,6 +1236,48 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
         let (cix, skipped) = sheet_cix(&apart, [2438.4, 2438.4], &[skin()], &opts).unwrap();
         assert!(!skipped.iter().any(|s| s.contains("neighbouring")), "{skipped:?}");
         assert_eq!(cix.matches("TNM,VALUE=\"VBIT\"").count(), 2);
+    }
+
+    /// The skin on a sheet with its mitre's long line at x 1210, from y 10 to 111.6, and a plain
+    /// block whose corner nearest the sheet's origin is at `at`, cut with the V-bit's tip `v_extra`
+    /// below the board.
+    fn skin_and_block(at: P2, v_extra: f64) -> (String, Vec<String>) {
+        let mut opts = shop();
+        opts.v_tool = "VBIT".into();
+        opts.v_extra = v_extra;
+        let block = json!({"name": "Block", "material": "Mahogany", "thickness": 19.05, "size": [300.0, 101.6],
+            "outline": [[0, 0], [300, 0], [300, 101.6], [0, 101.6]], "holes": [], "ops": []});
+        let part = |id: &str, x: f64, y: f64, l: f64| {
+            json!({"id": id, "x": x, "y": y, "rotation": 0, "length": l, "width": 101.6, "origin": [0.0, 0.0]})
+        };
+        let sheet = json!({"index": 1, "material": "Mahogany", "thickness": 19.05,
+            "parts": [part("CNC TK1 Skin", 10.0, 10.0, 1200.0), part("Block", at[0], at[1], 300.0)]});
+        sheet_cix(&sheet, [2438.4, 1219.2], &[skin(), block], &opts).unwrap()
+    }
+
+    #[test]
+    fn a_v_cut_keeps_its_whole_cone_off_a_neighbour() {
+        let v_cuts = |cix: &str| cix.matches("TNM,VALUE=\"VBIT\"").count();
+        // 0.3 below: the line runs at x 1210.3 and at the top face the cone reaches 19.35 all
+        // round it, out to x 1229.65: 19.65 past the skin's edge
+        let (cix, skipped) = skin_and_block([1229.5, 10.0], 0.3);
+        assert_eq!(v_cuts(&cix), 0, "the cone would nick the block by 0.15");
+        assert!(skipped.iter().any(|s| s.starts_with("NOT V-CUT") && s.contains("reaches 19.65 mm out")), "{skipped:?}");
+        let (cix, skipped) = skin_and_block([1229.7, 10.0], 0.3);
+        assert_eq!(v_cuts(&cix), 1, "{skipped:?}");
+        assert!(skipped.is_empty(), "{skipped:?}");
+        // past the line's end the cone is round: a corner 19.23 from the end is inside it
+        let (cix, _) = skin_and_block([1223.9, 125.2], 0.3);
+        assert_eq!(v_cuts(&cix), 0);
+        let (cix, _) = skin_and_block([1224.1, 125.4], 0.3);
+        assert_eq!(v_cuts(&cix), 1);
+        // 3 below: the line runs at 1213 and the cone reaches 22.05 round it, out to 1235.05
+        let (cix, skipped) = skin_and_block([1234.0, 10.0], 3.0);
+        assert_eq!(v_cuts(&cix), 0, "the cone would nick the block by 1.05");
+        assert!(skipped.iter().any(|s| s.contains("reaches 25.05 mm out")), "{skipped:?}");
+        let (cix, skipped) = skin_and_block([1235.2, 10.0], 3.0);
+        assert_eq!(v_cuts(&cix), 1, "{skipped:?}");
+        assert!(cix.contains("X,VALUE=1213.0000"));
     }
 
     #[test]

@@ -1,66 +1,17 @@
 //! Which edges of a board are banded and which way its grain runs, from its name, by the same
-//! rules as the Woodwork plugin's cut list (`role()` in its `cutlist` module): a part is named
+//! rules as the Woodwork plugin's cut list (`woodwork::role`): a part is named
 //! `<cabinet> <part>`, and its part name decides. Plain Rust over body names and boxes.
+
+use crate::woodwork::{role, Edges};
 
 pub type P3 = [f64; 3];
 
 /// A body of the design: its name and the corners of its box, in the design's axes.
+#[derive(Clone, Copy)]
 pub struct Body<'a> {
     pub name: &'a str,
     pub lo: P3,
     pub hi: P3,
-}
-
-#[derive(Debug, PartialEq, Clone, Copy)]
-pub enum Edges {
-    None,
-    Front,
-    /// An upright board's front (along the length) and top edges.
-    FrontTop,
-    All,
-}
-
-/// Which edges of a part are banded, and the design axis its grain runs along, by its name in
-/// its cabinet (`Side L`, `Shelf 2.1`): `width` is the cabinet's width axis. The grain axis is
-/// up (2) for an upright board, the cabinet's width for one lying flat, and none (the longest
-/// side) for a plinth, a drawer box's side, front or back, or a part we do not know.
-pub fn role(part: &str, width: usize) -> (Edges, Option<usize>) {
-    let drawer = part.starts_with("Drawer ");
-    match part {
-        "Side L" | "Side R" => (Edges::Front, Some(2)),
-        "Top" | "Bottom" | "Rail front" | "Rail" => (Edges::Front, Some(width)),
-        // a split corner board's return piece: its front edge runs front to back
-        "Top return" | "Bottom return" => (Edges::Front, Some(1 - width)),
-        _ if part.starts_with("Shelf ") && part.ends_with(" return") => {
-            (Edges::Front, Some(1 - width))
-        }
-        "Rail back" => (Edges::None, Some(width)), // hidden under the worktop
-        "Rail bottom front" => (Edges::Front, Some(width)),
-        "Rail bottom back" | "Rail back top" | "Rail back bottom" => (Edges::None, Some(width)),
-        _ if part.starts_with("Shelf ") => (Edges::Front, Some(width)),
-        _ if part.starts_with("Divider ") => (Edges::Front, Some(2)),
-        _ if part.ends_with(" rail top") || part.ends_with(" rail bottom") => {
-            let along = if part.starts_with("Door return ") {
-                1 - width
-            } else {
-                width
-            };
-            (Edges::All, Some(along))
-        }
-        _ if part.ends_with(" stile") => (Edges::All, Some(2)),
-        _ if part.ends_with(" panel") && (part.starts_with("Door") || drawer) => {
-            (Edges::None, Some(2))
-        }
-        _ if part.starts_with("Door") || drawer && part.ends_with(" Front") => {
-            (Edges::All, Some(2))
-        }
-        _ if drawer && part.ends_with(" Bottom") => (Edges::None, Some(width)),
-        "Back" | "Back return" => (Edges::None, Some(2)),
-        _ if part.starts_with("End panel ") => (Edges::FrontTop, Some(2)),
-        _ if part.starts_with("Filler ") && part.ends_with(" return") => (Edges::None, Some(2)),
-        _ if part.starts_with("Filler ") => (Edges::Front, Some(2)),
-        _ => (Edges::None, None),
-    }
 }
 
 /// The names of the design's cabinets, by their `<name> Side L` bodies: the longest first.

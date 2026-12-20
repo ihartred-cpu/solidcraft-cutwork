@@ -1,0 +1,1385 @@
+//! Plain G-code for hobby and small-shop routers (Onefinity/Buildbotics, Masso, GRBL-style
+//! controllers): one `.nc` program per sheet or panel in G0/G1/G2/G3 only.
+//!
+//! - Work zero is the sheet's (or panel's) corner at X0 Y0, X along its length; Z0 is the top of
+//!   the stock, or the spoilboard with `gcode_z_zero` `bed`.
+//! - The router compensation is in the path (no G41/G42): outlines run outside the part, cut-outs
+//!   and pocket walls inside, each a tool radius off. A feature narrower than the cutter is left
+//!   out and listed rather than cut into the part.
+//! - Order on a sheet: holes smaller than the router with a drill (one tool change per size), then
+//!   with the router: holes it can mill, grooves and pockets, through cut-outs, and every outline
+//!   last, with tabs, so no part comes loose early (cut-outs get up to two tabs too).
+//! - Depth is taken in passes of `gcode_pass_depth`; through cuts go `gcode_cut_below` into the
+//!   spoilboard.
+//!
+//! Everything the form asks for is in mm (feeds in mm/min); `gcode_units` `inch` only changes what
+//! the program says. Edge bores, cuts on the underside, countersinks and V-cut mitres are listed in
+//! report.txt, not written.
+
+use crate::cix::{area2, dist_to_segment, fmt_pt, is_box, narrow_groove, num_short, placement, pt, pts, segments_cross, trim_ends};
+use crate::nest;
+use crate::tooling::Tooling;
+use serde_json::Value;
+use std::fmt::Write as _;
+
+type P2 = [f64; 2];
+
+/// Above the top face, where a peck drill comes back up to clear chips.
+const PECK_CLEAR: f64 = 2.0;
+/// How far a hole may be from the router's size and still be plunged with it, mm.
+const PLUNGE_FIT: f64 = 0.1;
+/// Turns sharper than this get an arc round the corner; gentler ones a mitred point.
+const ARC_TURN_DEG: f64 = 20.0;
+
+/// What to do with holes smaller than the router.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DrillStop {
+    /// `M6 Tn` before each drill size (Buildbotics and Masso pause for the change).
+    M6,
+    /// `M0` pause before each drill size (GRBL has no M6).
+    M0,
+    /// Not drilled: listed in report.txt.
+    Skip,
+}
+
+/// The G-code post's own settings, from the form's `gcode_*` fields.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opts {
+    pub inch: bool,
+    pub z_from_bed: bool,
+    pub safe_z: f64,
+    pub feed: f64,
+    pub plunge_feed: f64,
+    pub rpm: f64,
+    pub pass_depth: f64,
+    pub cut_below: f64,
+    /// Router passes this far apart when clearing, as a share of its diameter.
+    pub stepover: f64,
+    pub climb: bool,
+    pub tabs: usize,
+    pub tab_length: f64,
+    pub tab_height: f64,
+    pub drills: DrillStop,
+    /// The nest's part spacing, to warn when it is narrower than the router.
+    pub spacing: f64,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Opts {
+            inch: false,
+            z_from_bed: false,
+            safe_z: 10.0,
+            feed: 2500.0,
+            plunge_feed: 600.0,
+            rpm: 18000.0,
+            pass_depth: 5.0,
+            cut_below: 0.5,
+            stepover: 0.4,
+            climb: true,
+            tabs: 4,
+            tab_length: 10.0,
+            tab_height: 3.0,
+            drills: DrillStop::M6,
+            spacing: 12.7,
+        }
+    }
+}
+
+impl Opts {
+    pub fn from_options(o: &Value) -> Result<Opts, String> {
+        let d = Opts::default();
+        let num = |k: &str, def: f64, min: f64| -> Result<f64, String> {
+            match &o[k] {
+                Value::Null => Ok(def),
+                v => v.as_f64().filter(|x| *x >= min).ok_or_else(|| format!("`{k}` must be a number of at least {min}")),
+            }
+        };
+        let pick = |k: &str, def: &str, allowed: &[&str]| -> Result<String, String> {
+            let v = o[k].as_str().unwrap_or(def).trim().to_ascii_lowercase();
+            let v = if v.is_empty() { def.to_string() } else { v };
+            if allowed.contains(&v.as_str()) {
+                Ok(v)
+            } else {
+                Err(format!("unknown {k} `{v}`: {}", allowed.join(" or ")))
+            }
+        };
+        let positive = |k: &str, def: f64| -> Result<f64, String> {
+            let v = num(k, def, 0.0)?;
+            if v > 0.0 { Ok(v) } else { Err(format!("`{k}` must be above 0")) }
+        };
+        Ok(Opts {
+            inch: pick("gcode_units", "mm", &["mm", "inch"])? == "inch",
+            z_from_bed: pick("gcode_z_zero", "top", &["top", "bed"])? == "bed",
+            safe_z: positive("gcode_safe_z", d.safe_z)?,
+            feed: positive("gcode_feed", d.feed)?,
+            plunge_feed: positive("gcode_plunge_feed", d.plunge_feed)?,
+            rpm: num("gcode_rpm", d.rpm, 0.0)?,
+            pass_depth: positive("gcode_pass_depth", d.pass_depth)?,
+            cut_below: num("gcode_cut_below", d.cut_below, 0.0)?,
+            stepover: (positive("gcode_stepover", d.stepover * 100.0)? / 100.0).clamp(0.05, 0.9),
+            climb: pick("gcode_direction", "climb", &["climb", "conventional"])? == "climb",
+            tabs: num("gcode_tabs", d.tabs as f64, 0.0)?.round() as usize,
+            tab_length: positive("gcode_tab_length", d.tab_length)?,
+            tab_height: num("gcode_tab_height", d.tab_height, 0.0)?,
+            drills: match pick("gcode_drills", "m6", &["m6", "m0", "skip"])?.as_str() {
+                "m0" => DrillStop::M0,
+                "skip" => DrillStop::Skip,
+                _ => DrillStop::M6,
+            },
+            spacing: num("spacing", d.spacing, 0.0)?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// geometry
+
+fn sub(a: P2, b: P2) -> P2 {
+    [a[0] - b[0], a[1] - b[1]]
+}
+fn add(a: P2, b: P2) -> P2 {
+    [a[0] + b[0], a[1] + b[1]]
+}
+fn mul(a: P2, k: f64) -> P2 {
+    [a[0] * k, a[1] * k]
+}
+fn cross(a: P2, b: P2) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+fn dot(a: P2, b: P2) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+fn len(a: P2) -> f64 {
+    a[0].hypot(a[1])
+}
+fn unit(a: P2) -> P2 {
+    let n = len(a);
+    if n == 0.0 { [1.0, 0.0] } else { mul(a, 1.0 / n) }
+}
+/// The normal to the right of direction `d`.
+fn right(d: P2) -> P2 {
+    [d[1], -d[0]]
+}
+
+/// Drops repeated points (and a closing repeat of the first).
+fn clean(p: &[P2]) -> Vec<P2> {
+    let mut out: Vec<P2> = Vec::new();
+    for &q in p {
+        if out.last().is_none_or(|l| len(sub(q, *l)) > 1e-6) {
+            out.push(q);
+        }
+    }
+    while out.len() > 1 && len(sub(out[0], *out.last().unwrap())) <= 1e-6 {
+        out.pop();
+    }
+    out
+}
+
+fn ccw(mut p: Vec<P2>) -> Vec<P2> {
+    if area2(&p) < 0.0 {
+        p.reverse();
+    }
+    p
+}
+
+fn inside(p: P2, poly: &[P2]) -> bool {
+    let mut c = false;
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+            c = !c;
+        }
+    }
+    c
+}
+
+fn seg_seg_dist(a: [P2; 2], b: [P2; 2]) -> f64 {
+    if segments_cross(a, b) {
+        return 0.0;
+    }
+    dist_to_segment(a[0], b).min(dist_to_segment(a[1], b)).min(dist_to_segment(b[0], a)).min(dist_to_segment(b[1], a))
+}
+
+/// One move of a toolpath.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Seg {
+    Line(P2),
+    Arc { to: P2, c: P2, ccw: bool },
+}
+
+impl Seg {
+    fn end(&self) -> P2 {
+        match *self {
+            Seg::Line(p) => p,
+            Seg::Arc { to, .. } => to,
+        }
+    }
+}
+
+/// A toolpath: a start and moves. Closed paths end back on their start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Path {
+    pub start: P2,
+    pub segs: Vec<Seg>,
+}
+
+impl Path {
+    /// Points along the path: line ends and a few points on each arc.
+    fn samples(&self) -> Vec<P2> {
+        let mut out = vec![self.start];
+        let mut at = self.start;
+        for s in &self.segs {
+            if let Seg::Arc { to, c, ccw } = *s {
+                let r = len(sub(at, c));
+                let a0 = (at[1] - c[1]).atan2(at[0] - c[0]);
+                let mut sweep = (to[1] - c[1]).atan2(to[0] - c[0]) - a0;
+                if ccw && sweep <= 0.0 {
+                    sweep += std::f64::consts::TAU;
+                }
+                if !ccw && sweep >= 0.0 {
+                    sweep -= std::f64::consts::TAU;
+                }
+                // a point every 2°, so the chords stay within a hair of the arc
+                let n = (sweep.abs().to_degrees() / 2.0).ceil().max(2.0) as usize;
+                for k in 1..n {
+                    let a = a0 + sweep * k as f64 / n as f64;
+                    out.push([c[0] + r * a.cos(), c[1] + r * a.sin()]);
+                }
+            }
+            out.push(s.end());
+            at = s.end();
+        }
+        out
+    }
+
+    /// The same path run the other way.
+    fn reversed(&self) -> Path {
+        let mut starts = vec![self.start];
+        starts.extend(self.segs.iter().map(|s| s.end()));
+        let n = self.segs.len();
+        let segs = (0..n)
+            .rev()
+            .map(|i| match self.segs[i] {
+                Seg::Line(_) => Seg::Line(starts[i]),
+                Seg::Arc { c, ccw, .. } => Seg::Arc { to: starts[i], c, ccw: !ccw },
+            })
+            .collect();
+        Path { start: *starts.last().unwrap(), segs }
+    }
+
+    fn length(&self) -> f64 {
+        let s = self.samples();
+        s.windows(2).map(|w| len(sub(w[1], w[0]))).sum()
+    }
+}
+
+/// The path of a tool's centre `d` off the closed counter-clockwise polygon `p`: outside when `d`
+/// is positive, inside when negative. Sharp corners the tool rolls round get an arc, gentle ones a
+/// mitred point; corners the other way meet where the offset sides cross. Runs counter-clockwise.
+/// `None` when the path would come closer than `|d|` to the polygon or cross itself: a feature
+/// narrower than the tool.
+pub fn offset(p: &[P2], d: f64) -> Option<Path> {
+    let p = clean(p);
+    let n = p.len();
+    if n < 3 {
+        return None;
+    }
+    let dir: Vec<P2> = (0..n).map(|i| unit(sub(p[(i + 1) % n], p[i]))).collect();
+    // each vertex: the point(s) the path passes there
+    let mut corners: Vec<(P2, Option<(P2, P2)>)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let (din, dout) = (dir[(i + n - 1) % n], dir[i]);
+        let (nin, nout) = (right(din), right(dout));
+        let turn = cross(din, dout);
+        let angle = dot(din, dout).clamp(-1.0, 1.0).acos().to_degrees();
+        let a = add(p[i], mul(nin, d));
+        let b = add(p[i], mul(nout, d));
+        // the tool rolls round this corner (a gap between the offset sides)
+        let gap = (turn > 0.0) == (d > 0.0) && angle > 1e-9;
+        if gap && angle > ARC_TURN_DEG {
+            corners.push((a, Some((b, p[i]))));
+        } else if angle < 1e-9 {
+            corners.push((a, None));
+        } else {
+            // the offset sides' crossing (mitre)
+            let k = 1.0 + dot(nin, nout);
+            if k < 1e-9 {
+                return None;
+            }
+            corners.push((add(p[i], mul(add(nin, nout), d / k)), None));
+        }
+    }
+    let ccw_arc = d > 0.0;
+    let mut segs = Vec::new();
+    let start = corners[0].1.map_or(corners[0].0, |(b, _)| b);
+    for k in 1..=n {
+        let (a, arc) = corners[k % n];
+        segs.push(Seg::Line(a));
+        if let Some((b, c)) = arc {
+            segs.push(Seg::Arc { to: b, c, ccw: ccw_arc });
+        }
+    }
+    // the last move ends on the start
+    let path = Path { start, segs };
+    // check it: never nearer the polygon than the tool's radius, never across itself
+    let r = d.abs();
+    let edges: Vec<[P2; 2]> = (0..n).map(|i| [p[i], p[(i + 1) % n]]).collect();
+    let s = path.samples();
+    let moves: Vec<[P2; 2]> = s.windows(2).map(|w| [w[0], w[1]]).filter(|m| len(sub(m[1], m[0])) > 1e-9).collect();
+    for m in &moves {
+        for e in &edges {
+            if seg_seg_dist(*m, *e) < r - 0.01 {
+                return None;
+            }
+        }
+    }
+    for i in 0..moves.len() {
+        for j in i + 2..moves.len() {
+            if i == 0 && j == moves.len() - 1 {
+                continue;
+            }
+            if segments_cross(moves[i], moves[j]) {
+                return None;
+            }
+        }
+    }
+    if inside(path.start, &p) != (d < 0.0) {
+        return None;
+    }
+    Some(path)
+}
+
+/// The x-ranges along the line at height `y` where a tool of radius `r` fits inside `poly`
+/// without coming nearer its edges than `r`.
+fn row(poly: &[P2], y: f64, r: f64) -> Vec<(f64, f64)> {
+    let n = poly.len();
+    let mut xs: Vec<f64> = Vec::new();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        if (a[1] > y) != (b[1] > y) {
+            xs.push(a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]));
+        }
+    }
+    xs.sort_by(f64::total_cmp);
+    let mut free: Vec<(f64, f64)> = xs.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0], c[1])).collect();
+    // take away where each edge's capsule of radius r crosses the line
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        let Some((lo, hi)) = capsule_on_row(a, b, r, y) else { continue };
+        let mut next = Vec::new();
+        for (s, e) in free {
+            if hi <= s || lo >= e {
+                next.push((s, e));
+                continue;
+            }
+            if lo > s {
+                next.push((s, lo));
+            }
+            if hi < e {
+                next.push((hi, e));
+            }
+        }
+        free = next;
+    }
+    free.into_iter().filter(|(s, e)| e - s > 0.01).collect()
+}
+
+/// Where the points within `r` of the segment `a`–`b` meet the line at height `y`.
+fn capsule_on_row(a: P2, b: P2, r: f64, y: f64) -> Option<(f64, f64)> {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for c in [a, b] {
+        let dy = y - c[1];
+        if dy.abs() < r {
+            let h = (r * r - dy * dy).sqrt();
+            lo = lo.min(c[0] - h);
+            hi = hi.max(c[0] + h);
+        }
+    }
+    // the band beside the segment: |n·(p-a)| < r and 0 < u·(p-a) < L, with p = (x, y)
+    let l = len(sub(b, a));
+    if l > 1e-9 {
+        let u = mul(sub(b, a), 1.0 / l);
+        let nn = right(u);
+        let (mut t0, mut t1) = (f64::NEG_INFINITY, f64::INFINITY);
+        // each condition is k*x + m in (min, max)
+        for (k, m, min, max) in [
+            (nn[0], nn[1] * (y - a[1]) - nn[0] * a[0], -r, r),
+            (u[0], u[1] * (y - a[1]) - u[0] * a[0], 0.0, l),
+        ] {
+            if k.abs() < 1e-12 {
+                if m <= min || m >= max {
+                    t0 = f64::INFINITY;
+                }
+                continue;
+            }
+            let (x0, x1) = ((min - m) / k, (max - m) / k);
+            t0 = t0.max(x0.min(x1));
+            t1 = t1.min(x0.max(x1));
+        }
+        if t0 < t1 {
+            lo = lo.min(t0);
+            hi = hi.max(t1);
+        }
+    }
+    (lo < hi).then_some((lo, hi))
+}
+
+/// Whether the straight move `m` keeps a tool of radius `r` inside `poly` and off its edges.
+fn clear_move(poly: &[P2], m: [P2; 2], r: f64) -> bool {
+    let n = poly.len();
+    inside(m[0], poly) && (0..n).all(|i| seg_seg_dist(m, [poly[i], poly[(i + 1) % n]]) >= r - 0.01)
+}
+
+/// Zigzag rows that clear the inside of `poly` with a tool of radius `r`, rows `step` apart, as
+/// runs the tool can follow without lifting: each run a list of points.
+fn raster(poly: &[P2], r: f64, step: f64) -> Vec<Vec<P2>> {
+    let (ymin, ymax) = poly.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+    let (y0, y1) = (ymin + r, ymax - r);
+    if y1 < y0 - 1e-9 {
+        return Vec::new();
+    }
+    let count = ((y1 - y0) / step).ceil().max(0.0) as usize + 1;
+    let mut rows: Vec<Vec<(f64, f64, f64)>> = (0..count)
+        .map(|k| {
+            // just inside the end rows, where the edges' capsules only touch
+            let y = if count == 1 { (y0 + y1) / 2.0 } else { y0 + (y1 - y0) * k as f64 / (count - 1) as f64 };
+            let y = y.clamp(y0 + 1e-6, (y1 - 1e-6).max(y0 + 1e-6));
+            row(poly, y, r).into_iter().map(|(s, e)| (y, s, e)).collect()
+        })
+        .collect();
+    let mut runs = Vec::new();
+    while let Some(k0) = rows.iter().position(|r| !r.is_empty()) {
+        let mut run: Vec<P2> = Vec::new();
+        let mut k = k0;
+        let mut forward = true;
+        let mut iv = rows[k].remove(0);
+        loop {
+            let (y, s, e) = iv;
+            let (a, b) = if forward { ([s, y], [e, y]) } else { ([e, y], [s, y]) };
+            run.push(a);
+            run.push(b);
+            // on to an overlapping range in the next row, if the step across stays clear
+            k += 1;
+            if k >= rows.len() {
+                break;
+            }
+            let at = b;
+            let next = rows[k].iter().position(|&(ny, ns, ne)| {
+                let target = if forward { [ne, ny] } else { [ns, ny] };
+                ns < e && ne > s && clear_move(poly, [at, target], r)
+            });
+            let Some(j) = next else { break };
+            iv = rows[k].remove(j);
+            forward = !forward;
+        }
+        runs.push(run);
+    }
+    runs
+}
+
+/// Splits a closed path for `count` tabs, each leaving `gap` of path (the tab plus the tool's
+/// width) cut only down to the tab's top. A tab may span several short moves (a curve laid out in
+/// facets) but never starts or ends part way round an arc. Returns each move and whether it is
+/// over a tab.
+fn with_tabs(path: &Path, count: usize, gap: f64) -> Vec<(Seg, bool)> {
+    let plain: Vec<(Seg, bool)> = path.segs.iter().map(|&s| (s, false)).collect();
+    if count == 0 {
+        return plain;
+    }
+    // where each move starts along the path, and its length
+    let mut at = path.start;
+    let mut along = 0.0;
+    let mut info: Vec<(P2, f64, f64)> = Vec::new();
+    for s in &path.segs {
+        let l = match *s {
+            Seg::Line(e) => len(sub(e, at)),
+            Seg::Arc { .. } => Path { start: at, segs: vec![*s] }.length(),
+        };
+        info.push((at, along, l));
+        along += l;
+        at = s.end();
+    }
+    let total = along;
+    let count = count.min((total / (gap * 4.0)).floor() as usize);
+    if count == 0 {
+        return plain;
+    }
+    let in_arc = |x: f64| {
+        path.segs.iter().zip(&info).any(|(s, (_, s0, l))| matches!(s, Seg::Arc { .. }) && x > s0 + 1e-6 && x < s0 + l - 1e-6)
+    };
+    // each tab's span along the path: evenly spread, nudged off any arc's middle
+    let mut tabs: Vec<(f64, f64)> = Vec::new();
+    for k in 0..count {
+        let want = total * (k as f64 + 0.5) / count as f64;
+        let tries = [0.0, 0.5, -0.5, 1.0, -1.0, 2.0, -2.0];
+        for t in tries {
+            let c = (want + t * gap).clamp(gap / 2.0 + 0.5, total - gap / 2.0 - 0.5);
+            let (a, b) = (c - gap / 2.0, c + gap / 2.0);
+            if !in_arc(a) && !in_arc(b) && !tabs.iter().any(|&(x, y)| a < y + gap && b > x - gap) {
+                tabs.push((a, b));
+                break;
+            }
+        }
+    }
+    let on_tab = |x: f64| tabs.iter().any(|&(a, b)| x > a && x < b);
+    let mut out = Vec::new();
+    for (s, &(start, s0, l)) in path.segs.iter().zip(&info) {
+        match *s {
+            Seg::Line(end) => {
+                let mut cuts: Vec<f64> = tabs.iter().flat_map(|&(a, b)| [a, b]).filter(|x| *x > s0 + 1e-6 && *x < s0 + l - 1e-6).collect();
+                cuts.sort_by(f64::total_cmp);
+                cuts.push(s0 + l);
+                let mut from = s0;
+                for x in cuts {
+                    let p = if x >= s0 + l { end } else { add(start, mul(unit(sub(end, start)), x - s0)) };
+                    out.push((Seg::Line(p), on_tab((from + x) / 2.0)));
+                    from = x;
+                }
+            }
+            arc => out.push((arc, on_tab(s0 + l / 2.0))),
+        }
+    }
+    out
+}
+
+/// The depths of each pass down to `depth` (positive, mm below the top), no deeper than `step`
+/// each, evenly spread: as Z values, the last `-depth`.
+fn levels(depth: f64, step: f64) -> Vec<f64> {
+    let n = (depth / step - 1e-9).ceil().max(1.0) as usize;
+    (1..=n).map(|k| -depth * k as f64 / n as f64).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// writing
+
+/// Builds one program.
+struct Prog<'a> {
+    out: String,
+    o: &'a Opts,
+    /// Added to every Z: 0 with Z0 on the top, the stock's thickness with Z0 on the spoilboard.
+    z0: f64,
+    /// The tool's Z (on the top's scale); `None` before the first move.
+    z: Option<f64>,
+    feed: Option<f64>,
+}
+
+impl<'a> Prog<'a> {
+    fn new(o: &'a Opts, thickness: f64) -> Self {
+        Prog { out: String::new(), o, z0: if o.z_from_bed { thickness } else { 0.0 }, z: None, feed: None }
+    }
+
+    /// A length in the program's units, plain.
+    fn n(&self, mm: f64) -> String {
+        let v = if self.o.inch { mm / 25.4 } else { mm };
+        let s = if self.o.inch { format!("{v:.4}") } else { format!("{v:.3}") };
+        let s = s.trim_end_matches('0').trim_end_matches('.').to_string();
+        if s == "-0" || s.is_empty() { "0".into() } else { s }
+    }
+
+    fn line(&mut self, s: &str) {
+        self.out.push_str(s);
+        self.out.push('\n');
+    }
+
+    fn comment(&mut self, s: &str) {
+        let s: String = s.chars().map(|c| if c == '(' || c == ')' || c.is_control() { ' ' } else { c }).collect();
+        self.line(&format!("({})", s.trim()));
+    }
+
+    fn f(&mut self, feed: f64) -> String {
+        if self.feed == Some(feed) {
+            return String::new();
+        }
+        self.feed = Some(feed);
+        let v = if self.o.inch { feed / 25.4 } else { feed };
+        format!(" F{}", num_short(v.round().max(1.0)))
+    }
+
+    fn retract(&mut self) {
+        if self.z != Some(self.o.safe_z) {
+            let z = self.n(self.o.safe_z + self.z0);
+            self.line(&format!("G0 Z{z}"));
+            self.z = Some(self.o.safe_z);
+        }
+    }
+
+    /// Up to safe Z, over to `p`.
+    fn rapid(&mut self, p: P2) {
+        self.retract();
+        let (x, y) = (self.n(p[0]), self.n(p[1]));
+        self.line(&format!("G0 X{x} Y{y}"));
+    }
+
+    /// Straight down (or up) to `z` at the plunge feed.
+    fn plunge(&mut self, z: f64) {
+        if self.z == Some(z) {
+            return;
+        }
+        // quickly down to just above the top
+        if self.z.is_none_or(|c| c > PECK_CLEAR) && z < PECK_CLEAR {
+            let zz = self.n(PECK_CLEAR + self.z0);
+            self.line(&format!("G0 Z{zz}"));
+        }
+        let f = self.f(self.o.plunge_feed);
+        let zz = self.n(z + self.z0);
+        self.line(&format!("G1 Z{zz}{f}"));
+        self.z = Some(z);
+    }
+
+    fn go(&mut self, s: Seg) {
+        let f = self.o.feed;
+        match s {
+            Seg::Line(p) => {
+                let (x, y) = (self.n(p[0]), self.n(p[1]));
+                let f = self.f(f);
+                self.line(&format!("G1 X{x} Y{y}{f}"));
+            }
+            Seg::Arc { to, c, ccw } => {
+                // I and J from the arc's start, which is where the tool is
+                let (x, y) = (self.n(to[0]), self.n(to[1]));
+                let (i, j) = (self.n(c[0]), self.n(c[1]));
+                let f = self.f(f);
+                self.line(&format!("{} X{x} Y{y} I{i} J{j}{f}", if ccw { "G3" } else { "G2" }));
+            }
+        }
+    }
+
+    /// Arcs carry their centre as absolute here: turned into I/J from `from`.
+    fn go_from(&mut self, from: P2, s: Seg) {
+        match s {
+            Seg::Arc { to, c, ccw } => self.go(Seg::Arc { to, c: sub(c, from), ccw }),
+            line => self.go(line),
+        }
+    }
+
+    /// A closed path at each depth in `zs`, over tabs no lower than `tab_z`.
+    fn closed(&mut self, path: &Path, tabbed: &[(Seg, bool)], zs: &[f64], tab_z: Option<f64>) {
+        self.rapid(path.start);
+        for &z in zs {
+            self.plunge(z);
+            let mut at = path.start;
+            for &(s, tab) in tabbed {
+                match tab_z {
+                    Some(tz) if tab && z < tz => {
+                        self.plunge(tz);
+                        self.go_from(at, s);
+                        self.plunge(z);
+                    }
+                    _ => self.go_from(at, s),
+                }
+                at = s.end();
+            }
+        }
+        self.retract();
+    }
+
+    /// Back and forth along the open run `pts` at each depth.
+    fn open(&mut self, pts: &[P2], zs: &[f64]) {
+        if pts.len() < 2 {
+            return;
+        }
+        self.rapid(pts[0]);
+        let mut forward = true;
+        for &z in zs {
+            self.plunge(z);
+            let run: Vec<P2> = if forward { pts[1..].to_vec() } else { pts[..pts.len() - 1].iter().rev().copied().collect() };
+            for p in run {
+                self.go(Seg::Line(p));
+            }
+            forward = !forward;
+        }
+        self.retract();
+    }
+
+    /// A drilled hole, pecked `step` at a time, clearing above the top between pecks.
+    fn peck(&mut self, at: P2, depth: f64, step: f64) {
+        self.rapid(at);
+        for z in levels(depth, step) {
+            self.plunge(z);
+            let zz = self.n(PECK_CLEAR + self.z0);
+            self.line(&format!("G0 Z{zz}"));
+            self.z = Some(PECK_CLEAR);
+        }
+        self.retract();
+    }
+
+    /// A round hole of diameter `dia` milled with the router (radius `r`) by full circles at each
+    /// depth, from the middle out, the circles `step` apart.
+    fn circle(&mut self, c: P2, dia: f64, r: f64, step: f64, zs: &[f64]) {
+        let outer = dia / 2.0 - r;
+        if outer <= 0.01 {
+            // the router's own size: plunged
+            self.rapid(c);
+            for &z in zs {
+                self.plunge(z);
+            }
+            self.retract();
+            return;
+        }
+        // rings from the outer one inward until the router covers the middle
+        let mut rings = vec![outer];
+        while *rings.last().unwrap() > r * 0.9 {
+            let next = (rings.last().unwrap() - step).max(0.0);
+            if next <= 0.01 {
+                break;
+            }
+            rings.push(next);
+        }
+        rings.reverse();
+        let ccw = self.o.climb;
+        self.rapid([c[0] + rings[0], c[1]]);
+        for &z in zs {
+            self.plunge(z);
+            for (k, &ring) in rings.iter().enumerate() {
+                let p = [c[0] + ring, c[1]];
+                if k > 0 {
+                    self.go(Seg::Line(p));
+                }
+                self.go(Seg::Arc { to: p, c: [-ring, 0.0], ccw });
+            }
+            // off the wall before the next depth or lifting
+            if rings.len() > 1 {
+                self.go(Seg::Line([c[0] + rings[0], c[1]]));
+            }
+        }
+        self.retract();
+    }
+
+    fn spindle_on(&mut self) {
+        if self.o.rpm > 0.0 {
+            self.line(&format!("M3 S{}", num_short(self.o.rpm.round())));
+            self.line("G4 P2 (spin up, 2 s)");
+        }
+    }
+
+    fn tool_change(&mut self, number: usize, what: &str) {
+        self.retract();
+        self.line("M5");
+        match self.o.drills {
+            DrillStop::M0 => {
+                self.comment(&format!("Load {what}, set Z0, then resume"));
+                self.line("M0");
+            }
+            _ => {
+                self.comment(&format!("Load {what}, set Z0"));
+                self.line(&format!("M6 T{number}"));
+            }
+        }
+        self.feed = None;
+        self.spindle_on();
+    }
+}
+
+/// A part's cuts on the sheet, gathered before writing so each kind runs across every part.
+#[derive(Default)]
+struct Plan {
+    /// (diameter, centre, depth)
+    drills: Vec<(f64, P2, f64)>,
+    /// (centre, diameter, depth)
+    circles: Vec<(P2, f64, f64)>,
+    /// open runs: (points, depth)
+    grooves: Vec<(Vec<P2>, f64)>,
+    /// cleared pockets: (zigzag runs, finishing wall pass, depth)
+    pockets: Vec<(Vec<Vec<P2>>, Option<Path>, f64)>,
+    /// inside profiles cut through: (path, depth)
+    cutouts: Vec<(Path, f64)>,
+    /// outlines: (path, depth)
+    outlines: Vec<(Path, f64)>,
+    skipped: Vec<String>,
+    mapped: Vec<(f64, f64)>,
+}
+
+/// Where a part's points go: as they are (a panel program), or onto a sheet.
+#[derive(Clone, Copy)]
+enum Place<'a> {
+    Panel,
+    On(&'a nest::Placement),
+}
+
+impl Place<'_> {
+    fn map(&self, p: P2) -> P2 {
+        match self {
+            Place::Panel => p,
+            Place::On(pl) => nest::to_sheet(pl, p),
+        }
+    }
+}
+
+impl Plan {
+    fn part(&mut self, panel: &Value, place: Place, outline: bool, tools: &Tooling, o: &Opts) {
+        let name = panel["name"].as_str().unwrap_or("?");
+        let t = panel["thickness"].as_f64().unwrap_or(0.0);
+        let d = tools.router_dia;
+        let r = d / 2.0;
+        let through_depth = t + o.cut_below;
+        let at = |v: &Value| fmt_pt(place.map(pt(v).unwrap_or([0.0, 0.0])));
+        for op in panel["ops"].as_array().into_iter().flatten() {
+            let kind = op["kind"].as_str().unwrap_or("");
+            let on_top = op["face"] == "ref";
+            match kind {
+                "bore" if on_top => {
+                    let Some(c) = pt(&op["center"]) else { continue };
+                    let through = op["through"] == true;
+                    let depth = if through { through_depth } else { op["depth"].as_f64().unwrap_or(0.0) };
+                    let model = op["diameter"].as_f64().unwrap_or(0.0);
+                    let dia = tools.bore_dia(model);
+                    if (dia - model).abs() > 0.001 {
+                        self.mapped.push((model, dia));
+                    }
+                    if dia >= d - PLUNGE_FIT {
+                        self.circles.push((place.map(c), dia, depth));
+                    } else if o.drills == DrillStop::Skip {
+                        self.skipped.push(format!("{name}: Ø{} hole at {} is smaller than the router and drills are off: not drilled", num_short(dia), at(&op["center"])));
+                    } else {
+                        self.drills.push((dia, place.map(c), depth));
+                    }
+                }
+                "pocket" if on_top => self.pocket(name, op, place, t, tools, o, panel),
+                "bevel" => self.skipped.push(format!("{name}: mitre at {} is not V-cut by this post: that end is cut square", at(&op["center"]))),
+                _ => {
+                    let what = match kind {
+                        "bore" => format!("Ø{} hole", num_short(op["diameter"].as_f64().unwrap_or(0.0))),
+                        "countersink" => format!("Ø{} countersink", num_short(op["diameter"].as_f64().unwrap_or(0.0))),
+                        k => k.to_string(),
+                    };
+                    let face = match op["face"].as_str() {
+                        Some("edge") => "an edge",
+                        Some("ref") => "the top face",
+                        _ => "the underside",
+                    };
+                    self.skipped.push(format!("{name}: {what} at {} on {face} not written", at(&op["center"])));
+                }
+            }
+        }
+        for hole in panel["holes"].as_array().into_iter().flatten() {
+            let h = ccw(pts(hole).into_iter().map(|p| place.map(p)).collect());
+            if h.len() < 3 {
+                continue;
+            }
+            match offset(&h, -r) {
+                Some(path) => self.cutouts.push((if o.climb { path } else { path.reversed() }, through_depth)),
+                None => self.skipped.push(format!(
+                    "NOT CUT  {name}: cut-out near {} is narrower than the Ø{} router",
+                    fmt_pt(h[0]), num_short(d)
+                )),
+            }
+        }
+        if outline {
+            let ol = ccw(pts(&panel["outline"]).into_iter().map(|p| place.map(p)).collect());
+            if ol.len() >= 3 {
+                match offset(&ol, r) {
+                    // round the part clockwise to climb cut, counter-clockwise for conventional
+                    Some(path) => self.outlines.push((if o.climb { path.reversed() } else { path }, through_depth)),
+                    None => self.skipped.push(format!(
+                        "NOT CUT  {name}: its outline has a notch or slot narrower than the Ø{} router; the part is not cut out",
+                        num_short(d)
+                    )),
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pocket(&mut self, name: &str, op: &Value, place: Place, t: f64, tools: &Tooling, o: &Opts, panel: &Value) {
+        let d = tools.router_dia;
+        let mouth = ccw(pts(&op["outline"]));
+        if mouth.len() < 3 {
+            return;
+        }
+        let through = op["through"] == true;
+        let depth = if through { t + o.cut_below } else { op["depth"].as_f64().unwrap_or(0.0) };
+        let at = fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0])));
+        if let Some((a, b, width)) = narrow_groove(&mouth) {
+            if width < d - 0.01 {
+                self.skipped.push(format!(
+                    "NOT CUT  {name}: groove {} wide at {at} is narrower than the Ø{} router",
+                    num_short(width), num_short(d)
+                ));
+                return;
+            }
+            let (a, b, stopped) = trim_ends(a, b, d, pt(&panel["size"]));
+            if stopped {
+                self.skipped.push(format!("{name}: stopped groove at {at}: its ends are left round (Ø{})", num_short(d)));
+            }
+            let passes = passes_across(a, b, width, d, o.stepover);
+            // all passes as one run, stepping across at the ends
+            let mut run: Vec<P2> = Vec::new();
+            for (k, (pa, pb)) in passes.iter().enumerate() {
+                let (s, e) = if k % 2 == 0 { (*pa, *pb) } else { (*pb, *pa) };
+                run.push(place.map(s));
+                run.push(place.map(e));
+            }
+            self.grooves.push((run, depth));
+            return;
+        }
+        let poly: Vec<P2> = ccw(mouth.iter().map(|&p| place.map(p)).collect());
+        let r = d / 2.0;
+        if through {
+            match offset(&poly, -r) {
+                Some(path) => self.cutouts.push((if o.climb { path } else { path.reversed() }, depth)),
+                None => self.skipped.push(format!("NOT CUT  {name}: cut-out at {at} is narrower than the Ø{} router", num_short(d))),
+            }
+            return;
+        }
+        let runs = raster(&poly, r, d * o.stepover);
+        if runs.is_empty() {
+            self.skipped.push(format!("NOT CUT  {name}: pocket at {at} is narrower than the Ø{} router", num_short(d)));
+            return;
+        }
+        let wall = offset(&poly, -r).map(|p| if o.climb { p } else { p.reversed() });
+        if wall.is_none() {
+            self.skipped.push(format!("{name}: pocket at {at} is cleared but its walls get no finishing pass (a corner is tighter than the router)"));
+        }
+        self.pockets.push((runs, wall, depth));
+    }
+
+    fn report(mut self) -> Vec<String> {
+        let mut seen: Vec<(f64, f64)> = Vec::new();
+        for m in std::mem::take(&mut self.mapped) {
+            if !seen.iter().any(|s| (s.0 - m.0).abs() < 0.001 && (s.1 - m.1).abs() < 0.001) {
+                seen.push(m);
+            }
+        }
+        for (a, b) in seen {
+            self.skipped.push(format!("Ø{} holes in the model are drilled Ø{} (bore map)", num_short(a), num_short(b)));
+        }
+        self.skipped
+    }
+}
+
+/// Passes side by side along `a`–`b` clearing a groove `width` wide with a `d` router, no more
+/// than `stepover` of the router apart; the outer passes touch the groove's sides.
+fn passes_across(a: P2, b: P2, width: f64, d: f64, stepover: f64) -> Vec<(P2, P2)> {
+    let spare = (width - d).max(0.0);
+    if spare < 0.01 {
+        return vec![(a, b)];
+    }
+    let n = (spare / (stepover * d)).ceil() as usize + 1;
+    let across = right(unit(sub(b, a)));
+    (0..n)
+        .map(|i| {
+            let off = -spare / 2.0 + spare * i as f64 / (n - 1) as f64;
+            (add(a, mul(across, off)), add(b, mul(across, off)))
+        })
+        .collect()
+}
+
+/// Writes a plan as a whole program: header, drills by size, router work, outlines last.
+fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) -> String {
+    let mut p = Prog::new(o, t);
+    let d = tools.router_dia;
+    let r = d / 2.0;
+    let router = if tools.router_tool.is_empty() { format!("Ø{} mm router", num_short(d)) } else { format!("{} Ø{} mm router", tools.router_tool, num_short(d)) };
+    let mut sizes: Vec<f64> = Vec::new();
+    for (dia, _, _) in &plan.drills {
+        if !sizes.iter().any(|s| (s - dia).abs() < 0.001) {
+            sizes.push(*dia);
+        }
+    }
+    sizes.sort_by(f64::total_cmp);
+    p.comment(title);
+    p.comment(&format!(
+        "Stock {} x {} x {} {} - X0 Y0 its corner, Z0 {}",
+        p.n(size[0]), p.n(size[1]), p.n(t), if o.inch { "in" } else { "mm" },
+        if o.z_from_bed { "on the spoilboard" } else { "on top of the stock" }
+    ));
+    let mut tools_line = String::new();
+    for (k, s) in sizes.iter().enumerate() {
+        let _ = write!(tools_line, "T{} Ø{} mm drill, ", k + 2, num_short(*s));
+    }
+    let _ = write!(tools_line, "T1 {router}");
+    p.comment(&format!("Tools in order: {tools_line}"));
+    p.line(&format!("G90 G94 G17 {}", if o.inch { "G20" } else { "G21" }));
+    p.retract();
+    let has_router_work = !(plan.circles.is_empty() && plan.grooves.is_empty() && plan.pockets.is_empty() && plan.cutouts.is_empty() && plan.outlines.is_empty());
+    let mut first = true;
+    for (k, s) in sizes.iter().enumerate() {
+        let what = format!("T{} Ø{} mm drill", k + 2, num_short(*s));
+        if first {
+            p.comment(&format!("Start with {what} loaded, Z0 set"));
+            p.spindle_on();
+            first = false;
+        } else {
+            p.tool_change(k + 2, &what);
+        }
+        for (dia, c, depth) in &plan.drills {
+            if (dia - s).abs() < 0.001 {
+                p.peck(*c, *depth, o.pass_depth.min(*s * 2.0).max(1.0));
+            }
+        }
+    }
+    if has_router_work {
+        if first {
+            p.comment(&format!("Start with T1 {router} loaded, Z0 set"));
+            p.spindle_on();
+        } else {
+            p.tool_change(1, &format!("T1 {router}"));
+        }
+        for (c, dia, depth) in &plan.circles {
+            p.circle(*c, *dia, r, d * o.stepover, &levels(*depth, o.pass_depth));
+        }
+        for (run, depth) in &plan.grooves {
+            p.open(run, &levels(*depth, o.pass_depth));
+        }
+        for (runs, wall, depth) in &plan.pockets {
+            for z in levels(*depth, o.pass_depth) {
+                for run in runs {
+                    p.open(run, &[z]);
+                }
+            }
+            if let Some(w) = wall {
+                let tabbed: Vec<(Seg, bool)> = w.segs.iter().map(|&s| (s, false)).collect();
+                p.closed(w, &tabbed, &levels(*depth, o.pass_depth), None);
+            }
+        }
+        let tab_z = (o.tabs > 0 && o.tab_height > 0.0).then_some(-t + o.tab_height);
+        // a cut-out's waste is held by up to two tabs too, so it is not thrown
+        for (path, depth) in &plan.cutouts {
+            let tabbed = if tab_z.is_some() { with_tabs(path, o.tabs.min(2), o.tab_length + d) } else { path.segs.iter().map(|&s| (s, false)).collect() };
+            p.closed(path, &tabbed, &levels(*depth, o.pass_depth), tab_z);
+        }
+        for (path, depth) in &plan.outlines {
+            let tabbed = if tab_z.is_some() { with_tabs(path, o.tabs, o.tab_length + d) } else { path.segs.iter().map(|&s| (s, false)).collect() };
+            p.closed(path, &tabbed, &levels(*depth, o.pass_depth), tab_z);
+        }
+    }
+    p.retract();
+    p.line("M5");
+    p.line("G0 X0 Y0");
+    p.line("M30");
+    p.out
+}
+
+/// One laid-flat panel as a program of its own: the blank is the panel cut to size, so its
+/// outline is cut only when it is not a plain rectangle.
+pub fn panel_nc(panel: &Value, tools: &Tooling, o: &Opts) -> (String, Vec<String>) {
+    let size = pt(&panel["size"]).unwrap_or([0.0, 0.0]);
+    let t = panel["thickness"].as_f64().unwrap_or(0.0);
+    let outline = pts(&panel["outline"]);
+    let shaped = outline.len() >= 3 && !is_box(&outline, size);
+    let mut plan = Plan::default();
+    plan.part(panel, Place::Panel, shaped, tools, o);
+    let title = format!("{} - {} {} mm", panel["name"].as_str().unwrap_or("panel"), panel["material"].as_str().unwrap_or(""), num_short(t));
+    let text = write(&plan, &title, size, t, tools, o);
+    (text, plan.report())
+}
+
+/// One nested sheet as a program: every part's inside work, then every outline with tabs.
+pub fn sheet_nc(sheet: &Value, size: P2, panels: &[Value], tools: &Tooling, o: &Opts) -> Result<(String, Vec<String>), String> {
+    let t = sheet["thickness"].as_f64().unwrap_or(0.0);
+    let mut plan = Plan::default();
+    for v in sheet["parts"].as_array().into_iter().flatten() {
+        let pl = placement(v).ok_or_else(|| format!("a part on the sheet is not a placement: {v}"))?;
+        let panel = panels
+            .iter()
+            .find(|p| p["name"] == pl.id.as_str())
+            .ok_or_else(|| format!("the sheet places `{}`, which was not laid flat", pl.id))?;
+        plan.part(panel, Place::On(&pl), true, tools, o);
+    }
+    let title = format!(
+        "Sheet {} - {} {} mm",
+        sheet["index"].as_u64().unwrap_or(0), sheet["material"].as_str().unwrap_or(""), num_short(t)
+    );
+    let text = write(&plan, &title, size, t, tools, o);
+    Ok((text, plan.report()))
+}
+
+/// The G-code post.
+pub struct GCode(pub Opts);
+
+impl crate::post::Post for GCode {
+    fn id(&self) -> &'static str {
+        "gcode"
+    }
+
+    fn ext(&self) -> Option<&'static str> {
+        Some("nc")
+    }
+
+    fn notes(&self, tools: &Tooling) -> String {
+        let o = &self.0;
+        let mut s = String::from("G-code export (generic, G0/G1/G2/G3)\n\n");
+        let _ = writeln!(
+            s,
+            "Units {}. X0 Y0 is the sheet's corner (X along its length), Z0 {}.",
+            if o.inch { "inch (G20)" } else { "mm (G21)" },
+            if o.z_from_bed { "on the spoilboard" } else { "on top of the stock" }
+        );
+        let _ = writeln!(
+            s,
+            "Router Ø{} mm, {} mm/min ({} plunge), {} rpm, {} mm a pass, {} mm into the spoilboard, {} cutting.",
+            num_short(tools.router_dia), num_short(o.feed), num_short(o.plunge_feed), num_short(o.rpm),
+            num_short(o.pass_depth), num_short(o.cut_below), if o.climb { "climb" } else { "conventional" }
+        );
+        if o.tabs > 0 && o.tab_height > 0.0 {
+            let _ = writeln!(s, "Up to {} tabs a part, {} mm long, {} mm high: cut them free and sand.", o.tabs, num_short(o.tab_length), num_short(o.tab_height));
+        } else {
+            s.push_str("No tabs: hold parts down (vacuum, screws or tape) or they come loose on the last pass.\n");
+        }
+        match o.drills {
+            DrillStop::M6 => s.push_str("Holes smaller than the router: a drill per size, after M6 Tn (re-zero Z after each change).\n"),
+            DrillStop::M0 => s.push_str("Holes smaller than the router: a drill per size, after an M0 pause (re-zero Z after each change).\n"),
+            DrillStop::Skip => s.push_str("Holes smaller than the router are not drilled: they are listed below.\n"),
+        }
+        if o.spacing + 0.01 < tools.router_dia {
+            let _ = writeln!(
+                s,
+                "WARNING: Part spacing ({} mm) is less than the router ({} mm): neighbouring outlines cut into each other. Set Part spacing to at least the router's diameter.",
+                num_short(o.spacing), num_short(tools.router_dia)
+            );
+        }
+        s.push_str(
+            "The router must be centre cutting: it plunges straight down.\n\
+             Air-cut the first program (Z0 well above the stock) and check it in a G-code viewer first.\n\n",
+        );
+        s
+    }
+
+    fn panel(&self, panel: &Value, tools: &Tooling) -> Result<(String, Vec<String>), String> {
+        Ok(panel_nc(panel, tools, &self.0))
+    }
+
+    fn sheet(&self, sheet: &Value, size: [f64; 2], panels: &[Value], tools: &Tooling) -> Result<(String, Vec<String>), String> {
+        sheet_nc(sheet, size, panels, tools, &self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn tools(d: f64) -> Tooling {
+        Tooling { router_dia: d, ..Tooling::default() }
+    }
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<P2> {
+        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    fn bbox(p: &Path) -> (f64, f64, f64, f64) {
+        p.samples().iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |b, q| {
+            (b.0.min(q[0]), b.1.min(q[1]), b.2.max(q[0]), b.3.max(q[1]))
+        })
+    }
+
+    #[test]
+    fn an_outline_runs_a_radius_outside_with_arcs_round_its_corners() {
+        let path = offset(&rect(0.0, 0.0, 100.0, 50.0), 3.0).unwrap();
+        let (x0, y0, x1, y1) = bbox(&path);
+        assert!((x0 + 3.0).abs() < 1e-6 && (y0 + 3.0).abs() < 1e-6 && (x1 - 103.0).abs() < 1e-6 && (y1 - 53.0).abs() < 1e-6);
+        assert_eq!(path.segs.iter().filter(|s| matches!(s, Seg::Arc { ccw: true, .. })).count(), 4);
+        assert_eq!(path.segs.last().unwrap().end(), path.start, "closed");
+    }
+
+    #[test]
+    fn a_cutout_runs_a_radius_inside_and_a_too_small_one_is_refused() {
+        let path = offset(&rect(10.0, 10.0, 60.0, 40.0), -3.0).unwrap();
+        let (x0, y0, x1, y1) = bbox(&path);
+        assert!((x0 - 13.0).abs() < 1e-6 && (y0 - 13.0).abs() < 1e-6 && (x1 - 57.0).abs() < 1e-6 && (y1 - 37.0).abs() < 1e-6);
+        assert!(path.segs.iter().all(|s| matches!(s, Seg::Line(_))), "square corners inside: no arcs");
+        assert!(offset(&rect(0.0, 0.0, 5.0, 40.0), -3.0).is_none(), "5 wide, 6 mm router");
+    }
+
+    #[test]
+    fn a_notch_narrower_than_the_router_refuses_the_outline() {
+        // a 4 mm slot into the top edge
+        let p = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 50.0], [52.0, 50.0], [52.0, 30.0], [48.0, 30.0], [48.0, 50.0], [0.0, 50.0]];
+        assert!(offset(&p, 3.0).is_none());
+        // a 20 mm one is fine
+        let p = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 50.0], [60.0, 50.0], [60.0, 30.0], [40.0, 30.0], [40.0, 50.0], [0.0, 50.0]];
+        assert!(offset(&p, 3.0).is_some());
+    }
+
+    #[test]
+    fn a_curve_is_followed_without_an_arc_at_every_facet() {
+        let circle: Vec<P2> = (0..90).map(|k| {
+            let a = k as f64 * std::f64::consts::TAU / 90.0;
+            [50.0 + 40.0 * a.cos(), 50.0 + 40.0 * a.sin()]
+        }).collect();
+        let path = offset(&circle, 3.0).unwrap();
+        assert!(path.segs.iter().all(|s| matches!(s, Seg::Line(_))));
+        for q in path.samples() {
+            let r = len(sub(q, [50.0, 50.0]));
+            assert!(r > 42.9 && r < 43.1, "{r}");
+        }
+    }
+
+    /// Each tab's length along the path: runs of moves over a tab.
+    fn tab_runs(path: &Path, t: &[(Seg, bool)]) -> Vec<f64> {
+        let mut runs = Vec::new();
+        let mut at = path.start;
+        let mut cur: Option<f64> = None;
+        for (s, tab) in t {
+            let l = Path { start: at, segs: vec![*s] }.length();
+            cur = match (cur, tab) {
+                (Some(c), true) => Some(c + l),
+                (None, true) => Some(l),
+                (Some(c), false) => {
+                    runs.push(c);
+                    None
+                }
+                (None, false) => None,
+            };
+            at = s.end();
+        }
+        runs.extend(cur);
+        assert_eq!(at, path.start, "still closed");
+        runs
+    }
+
+    #[test]
+    fn tabs_leave_the_right_gap_and_fewer_on_small_parts() {
+        let path = offset(&rect(0.0, 0.0, 400.0, 300.0), 3.0).unwrap();
+        let runs = tab_runs(&path, &with_tabs(&path, 4, 16.0));
+        assert_eq!(runs.len(), 4);
+        assert!(runs.iter().all(|l| (l - 16.0).abs() < 1e-6), "{runs:?}");
+        let small = offset(&rect(0.0, 0.0, 40.0, 30.0), 3.0).unwrap();
+        assert!(tab_runs(&small, &with_tabs(&small, 4, 16.0)).len() <= 2);
+    }
+
+    #[test]
+    fn a_round_cutout_gets_tabs_across_its_facets() {
+        let circle: Vec<P2> = (0..72).map(|k| {
+            let a = k as f64 * std::f64::consts::TAU / 72.0;
+            [40.0 * a.cos(), 40.0 * a.sin()]
+        }).collect();
+        let path = offset(&circle, -3.175).unwrap();
+        let runs = tab_runs(&path, &with_tabs(&path, 2, 16.35));
+        assert_eq!(runs.len(), 2);
+        assert!(runs.iter().all(|l| (l - 16.35).abs() < 0.05), "{runs:?}");
+    }
+
+    #[test]
+    fn a_pocket_raster_stays_a_radius_off_every_wall() {
+        // an L-shaped pocket
+        let l = vec![[0.0, 0.0], [80.0, 0.0], [80.0, 30.0], [30.0, 30.0], [30.0, 70.0], [0.0, 70.0]];
+        let runs = raster(&l, 3.0, 2.4);
+        assert!(!runs.is_empty());
+        let n = l.len();
+        for run in &runs {
+            for w in run.windows(2) {
+                assert!(inside(w[0], &l));
+                for i in 0..n {
+                    assert!(seg_seg_dist([w[0], w[1]], [l[i], l[(i + 1) % n]]) > 3.0 - 0.02);
+                }
+            }
+        }
+        // the rows reach close to every wall: the area left is only the corners and scallops
+        let cut_len: f64 = runs.iter().flat_map(|r| r.windows(2).map(|w| len(sub(w[1], w[0])))).sum();
+        assert!(cut_len > 600.0, "{cut_len}");
+    }
+
+    fn panel() -> Value {
+        json!({
+            "name": "Side (L)", "material": "Ply", "thickness": 18.0, "size": [600.0, 300.0], "flipped": false,
+            "outline": [[0, 0], [600, 0], [600, 300], [0, 300]],
+            "holes": [[[200, 100], [260, 100], [260, 160], [200, 160]]],
+            "ops": [
+                {"kind": "bore", "face": "ref", "center": [37, 32, 0], "diameter": 5.0, "depth": 12.0, "through": false},
+                {"kind": "bore", "face": "ref", "center": [100, 100, 0], "diameter": 35.0, "depth": 13.0, "through": false},
+                {"kind": "bore", "face": "edge", "center": [0, 150, 9], "diameter": 8.0, "depth": 30.0, "through": false},
+                {"kind": "pocket", "face": "ref", "center": [300, 15, 0], "depth": 8.0, "through": false,
+                 "outline": [[0, 6, 0], [600, 6, 0], [600, 24, 0], [0, 24, 0]]}
+            ]
+        })
+    }
+
+    fn values(nc: &str, letter: char) -> Vec<f64> {
+        nc.lines()
+            .filter(|l| !l.starts_with('('))
+            .flat_map(|l| l.split(' ').filter(move |w| w.starts_with(letter)).filter_map(|w| w[1..].parse().ok()))
+            .collect()
+    }
+
+    #[test]
+    fn a_sheet_drills_first_then_routes_with_tabs_and_lists_what_it_left() {
+        let sheet = json!({"index": 1, "material": "Ply", "thickness": 18.0,
+            "parts": [{"id": "Side (L)", "x": 10.0, "y": 10.0, "rotation": 0, "length": 600.0, "width": 300.0}]});
+        let o = Opts::default();
+        let (nc, skipped) = sheet_nc(&sheet, [1220.0, 810.0], &[panel()], &tools(6.35), &o).unwrap();
+        assert!(nc.starts_with("(Sheet 1 - Ply 18 mm)"));
+        assert!(nc.contains("G21") && !nc.contains("G20"));
+        // the 5 mm hole is drilled first, then a tool change to the router
+        let m6 = nc.find("M6 T1").expect("change to the router");
+        assert!(nc[..m6].contains("X47 Y42"), "the drill hole at 37,32 moved by the placement");
+        assert!(nc.contains("Ø5 mm drill"));
+        // the router never goes below the spoilboard allowance, nor above safe Z
+        let zs = values(&nc, 'Z');
+        assert!(zs.iter().all(|z| *z >= -18.5 - 1e-9 && *z <= 10.0), "{zs:?}");
+        assert!(zs.contains(&-18.5));
+        // tabs: the outline rises to 3 mm above the bottom
+        assert!(zs.contains(&-15.0));
+        // the 35 mm hinge cup is milled with circles
+        assert!(nc.contains("G2 ") || nc.contains("G3 "));
+        assert!(skipped.iter().any(|s| s.contains("on an edge")), "{skipped:?}");
+        // the outline is last and outside the part
+        let last_cut = nc.rfind("G1 X").unwrap();
+        let xs = values(&nc[last_cut..], 'X');
+        assert!(xs[0] < 10.0 || xs[0] > 610.0 || values(&nc[last_cut..], 'Y')[0] < 10.0 || values(&nc[last_cut..], 'Y')[0] > 310.0);
+        assert!(nc.trim_end().ends_with("M30"));
+    }
+
+    #[test]
+    fn inch_output_and_z_on_the_bed() {
+        let o = Opts { inch: true, z_from_bed: true, drills: DrillStop::Skip, ..Opts::default() };
+        let (nc, skipped) = panel_nc(&panel(), &tools(6.35), &o);
+        assert!(nc.contains("G20"));
+        assert!(!nc.contains("M6"), "drills off: no tool change");
+        assert!(skipped.iter().any(|s| s.contains("not drilled")));
+        // Z0 on the bed: the deepest cut is 0.5 mm into the spoilboard, -0.0197 in
+        let zs = values(&nc, 'Z');
+        let min = zs.iter().cloned().fold(f64::INFINITY, f64::min);
+        assert!((min + 0.0197).abs() < 1e-4, "{min}");
+        // safe Z is 10 mm above the 18 mm top
+        assert!(zs.iter().any(|z| (z - 1.1024).abs() < 1e-4));
+    }
+
+    #[test]
+    fn a_groove_is_cleared_in_passes_and_a_narrow_one_left_out() {
+        let (nc, skipped) = panel_nc(&panel(), &tools(6.35), &Opts::default());
+        // 18 wide with 6.35: the passes are ≤ 2.54 apart, the outer ones touch the sides
+        let ys: Vec<f64> = values(&nc, 'Y').into_iter().filter(|y| (*y - 15.0).abs() <= 6.0).collect();
+        assert!(ys.iter().any(|y| (y - 9.175).abs() < 1e-3) && ys.iter().any(|y| (y - 20.825).abs() < 1e-3), "{ys:?}");
+        assert!(!skipped.iter().any(|s| s.contains("groove")));
+        let (_, skipped) = panel_nc(&panel(), &tools(19.05), &Opts::default());
+        assert!(skipped.iter().any(|s| s.contains("NOT CUT") && s.contains("groove")), "{skipped:?}");
+    }
+
+    #[test]
+    fn form_fields_read_and_bad_ones_are_named() {
+        let o = Opts::from_options(&json!({"gcode_units": "inch", "gcode_tabs": 2, "gcode_drills": "M0", "gcode_stepover": 50})).unwrap();
+        assert!(o.inch && o.tabs == 2 && o.drills == DrillStop::M0 && (o.stepover - 0.5).abs() < 1e-9);
+        assert!(Opts::from_options(&json!({"gcode_units": "furlong"})).unwrap_err().contains("mm or inch"));
+        assert!(Opts::from_options(&json!({"gcode_feed": 0})).unwrap_err().contains("gcode_feed"));
+    }
+
+    #[test]
+    #[ignore]
+    fn dump_sample() {
+        let sheet = json!({"index": 1, "material": "Ply", "thickness": 18.0,
+            "parts": [{"id": "Side (L)", "x": 10.0, "y": 10.0, "rotation": 90, "length": 300.0, "width": 600.0}]});
+        let (nc, sk) = sheet_nc(&sheet, [1220.0, 810.0], &[panel()], &tools(6.35), &Opts::default()).unwrap();
+        std::fs::write("/tmp/sample.nc", nc).unwrap();
+        println!("{sk:#?}");
+        let circle: Vec<Value> = (0..72).map(|k| {
+            let a = k as f64 * std::f64::consts::TAU / 72.0;
+            json!([400.0 + 40.0 * a.cos(), 150.0 + 40.0 * a.sin()])
+        }).collect();
+        let shaped = json!({
+            "name": "Shaped", "material": "Ply", "thickness": 18.0, "size": [600.0, 300.0],
+            "outline": [[0, 100], [75, 100], [75, 0], [600, 0], [600, 300], [0, 300]],
+            "holes": [circle],
+            "ops": [{"kind": "pocket", "face": "ref", "center": [150, 200, 0], "depth": 6.0, "through": false,
+                     "outline": [[100, 150, 0], [220, 150, 0], [220, 200, 0], [160, 200, 0], [160, 260, 0], [100, 260, 0]]}]
+        });
+        let sheet = json!({"index": 2, "material": "Ply", "thickness": 18.0,
+            "parts": [{"id": "Shaped", "x": 10.0, "y": 10.0, "rotation": 0, "length": 600.0, "width": 300.0}]});
+        let (nc, sk) = sheet_nc(&sheet, [1220.0, 810.0], &[shaped], &tools(6.35), &Opts::default()).unwrap();
+        std::fs::write("/tmp/shaped.nc", nc).unwrap();
+        println!("{sk:#?}");
+    }
+}
