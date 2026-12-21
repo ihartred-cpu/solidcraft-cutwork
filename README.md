@@ -66,7 +66,7 @@ The plugin tries to fail safe rather than cut something wrong:
 
 ## Install
 
-Install `layflat-nest-0.3.0.zip` from the SolidCraft Workshop or from a release. It works best with [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) installed too: Layflat reads grain and edge banding from Woodwork's part names, and leaves out its hardware, glass, legs and face frame parts. Woodwork isn't required. When it asks, choose an **output** folder: that is where **Write machine files** writes. You can change it later in Preferences › Plugins.
+Install **Layflat Nest** from the SolidCraft Workshop, or `layflat-nest-<version>.zip` from the [latest release](https://github.com/ihartred-cpu/solidcraft-layflat-nest/releases/latest). It works best with [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) installed too: Layflat reads grain and edge banding from Woodwork's part names, and leaves out its hardware, glass, legs and face frame parts. Woodwork isn't required. When it asks, choose an **output** folder: that is where **Write machine files** writes. You can change it later in Preferences › Plugins.
 
 ## Inputs
 
@@ -122,6 +122,13 @@ The command refuses to run while an earlier nest is still in the design: delete 
 *Pecking and passes*
 - `pass_depth` (**Router depth per pass**), default 0: how deep each router pass goes. Deeper cuts step down in even passes. 0 leaves it to the post: G-code uses `gcode_pass_depth`, the Biesse CIX post cuts the full depth in one pass.
 - `peck_depth` (**Drill peck depth**), default 0: how deep each drill peck goes before the drill comes up to clear chips. 0 leaves it to the post: G-code pecks at the pass depth (at most twice the drill), the Biesse CIX post bores in one plunge.
+- `onion_skin` (**Onion skin**), default 0 (off): leave this many mm uncut at the bottom of through cuts, so a thin skin holds each part (and the waste of a cut-out) on the spoilboard while the rest of the sheet is cut. 0.3 to 0.8 mm is usual. A path with a skin gets no tabs: the skin does their job.
+- `onion_skin_on` (**Onion skin on**), default `both`: `both` outlines and cut-outs, `outlines` only, or `cutouts` only.
+- `onion_skin_under` (**Onion skin only on parts under (m²)**), default 0: leave the skin only on parts smaller than this (their outline's area; 0.1 m² is about 1 sq ft), the ones vacuum holds worst. Larger parts are cut through (with tabs, on G-code). 0 is every part.
+- `onion_skin_cleanup` (**Cut the skin away at the end**), default off: after every part on the sheet is cut, one more pass at full depth round each skinned path, cut-outs first, cuts the skin away. Off, break the parts out and trim the skin with a flush-trim bit or a knife.
+- `onion_skin_cleanup_feed` (**Cleanup pass feed (%)**), default 50: the cleanup pass's feed as a share of the cutting feed (G-code only).
+
+A skin no thinner than the board is ignored for that part, which is cut through and listed in `report.txt`.
 
 *Paperwork*
 - `paperwork`, default on: also write `nest_sheets.html` and `labels.html`. Open them in a browser to print.
@@ -134,7 +141,7 @@ With `post` set to `gcode`, **Write machine files** writes one `.nc` program per
 
 - X0 Y0 is the sheet's corner, X along its length; Z0 is the top of the stock, or the spoilboard with `gcode_z_zero` `bed`. Set **Sheet length** and **Sheet width** to what your machine can cut.
 - The tool offset is in the path (no G41/G42): outlines run outside the parts, cut-outs and pocket walls inside. A notch, slot or groove narrower than the router is left out and listed as `NOT CUT`.
-- On each sheet: holes smaller than the router are drilled first, a drill per size after `M6 Tn` (or `M0`, or not at all, with `gcode_drills`), pecked `peck_depth` at a time; then the router mills larger holes, clears grooves and pockets, cuts the cut-outs, and cuts every outline last with tabs, `pass_depth` (or `gcode_pass_depth`) a pass.
+- On each sheet: holes smaller than the router are drilled first, a drill per size after `M6 Tn` (or `M0`, or not at all, with `gcode_drills`), pecked `peck_depth` at a time; then the router mills larger holes, clears grooves and pockets, cuts the cut-outs, and cuts every outline last with tabs, `pass_depth` (or `gcode_pass_depth`) a pass. With an onion skin, the outlines and cut-outs it applies to stop that far above the spoilboard instead and get no tabs; the cleanup pass, when on, comes last at its own feed.
 - Set **Router diameter** to your bit and **Part spacing** to at least that. The router plunges straight down, so it must be centre cutting.
 - Mitred ends (V cuts), edge bores and cuts on the underside are not written; they are listed in `report.txt`.
 
@@ -150,6 +157,7 @@ With `post` set to `biesse-cix`, **Write machine files** writes one Biesse CIX p
 
 - Set `router_tool` and every other tool name to your machine's tool table. With no router name, the `ROUT` macros carry no `TNM`.
 - Bores are the Rover's own `BG` macros, routing is `ROUT`. With `pass_depth` or `peck_depth` set, the post writes the macro's own pass count (`VTR`) and lets the machine step down, rather than writing each pass itself. Stepped passes have not been cut on a machine yet: check them in bSolid.
+- With an onion skin, a skinned `ROUT` goes to the board's thickness less the skin (not 0.127 below). With the cleanup on, a second `ROUT` round each skinned path, at full depth in one pass (no `VTR`), comes after every part in the file. Its feed is the tool's own. Not yet cut on a machine: check the depths in bSolid.
 - With a saw blade named, straight edge-to-edge grooves are sawn (see the list above).
 - `worklist`, default `bwkl`: `bwkl` writes a bSuite worklist and `wlist` the Rover's own format, each loading every CIX in order; `none` writes none.
 - `worklist_folder`, default `C:/WNC/home/d_xnc/P_P/` (bSuite's usual program folder): where the CIX files will sit on the machine's PC. Each worklist item points there.
@@ -186,7 +194,8 @@ With `cut_by` set to `saw`, **Nest panels on sheets** and **Write machine files*
   "v_bit":    {"name": "V90", "angle": 90, "below": 0.3},
   "saw":      {"name": "SAW", "kerf": 4.0, "dia": 120},
   "bore_map": [{"model": 7, "machine": 8}],
-  "steps":    {"pass_depth": 6, "peck_depth": 10}
+  "steps":    {"pass_depth": 6, "peck_depth": 10},
+  "onion_skin": {"thickness": 0.5, "on": "both", "under_area": 0, "cleanup": true, "cleanup_feed": 50}
 }
 ```
 
@@ -242,7 +251,8 @@ You need `cargo` with the `wasm32-unknown-unknown` target, `wasm-tools`, and `so
 
 ```
 rustup target add wasm32-unknown-unknown
-python build.py        # cargo test, wasm build, dist/layflat-nest-0.3.0.zip, plugin check
+python build.py        # cargo test, wasm build, dist/layflat-nest-<version>.zip, plugin check,
+                       # and solidcraft-workshop.json set to that version
 ```
 
 `cargo test` runs without SolidCraft: every module is plain Rust over the app's JSON commands.

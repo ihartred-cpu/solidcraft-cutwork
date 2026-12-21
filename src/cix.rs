@@ -49,6 +49,7 @@ const CRC_RIGHT: u32 = 2;
 
 /// The tools the writer cuts with: see `crate::tooling`. Kept under its old name here.
 pub use crate::tooling::{parse_bore_map, parse_tools, Tooling as Opts};
+use crate::tooling::Skin;
 
 /// Where a part's points go: as they are (a panel file), or onto a sheet.
 #[derive(Clone, Copy)]
@@ -105,6 +106,15 @@ pub(crate) fn area2(p: &[P2]) -> f64 {
 }
 
 /// The outline is just its box (nothing to route when the panel is cut to size).
+/// A part's area, mm²: its outline's, or its box's when it has none.
+pub(crate) fn part_area(panel: &Value) -> f64 {
+    let o = pts(&panel["outline"]);
+    if o.len() >= 3 {
+        return area2(&o).abs() / 2.0;
+    }
+    pt(&panel["size"]).map_or(0.0, |s| s[0] * s[1])
+}
+
 pub(crate) fn is_box(outline: &[P2], size: P2) -> bool {
     let corners = [[0.0, 0.0], [size[0], 0.0], [size[0], size[1]], [0.0, size[1]]];
     outline.len() == 4
@@ -330,6 +340,8 @@ struct Cuts<'a> {
     skipped: Vec<String>,
     /// Bore diameters drilled with another bit: (model, machine), once each per file.
     mapped: Vec<(f64, f64)>,
+    /// Through routs that left an onion skin, for the cleanup pass: (path, closed, crc, board).
+    cleanup: Vec<(Vec<P2>, bool, u32, f64)>,
 }
 
 impl Cuts<'_> {
@@ -452,6 +464,52 @@ impl Cuts<'_> {
         }
         cut
     }
+    /// The onion skin a through cut in `panel` leaves (`cutout`: an inside one), listing a skin
+    /// that is not thinner than the board.
+    fn skin(&mut self, panel: &Value, cutout: bool) -> Option<f64> {
+        let t = panel["thickness"].as_f64().unwrap_or(0.0);
+        match self.opts.onion.for_cut(t, part_area(panel), cutout) {
+            Skin::Leave(s) => Some(s),
+            Skin::None => None,
+            Skin::TooThick => {
+                let note = format!(
+                    "{}: onion skin {} mm is not thinner than the {} mm board: cut through",
+                    panel["name"].as_str().unwrap_or("?"), num_short(self.opts.onion.thickness), num_short(t)
+                );
+                if !self.skipped.contains(&note) {
+                    self.skipped.push(note);
+                }
+                None
+            }
+        }
+    }
+
+    /// A through rout of the main router round `p` in a board `t` thick: stopping `skin` above
+    /// the bottom when there is one, and kept for the cleanup pass when that is on.
+    fn through(&mut self, p: &[P2], closed: bool, t: f64, crc: u32, skin: Option<f64>) {
+        let (tool, dia) = (self.opts.router_tool.clone(), self.opts.router_dia);
+        match skin {
+            Some(s) => {
+                self.w.rout(p, closed, t - s, false, crc, &tool, dia);
+                if self.opts.onion.cleanup {
+                    self.cleanup.push((p.to_vec(), closed, crc, t));
+                }
+            }
+            None => self.w.rout(p, closed, t, true, crc, &tool, dia),
+        }
+    }
+
+    /// The onion skin's cleanup: one pass round every skinned rout at full depth (no `VTR`),
+    /// after every part on the file is cut.
+    fn finish(&mut self) {
+        let (tool, dia) = (self.opts.router_tool.clone(), self.opts.router_dia);
+        let step = std::mem::replace(&mut self.w.pass_depth, 0.0);
+        for (p, closed, crc, t) in std::mem::take(&mut self.cleanup) {
+            self.w.rout(&p, closed, t, true, crc, &tool, dia);
+        }
+        self.w.pass_depth = step;
+    }
+
     /// Bores, then pockets, then through cut-outs, then (when `outline`) the outline: a part stays
     /// held until its last cut.
     fn panel(&mut self, panel: &Value, place: Place, outline: bool, others: &[Vec<P2>]) {
@@ -523,7 +581,12 @@ impl Cuts<'_> {
                 },
                 // counter-clockwise: the inside is on the left
                 _ => {
-                    self.w.rout(&mapped, true, depth, through, CRC_LEFT, &tool, dia);
+                    if through {
+                        let skin = self.skin(panel, true);
+                        self.through(&mapped, true, depth, CRC_LEFT, skin);
+                    } else {
+                        self.w.rout(&mapped, true, depth, false, CRC_LEFT, &tool, dia);
+                    }
                     if !through {
                         self.skipped.push(format!(
                             "{name}: pocket at {} routed round its edge only, not cleared",
@@ -543,7 +606,8 @@ impl Cuts<'_> {
                 h.reverse();
             }
             let mapped: Vec<P2> = h.iter().map(|&p| place.map(p)).collect();
-            self.w.rout(&mapped, true, t, true, CRC_RIGHT, &tool, dia);
+            let skin = self.skin(panel, true);
+            self.through(&mapped, true, t, CRC_RIGHT, skin);
         }
         if outline {
             self.outline(panel, place, &[]);
@@ -554,7 +618,7 @@ impl Cuts<'_> {
     /// Sides that lie on a V-cut line (`vcut`) are already cut: the rest is routed as open runs.
     fn outline(&mut self, panel: &Value, place: Place, vcut: &[[P2; 2]]) {
         let t = panel["thickness"].as_f64().unwrap_or(0.0);
-        let (tool, dia) = (self.opts.router_tool.clone(), self.opts.router_dia);
+        let skin = self.skin(panel, false);
         let mut o = pts(&panel["outline"]);
         if o.len() < 3 {
             return;
@@ -570,7 +634,7 @@ impl Cuts<'_> {
         };
         let Some(first) = (0..n).find(|&i| on_cut(i)) else {
             let mapped: Vec<P2> = o.iter().map(|&p| place.map(p)).collect();
-            self.w.rout(&mapped, true, t, true, CRC_RIGHT, &tool, dia);
+            self.through(&mapped, true, t, CRC_RIGHT, skin);
             return;
         };
         // walk the sides from just after a V-cut side; each run of uncut sides is one open path
@@ -579,7 +643,7 @@ impl Cuts<'_> {
             let i = (first + k) % n;
             if on_cut(i) {
                 if run.len() >= 2 {
-                    self.w.rout(&run, false, t, true, CRC_RIGHT, &tool, dia);
+                    self.through(&run, false, t, CRC_RIGHT, skin);
                 }
                 run.clear();
                 continue;
@@ -590,7 +654,7 @@ impl Cuts<'_> {
             run.push(place.map(o[(i + 1) % n]));
         }
         if run.len() >= 2 {
-            self.w.rout(&run, false, t, true, CRC_RIGHT, &tool, dia);
+            self.through(&run, false, t, CRC_RIGHT, skin);
         }
     }
 
@@ -746,12 +810,13 @@ pub fn panel_cix(panel: &Value, opts: &Opts) -> (String, Vec<String>) {
     w.steps(opts);
     let outline = pts(&panel["outline"]);
     let shaped = outline.len() >= 3 && !is_box(&outline, size);
-    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new() };
+    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new(), cleanup: Vec::new() };
     cuts.panel(panel, Place::Panel, false, &[]);
     let vcut = cuts.vcuts(panel, Place::Panel, &[]);
     if shaped || !vcut.is_empty() {
         cuts.outline(panel, Place::Panel, &vcut);
     }
+    cuts.finish();
     let skipped = cuts.report();
     (w.out, skipped)
 }
@@ -783,7 +848,7 @@ pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Resu
     let others = |k: usize| -> Vec<Vec<P2>> {
         footprints.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, f)| f.clone()).collect()
     };
-    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new() };
+    let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new(), cleanup: Vec::new() };
     for (k, (panel, pl)) in placed.iter().enumerate() {
         cuts.panel(panel, Place::On(pl), false, &others(k));
     }
@@ -794,6 +859,7 @@ pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Resu
     for ((panel, pl), vcut) in placed.iter().zip(&vcuts) {
         cuts.outline(panel, Place::On(pl), vcut);
     }
+    cuts.finish();
     let skipped = cuts.report();
     Ok((w.out, skipped))
 }
@@ -869,6 +935,26 @@ impl crate::post::Post for BiesseCix {
                  Not yet cut on the machine: check the passes in bSolid.\n",
                 if tools.pass_depth > 0.0 { num_short(tools.pass_depth) } else { "full depth".into() },
                 if tools.peck_depth > 0.0 { num_short(tools.peck_depth) } else { "one plunge".into() },
+            );
+        }
+        let skin = &tools.onion;
+        if skin.thickness > 0.0 {
+            let _ = writeln!(
+                report,
+                "Onion skin: through routs stop {} mm above the bottom of the board (DP/ZE to that depth, no 0.127 below){}. \
+                 {} Not yet cut on the machine: check the depths in bSolid.\n",
+                num_short(skin.thickness),
+                match skin.on {
+                    crate::tooling::SkinOn::Both => "",
+                    crate::tooling::SkinOn::Outlines => ", outlines only",
+                    crate::tooling::SkinOn::Cutouts => ", cut-outs only",
+                },
+                if skin.cleanup {
+                    "A second ROUT round each skinned path, at full depth in one pass, comes after every part on the sheet \
+                     and cuts the skin away; its feed is the tool's own (the cleanup feed is for G-code)."
+                } else {
+                    "No cleanup pass: break the parts out and trim the skin."
+                }
             );
         }
         if tools.v_tool.is_empty() {
@@ -1197,6 +1283,61 @@ mod tests {
         let ze = values(last, "ZE");
         assert_eq!((ze[0].as_str(), ze[9].as_str()), ("30.8270", "-30.8270"));
         assert!(!last.contains("TNM"), "no tool named: no TNM");
+    }
+
+    fn skinned(on: crate::tooling::SkinOn, cleanup: bool) -> Opts {
+        Opts { onion: crate::tooling::OnionSkin { thickness: 0.5, on, cleanup, ..Default::default() }, ..Opts::default() }
+    }
+
+    fn shaped() -> Value {
+        let mut p = side();
+        p["ops"] = json!([]);
+        p["outline"] = json!([[0, 0], [700, 0], [700, 400], [600, 400], [600, 500], [0, 500]]);
+        p["holes"] = json!([[[100, 100], [100, 200], [200, 200], [200, 100]]]);
+        p
+    }
+
+    #[test]
+    fn an_onion_skin_stops_routs_short_and_the_cleanup_cuts_through_last() {
+        use crate::tooling::SkinOn;
+        // 18 - 0.5 deep from 12.7 above: 30.2; not through
+        let (cix, _) = panel_cix(&shaped(), &skinned(SkinOn::Both, false));
+        assert_eq!(cix.matches("NAME=ROUT\n").count(), 2);
+        for r in routs(&cix) {
+            assert_eq!(values(r, "ZE")[0], "30.2000");
+        }
+        // with the cleanup: the cut-out, the outline, then both again at full depth in one pass
+        let opts = Opts { pass_depth: 6.0, ..skinned(SkinOn::Both, true) };
+        let (cix, _) = panel_cix(&shaped(), &opts);
+        let r = routs(&cix);
+        assert_eq!(r.len(), 4);
+        let first_ze: Vec<String> = r.iter().map(|m| values(m, "ZE")[0].clone()).collect();
+        assert_eq!(first_ze, ["30.2000", "30.2000", "30.8270", "30.8270"]);
+        let vtr: Vec<Option<String>> = r.iter().map(|m| values(m.split("NAME=START_POINT").next().unwrap(), "VTR").pop()).collect();
+        assert_eq!(vtr, [Some("3".into()), Some("3".into()), None, None]);
+        assert_eq!(values(&cix, "CRC"), ["2", "2", "2", "2"]);
+        // outlines only: the cut-out goes through
+        let (cix, _) = panel_cix(&shaped(), &skinned(SkinOn::Outlines, false));
+        let ze: Vec<String> = routs(&cix).iter().map(|m| values(m, "ZE")[0].clone()).collect();
+        assert_eq!(ze, ["30.8270", "30.2000"]);
+        // too thick for the board: through, and listed once
+        let mut thick = skinned(SkinOn::Both, false);
+        thick.onion.thickness = 20.0;
+        let (cix, skipped) = panel_cix(&shaped(), &thick);
+        assert!(routs(&cix).iter().all(|m| values(m, "ZE")[0] == "30.8270"));
+        assert_eq!(skipped.iter().filter(|s| s.contains("onion skin 20 mm")).count(), 1, "{skipped:?}");
+        assert!(crate::post::Post::notes(&BiesseCix, &opts).contains("Onion skin"));
+    }
+
+    #[test]
+    fn on_a_sheet_every_cleanup_comes_after_every_outline() {
+        let sheet = json!({"index": 1, "material": "Birch plywood", "thickness": 18.0, "parts": [
+            {"id": "Base Side L", "x": 10.0, "y": 10.0, "rotation": 0, "length": 700.0, "width": 500.0, "origin": [0.0, 0.0]},
+            {"id": "Base Side L", "x": 722.0, "y": 10.0, "rotation": 90, "length": 500.0, "width": 700.0, "origin": [0.0, 0.0]}]});
+        let (cix, _) = sheet_cix(&sheet, [2800.0, 2070.0], &[shaped()], &skinned(crate::tooling::SkinOn::Both, true)).unwrap();
+        let ze: Vec<String> = routs(&cix).iter().map(|m| values(m, "ZE")[0].clone()).collect();
+        assert_eq!(ze.len(), 8);
+        assert!(ze[..4].iter().all(|z| z == "30.2000") && ze[4..].iter().all(|z| z == "30.8270"), "{ze:?}");
     }
 
     #[test]

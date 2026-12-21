@@ -11,7 +11,8 @@
 //!   "v_bit":    {"name": "V90", "angle": 90, "below": 0.3},
 //!   "saw":      {"name": "SAW", "kerf": 4.0, "dia": 120},
 //!   "bore_map": [{"model": 7, "machine": 8}],
-//!   "steps":    {"pass_depth": 6, "peck_depth": 10}
+//!   "steps":    {"pass_depth": 6, "peck_depth": 10},
+//!   "onion_skin": {"thickness": 0.5, "on": "both", "under_area": 0, "cleanup": true, "cleanup_feed": 50}
 //! }
 //! ```
 //!
@@ -51,6 +52,108 @@ pub struct Tooling {
     /// How deep each drill peck goes before the drill comes up to clear chips, mm; 0 leaves it to
     /// the post (Biesse CIX: one plunge; G-code: the pass depth, at most twice the drill).
     pub peck_depth: f64,
+    /// A thin skin left under through cuts to hold parts down: see `OnionSkin`.
+    pub onion: OnionSkin,
+}
+
+/// Which through cuts an onion skin is left under.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SkinOn {
+    Both,
+    Outlines,
+    Cutouts,
+}
+
+impl SkinOn {
+    fn id(self) -> &'static str {
+        match self {
+            SkinOn::Both => "both",
+            SkinOn::Outlines => "outlines",
+            SkinOn::Cutouts => "cutouts",
+        }
+    }
+
+    fn parse(s: &str, what: &str) -> Result<SkinOn, String> {
+        match s.trim() {
+            "" | "both" => Ok(SkinOn::Both),
+            "outlines" => Ok(SkinOn::Outlines),
+            "cutouts" => Ok(SkinOn::Cutouts),
+            other => Err(format!("{what} `{other}`: both, outlines or cutouts")),
+        }
+    }
+}
+
+/// Onion skin: through cuts (outlines, cut-outs) stop `thickness` above the bottom of the board,
+/// so the skin holds the part (and a cut-out's waste) in place while the rest of the sheet is
+/// cut. With `cleanup`, one last pass at full depth round each skinned path, after every part is
+/// cut, takes the skin off; without it the parts are broken out and the skin trimmed by hand.
+/// A path with a skin gets no tabs: the skin does their job.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OnionSkin {
+    /// mm left under the cut; 0 is off.
+    pub thickness: f64,
+    pub on: SkinOn,
+    /// Only parts smaller than this, m² (their outline's area); 0 is every part.
+    pub under_area: f64,
+    /// A final pass round each skinned path that cuts the skin away.
+    pub cleanup: bool,
+    /// The cleanup pass's feed, % of the cutting feed (posts that write feeds: G-code).
+    pub cleanup_feed: f64,
+}
+
+impl Default for OnionSkin {
+    fn default() -> Self {
+        OnionSkin { thickness: 0.0, on: SkinOn::Both, under_area: 0.0, cleanup: false, cleanup_feed: 50.0 }
+    }
+}
+
+/// What a through cut does about an onion skin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Skin {
+    /// Cut through as usual.
+    None,
+    /// Stop this many mm above the bottom.
+    Leave(f64),
+    /// A skin was asked for but is not thinner than the board: cut through, and say so.
+    TooThick,
+}
+
+impl OnionSkin {
+    /// The skin for a through cut in a board `t` thick, on a part `area` mm² in size;
+    /// `cutout` for an inside cut-out, else the outline.
+    pub fn for_cut(&self, t: f64, area: f64, cutout: bool) -> Skin {
+        let kind = match self.on {
+            SkinOn::Both => true,
+            SkinOn::Outlines => !cutout,
+            SkinOn::Cutouts => cutout,
+        };
+        if self.thickness <= 0.0 || !kind || (self.under_area > 0.0 && area >= self.under_area * 1e6) {
+            Skin::None
+        } else if self.thickness >= t - 0.01 {
+            Skin::TooThick
+        } else {
+            Skin::Leave(self.thickness)
+        }
+    }
+
+    /// One line for report.txt; empty when off.
+    pub fn summary(&self) -> String {
+        if self.thickness <= 0.0 {
+            return String::new();
+        }
+        let on = match self.on {
+            SkinOn::Both => "outlines and cut-outs",
+            SkinOn::Outlines => "outlines",
+            SkinOn::Cutouts => "cut-outs",
+        };
+        let under = if self.under_area > 0.0 { format!(" of parts under {} m²", crate::cix::num_short(self.under_area)) } else { String::new() };
+        let end = if self.cleanup {
+            format!("cut away by a last pass at {}% feed", crate::cix::num_short(self.cleanup_feed))
+        } else {
+            "left for the operator".to_string()
+        };
+        format!("  onion skin {} mm under {on}{under}, {end}\n", crate::cix::num_short(self.thickness))
+    }
 }
 
 impl Default for Tooling {
@@ -68,6 +171,7 @@ impl Default for Tooling {
             bore_map: Vec::new(),
             pass_depth: 0.0,
             peck_depth: 0.0,
+            onion: OnionSkin::default(),
         }
     }
 }
@@ -121,6 +225,16 @@ impl Tooling {
             bore_map: parse_bore_map(&text("bore_map"))?,
             pass_depth: step(options, "pass_depth", "Router depth per pass")?,
             peck_depth: step(options, "peck_depth", "Drill peck depth")?,
+            onion: OnionSkin {
+                thickness: step(options, "onion_skin", "Onion skin")?,
+                on: SkinOn::parse(options["onion_skin_on"].as_str().unwrap_or(""), "Onion skin on")?,
+                under_area: step(options, "onion_skin_under", "Onion skin only on parts under")?,
+                cleanup: options["onion_skin_cleanup"].as_bool().unwrap_or(false),
+                cleanup_feed: match &options["onion_skin_cleanup_feed"] {
+                    Value::Null => 50.0,
+                    v => v.as_f64().filter(|f| *f > 0.0 && *f <= 100.0).ok_or("Cleanup pass feed must be above 0 and at most 100 %")?,
+                },
+            },
         })
     }
 
@@ -192,6 +306,30 @@ impl Tooling {
                 }
             }
         }
+        let os = &v["onion_skin"];
+        if !os.is_null() {
+            if !os.is_object() {
+                return Err("tooling file: onion_skin must be an object".into());
+            }
+            let o = &mut t.onion;
+            for (key, slot) in [("thickness", &mut o.thickness), ("under_area", &mut o.under_area)] {
+                if !os[key].is_null() {
+                    *slot = os[key].as_f64().filter(|d| *d >= 0.0).ok_or_else(|| format!("tooling file: onion_skin {key} must be 0 or more"))?;
+                }
+            }
+            if !os["on"].is_null() {
+                o.on = SkinOn::parse(os["on"].as_str().ok_or("tooling file: onion_skin on must be text")?, "tooling file: onion_skin on")?;
+            }
+            if !os["cleanup"].is_null() {
+                o.cleanup = os["cleanup"].as_bool().ok_or("tooling file: onion_skin cleanup must be true or false")?;
+            }
+            if !os["cleanup_feed"].is_null() {
+                o.cleanup_feed = os["cleanup_feed"]
+                    .as_f64()
+                    .filter(|f| *f > 0.0 && *f <= 100.0)
+                    .ok_or("tooling file: onion_skin cleanup_feed must be above 0 and at most 100")?;
+            }
+        }
         if let Some(bm) = v.get("bore_map") {
             let bm = bm.as_array().ok_or("tooling file: bore_map must be a list")?;
             t.bore_map = bm
@@ -211,6 +349,10 @@ impl Tooling {
             "saw": {"name": self.saw_tool, "kerf": self.saw_kerf, "dia": self.saw_dia},
             "bore_map": self.bore_map.iter().map(|(m, b)| json!({"model": m, "machine": b})).collect::<Vec<_>>(),
             "steps": {"pass_depth": self.pass_depth, "peck_depth": self.peck_depth},
+            "onion_skin": {
+                "thickness": self.onion.thickness, "on": self.onion.on.id(), "under_area": self.onion.under_area,
+                "cleanup": self.onion.cleanup, "cleanup_feed": self.onion.cleanup_feed,
+            },
         })
     }
 
@@ -241,6 +383,7 @@ impl Tooling {
         if self.peck_depth > 0.0 {
             s.push_str(&format!("  drill pecks {} deep\n", self.peck_depth));
         }
+        s.push_str(&self.onion.summary());
         s
     }
 }
@@ -328,6 +471,7 @@ mod tests {
             bore_map: vec![(7.0, 8.0)],
             pass_depth: 6.0,
             peck_depth: 10.0,
+            onion: OnionSkin { thickness: 0.4, on: SkinOn::Outlines, under_area: 0.25, cleanup: true, cleanup_feed: 40.0 },
         }
     }
 
@@ -387,6 +531,46 @@ mod tests {
         assert_eq!((t.pass_depth, t.peck_depth), (6.0, 4.0));
         assert!(Tooling::from_json(&json!({"steps": {"pass_depth": -2}}), &base).is_err());
         assert!(shop().summary().contains("drill pecks 10 deep"));
+    }
+
+    #[test]
+    fn onion_skin_comes_from_the_form_or_the_file() {
+        // off unless asked
+        let t = Tooling::from_options(&json!({})).unwrap();
+        assert_eq!(t.onion, OnionSkin::default());
+        assert_eq!(t.onion.for_cut(18.0, 1e5, false), Skin::None);
+        let t = Tooling::from_options(&json!({
+            "onion_skin": 0.5, "onion_skin_on": "cutouts", "onion_skin_under": 0.1,
+            "onion_skin_cleanup": true, "onion_skin_cleanup_feed": 30
+        }))
+        .unwrap();
+        assert_eq!(t.onion, OnionSkin { thickness: 0.5, on: SkinOn::Cutouts, under_area: 0.1, cleanup: true, cleanup_feed: 30.0 });
+        assert!(Tooling::from_options(&json!({"onion_skin_on": "edges"})).unwrap_err().contains("Onion skin on"));
+        assert!(Tooling::from_options(&json!({"onion_skin": -1})).unwrap_err().contains("Onion skin"));
+        assert!(Tooling::from_options(&json!({"onion_skin_cleanup_feed": 0})).is_err());
+        // the file sets only what it names
+        let t = Tooling::from_json(&json!({"onion_skin": {"thickness": 0.8}}), &shop()).unwrap();
+        assert_eq!((t.onion.thickness, t.onion.on, t.onion.cleanup), (0.8, SkinOn::Outlines, true));
+        assert!(Tooling::from_json(&json!({"onion_skin": {"on": "sides"}}), &shop()).is_err());
+        assert!(Tooling::from_json(&json!({"onion_skin": 1}), &shop()).is_err());
+        assert!(shop().summary().contains("onion skin 0.4 mm under outlines of parts under 0.25 m², cut away by a last pass at 40% feed"));
+    }
+
+    #[test]
+    fn onion_skin_picks_its_cuts() {
+        let all = OnionSkin { thickness: 0.5, ..OnionSkin::default() };
+        assert_eq!(all.for_cut(18.0, 1e6, false), Skin::Leave(0.5));
+        assert_eq!(all.for_cut(18.0, 1e6, true), Skin::Leave(0.5));
+        // no thinner than the board: cut through, flagged
+        assert_eq!(all.for_cut(0.5, 1e6, false), Skin::TooThick);
+        let outlines = OnionSkin { on: SkinOn::Outlines, ..all.clone() };
+        assert_eq!(outlines.for_cut(18.0, 1e6, true), Skin::None);
+        let cutouts = OnionSkin { on: SkinOn::Cutouts, ..all.clone() };
+        assert_eq!(cutouts.for_cut(18.0, 1e6, false), Skin::None);
+        // small parts only: 0.1 m² is 100 000 mm²
+        let small = OnionSkin { under_area: 0.1, ..all };
+        assert_eq!(small.for_cut(18.0, 99_999.0, false), Skin::Leave(0.5));
+        assert_eq!(small.for_cut(18.0, 100_000.0, false), Skin::None);
     }
 
     #[test]

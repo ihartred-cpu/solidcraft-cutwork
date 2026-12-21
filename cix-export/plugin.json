@@ -1,7 +1,7 @@
 {
   "id": "layflat-cix",
   "name": "Layflat CIX",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Exports the panels, laid flat and nested on sheets, as Biesse CIX files.",
   "capabilities": [
     "formats@0.2"
@@ -201,6 +201,42 @@
               "default": 0,
               "minimum": 0,
               "description": "How deep each drill peck goes before the drill comes up to clear chips, in mm. 0: Biesse CIX bores in one plunge, G-code pecks at the pass depth (at most twice the drill). Biesse CIX writes it as the bore's own passes (VTR)."
+            },
+            "onion_skin": {
+              "type": "number",
+              "title": "Onion skin",
+              "unit": "mm",
+              "default": 0,
+              "minimum": 0,
+              "description": "Leave this much uncut at the bottom of through cuts (outlines, cut-outs), so a thin skin holds the parts on the spoilboard while the rest of the sheet is cut. 0 is off. A path with a skin gets no tabs. Biesse CIX: the ROUT stops that far up (not yet cut on the machine: check in bSolid)."
+            },
+            "onion_skin_on": {
+              "type": "string",
+              "title": "Onion skin on",
+              "description": "Which through cuts keep the skin: both outlines and cut-outs, outlines only, or cut-outs only (the waste inside a part).",
+              "enum": ["both", "outlines", "cutouts"],
+              "default": "both"
+            },
+            "onion_skin_under": {
+              "type": "number",
+              "title": "Onion skin only on parts under (m²)",
+              "default": 0,
+              "minimum": 0,
+              "description": "Leave the skin only on parts smaller than this (their outline's area, m²; 0.1 m² is about 1 sq ft), which vacuum holds worst. 0: every part."
+            },
+            "onion_skin_cleanup": {
+              "type": "boolean",
+              "title": "Cut the skin away at the end",
+              "description": "After every part on the sheet is cut, one more pass at full depth round each skinned path, cut-outs first, cuts the skin away. Off: break the parts out and trim the skin by hand.",
+              "default": false
+            },
+            "onion_skin_cleanup_feed": {
+              "type": "number",
+              "title": "Cleanup pass feed (%)",
+              "default": 50,
+              "minimum": 1,
+              "maximum": 100,
+              "description": "The cleanup pass's feed, as a share of the cutting feed, so the freed parts are not pushed about. G-code only: Biesse CIX cuts at the tool's own feed."
             },
             "paperwork": {
               "type": "boolean",

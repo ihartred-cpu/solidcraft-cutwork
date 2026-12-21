@@ -12,14 +12,17 @@
 //! - Depth is taken in passes of `pass_depth` (the tooling's), or `gcode_pass_depth` when that is
 //!   0; drills peck `peck_depth` at a time, or the pass depth (at most twice the drill) when that
 //!   is 0. Through cuts go `gcode_cut_below` into the spoilboard.
+//! - Onion skin (the tooling's `onion`): the outlines and cut-outs it applies to stop that far
+//!   above the spoilboard and get no tabs; with its cleanup on, one last pass at full depth round
+//!   each of them, cut-outs first, at a slower feed, after every part is cut.
 //!
 //! Everything the form asks for is in mm (feeds in mm/min); `gcode_units` `inch` only changes what
 //! the program says. Edge bores, cuts on the underside, countersinks and V-cut mitres are listed in
 //! report.txt, not written.
 
-use crate::cix::{area2, dist_to_segment, fmt_pt, is_box, narrow_groove, num_short, placement, pt, pts, segments_cross, trim_ends};
+use crate::cix::{area2, dist_to_segment, fmt_pt, is_box, narrow_groove, num_short, part_area, placement, pt, pts, segments_cross, trim_ends};
 use crate::nest;
-use crate::tooling::Tooling;
+use crate::tooling::{Skin, SkinOn, Tooling};
 use serde_json::Value;
 use std::fmt::Write as _;
 
@@ -565,11 +568,13 @@ struct Prog<'a> {
     /// The tool's Z (on the top's scale); `None` before the first move.
     z: Option<f64>,
     feed: Option<f64>,
+    /// The cutting feed's share: 1, less for the onion skin's cleanup pass.
+    feed_scale: f64,
 }
 
 impl<'a> Prog<'a> {
     fn new(o: &'a Opts, thickness: f64) -> Self {
-        Prog { out: String::new(), o, z0: if o.z_from_bed { thickness } else { 0.0 }, z: None, feed: None }
+        Prog { out: String::new(), o, z0: if o.z_from_bed { thickness } else { 0.0 }, z: None, feed: None, feed_scale: 1.0 }
     }
 
     /// A length in the program's units, plain.
@@ -631,7 +636,7 @@ impl<'a> Prog<'a> {
     }
 
     fn go(&mut self, s: Seg) {
-        let f = self.o.feed;
+        let f = self.o.feed * self.feed_scale;
         match s {
             Seg::Line(p) => {
                 let (x, y) = (self.n(p[0]), self.n(p[1]));
@@ -796,10 +801,12 @@ struct Plan {
     grooves: Vec<(Vec<P2>, f64)>,
     /// cleared pockets: (zigzag runs, finishing wall pass, depth)
     pockets: Vec<(Vec<Vec<P2>>, Option<Path>, f64)>,
-    /// inside profiles cut through: (path, depth)
-    cutouts: Vec<(Path, f64)>,
-    /// outlines: (path, depth)
-    outlines: Vec<(Path, f64)>,
+    /// inside profiles cut through: (path, depth, onion skin left)
+    cutouts: Vec<(Path, f64, bool)>,
+    /// outlines: (path, depth, onion skin left)
+    outlines: Vec<(Path, f64, bool)>,
+    /// the onion skin's cleanup pass: (path, full depth, an outline)
+    cleanup: Vec<(Path, f64, bool)>,
     skipped: Vec<String>,
     mapped: Vec<(f64, f64)>,
 }
@@ -872,7 +879,10 @@ impl Plan {
                 continue;
             }
             match offset(&h, -r) {
-                Some(path) => self.cutouts.push((if o.climb { path } else { path.reversed() }, through_depth)),
+                Some(path) => {
+                    let skin = self.skin(panel, true, tools);
+                    self.through(if o.climb { path } else { path.reversed() }, t, skin, false, tools, o);
+                }
                 None => self.skipped.push(format!(
                     "NOT CUT  {name}: cut-out near {} is narrower than the Ø{} router",
                     fmt_pt(h[0]), num_short(d)
@@ -884,7 +894,10 @@ impl Plan {
             if ol.len() >= 3 {
                 match offset(&ol, r) {
                     // round the part clockwise to climb cut, counter-clockwise for conventional
-                    Some(path) => self.outlines.push((if o.climb { path.reversed() } else { path }, through_depth)),
+                    Some(path) => {
+                        let skin = self.skin(panel, false, tools);
+                        self.through(if o.climb { path.reversed() } else { path }, t, skin, true, tools, o);
+                    }
                     None => self.skipped.push(format!(
                         "NOT CUT  {name}: its outline has a notch or slot narrower than the Ø{} router; the part is not cut out",
                         num_short(d)
@@ -892,6 +905,42 @@ impl Plan {
                 }
             }
         }
+    }
+
+    /// The onion skin a through cut in `panel` leaves (`cutout`: an inside one), listing a skin
+    /// that is not thinner than the board.
+    fn skin(&mut self, panel: &Value, cutout: bool, tools: &Tooling) -> Option<f64> {
+        let t = panel["thickness"].as_f64().unwrap_or(0.0);
+        match tools.onion.for_cut(t, part_area(panel), cutout) {
+            Skin::Leave(s) => Some(s),
+            Skin::None => None,
+            Skin::TooThick => {
+                let note = format!(
+                    "{}: onion skin {} mm is not thinner than the {} mm board: cut through",
+                    panel["name"].as_str().unwrap_or("?"), num_short(tools.onion.thickness), num_short(t)
+                );
+                if !self.skipped.contains(&note) {
+                    self.skipped.push(note);
+                }
+                None
+            }
+        }
+    }
+
+    /// A through cut round `path` in a board `t` thick: into the spoilboard, or stopping `skin`
+    /// above it (and kept for the cleanup pass when that is on).
+    fn through(&mut self, path: Path, t: f64, skin: Option<f64>, outline: bool, tools: &Tooling, o: &Opts) {
+        let full = t + o.cut_below;
+        let cut = match skin {
+            Some(s) => {
+                if tools.onion.cleanup {
+                    self.cleanup.push((path.clone(), full, outline));
+                }
+                (path, t - s, true)
+            }
+            None => (path, full, false),
+        };
+        if outline { self.outlines.push(cut) } else { self.cutouts.push(cut) }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -931,7 +980,10 @@ impl Plan {
         let r = d / 2.0;
         if through {
             match offset(&poly, -r) {
-                Some(path) => self.cutouts.push((if o.climb { path } else { path.reversed() }, depth)),
+                Some(path) => {
+                    let skin = self.skin(panel, true, tools);
+                    self.through(if o.climb { path } else { path.reversed() }, t, skin, false, tools, o);
+                }
                 None => self.skipped.push(format!("NOT CUT  {name}: cut-out at {at} is narrower than the Ø{} router", num_short(d))),
             }
             return;
@@ -1050,13 +1102,25 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
         }
         let tab_z = (o.tabs > 0 && o.tab_height > 0.0).then_some(-t + o.tab_height);
         // a cut-out's waste is held by up to two tabs too, so it is not thrown
-        for (path, depth) in &plan.cutouts {
-            let tabbed = if tab_z.is_some() { with_tabs(path, o.tabs.min(2), o.tab_length + d) } else { path.segs.iter().map(|&s| (s, false)).collect() };
-            p.closed(path, &tabbed, &levels(*depth, pass), tab_z);
+        let plain = |path: &Path| -> Vec<(Seg, bool)> { path.segs.iter().map(|&s| (s, false)).collect() };
+        // an onion skin holds a path's part instead of tabs
+        for (path, depth, skinned) in &plan.cutouts {
+            let tabbed = if tab_z.is_some() && !skinned { with_tabs(path, o.tabs.min(2), o.tab_length + d) } else { plain(path) };
+            p.closed(path, &tabbed, &levels(*depth, pass), if *skinned { None } else { tab_z });
         }
-        for (path, depth) in &plan.outlines {
-            let tabbed = if tab_z.is_some() { with_tabs(path, o.tabs, o.tab_length + d) } else { path.segs.iter().map(|&s| (s, false)).collect() };
-            p.closed(path, &tabbed, &levels(*depth, pass), tab_z);
+        for (path, depth, skinned) in &plan.outlines {
+            let tabbed = if tab_z.is_some() && !skinned { with_tabs(path, o.tabs, o.tab_length + d) } else { plain(path) };
+            p.closed(path, &tabbed, &levels(*depth, pass), if *skinned { None } else { tab_z });
+        }
+        if !plan.cleanup.is_empty() {
+            p.comment("Onion skin cleanup: one pass at full depth round each skinned path, cut-outs first");
+            p.feed_scale = tools.onion.cleanup_feed / 100.0;
+            let mut cleanup: Vec<&(Path, f64, bool)> = plan.cleanup.iter().collect();
+            cleanup.sort_by_key(|c| c.2);
+            for (path, depth, _) in cleanup {
+                p.closed(path, &plain(path), &[-depth], None);
+            }
+            p.feed_scale = 1.0;
         }
     }
     p.retract();
@@ -1127,8 +1191,39 @@ impl crate::post::Post for GCode {
             num_short(tools.router_dia), num_short(o.feed), num_short(o.plunge_feed), num_short(o.rpm),
             num_short(pass_step(tools, o)), num_short(o.cut_below), if o.climb { "climb" } else { "conventional" }
         );
-        if o.tabs > 0 && o.tab_height > 0.0 {
-            let _ = writeln!(s, "Up to {} tabs a part, {} mm long, {} mm high: cut them free and sand.", o.tabs, num_short(o.tab_length), num_short(o.tab_height));
+        let skin = &tools.onion;
+        let skin_everywhere = skin.thickness > 0.0 && skin.on == SkinOn::Both && skin.under_area <= 0.0;
+        if skin.thickness > 0.0 {
+            let on = match skin.on {
+                SkinOn::Both => "outlines and cut-outs",
+                SkinOn::Outlines => "outlines",
+                SkinOn::Cutouts => "cut-outs",
+            };
+            let under = if skin.under_area > 0.0 { format!(" of parts under {} m²", num_short(skin.under_area)) } else { String::new() };
+            let _ = writeln!(
+                s,
+                "Onion skin: {on}{under} stop {} mm above the spoilboard and get no tabs; the skin holds the parts.",
+                num_short(skin.thickness)
+            );
+            if skin.cleanup {
+                let _ = writeln!(
+                    s,
+                    "Cleanup pass: after every part is cut, one pass at full depth round each skinned path (cut-outs first) at {}% feed cuts the skin away. Parts are loose after it: hold them down.",
+                    num_short(skin.cleanup_feed)
+                );
+            } else {
+                s.push_str("No cleanup pass: break the parts out and trim the skin with a flush-trim bit or a knife.\n");
+            }
+        }
+        if skin_everywhere {
+            // every through cut keeps a skin: tabs never apply
+        } else if o.tabs > 0 && o.tab_height > 0.0 {
+            let _ = writeln!(
+                s,
+                "Up to {} tabs a part, {} mm long, {} mm high{}: cut them free and sand.",
+                o.tabs, num_short(o.tab_length), num_short(o.tab_height),
+                if skin.thickness > 0.0 { ", where there is no onion skin" } else { "" }
+            );
         } else {
             s.push_str("No tabs: hold parts down (vacuum, screws or tape) or they come loose on the last pass.\n");
         }
@@ -1309,6 +1404,67 @@ mod tests {
             .filter(|l| !l.starts_with('('))
             .flat_map(|l| l.split(' ').filter(move |w| w.starts_with(letter)).filter_map(|w| w[1..].parse().ok()))
             .collect()
+    }
+
+    fn onion() -> crate::tooling::OnionSkin {
+        crate::tooling::OnionSkin { thickness: 0.5, ..Default::default() }
+    }
+
+    fn side_sheet() -> Value {
+        json!({"index": 1, "material": "Ply", "thickness": 18.0,
+            "parts": [{"id": "Side (L)", "x": 10.0, "y": 10.0, "rotation": 0, "length": 600.0, "width": 300.0}]})
+    }
+
+    #[test]
+    fn an_onion_skin_stops_through_cuts_short_and_takes_the_place_of_tabs() {
+        let t = Tooling { onion: onion(), ..tools(6.35) };
+        let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &Opts::default()).unwrap();
+        let zs = values(&nc, 'Z');
+        // the cut-out and the outline stop 0.5 above the spoilboard; nothing goes deeper, no tabs
+        assert!(zs.contains(&-17.5), "{zs:?}");
+        assert!(zs.iter().all(|z| *z >= -17.5 - 1e-9), "{zs:?}");
+        assert!(!zs.contains(&-15.0), "no tab where the skin holds the part");
+        assert!(!nc.contains("cleanup"));
+    }
+
+    #[test]
+    fn the_cleanup_pass_cuts_the_skin_away_last_at_its_own_feed() {
+        let skin = crate::tooling::OnionSkin { cleanup: true, cleanup_feed: 40.0, ..onion() };
+        let t = Tooling { onion: skin, ..tools(6.35) };
+        let o = Opts::default();
+        let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &o).unwrap();
+        let at = nc.find("(Onion skin cleanup").expect("a cleanup pass");
+        let (before, after) = nc.split_at(at);
+        // every cut before it keeps the skin; after it, full depth into the spoilboard at 40 % feed
+        assert!(values(before, 'Z').iter().all(|z| *z >= -17.5 - 1e-9));
+        let zs = values(after, 'Z');
+        assert_eq!(zs.iter().filter(|z| **z == -18.5).count(), 2, "the cut-out, then the outline: {zs:?}");
+        assert!(after.contains(" F1000"), "40 % of 2500");
+        // the cut-out (inside the part) is cleaned up before the outline
+        let first = &after[after.find("G1 X").unwrap()..];
+        let x = values(first, 'X')[0];
+        assert!(x > 200.0 && x < 280.0, "{x}");
+        let notes = crate::post::Post::notes(&GCode(o), &t);
+        assert!(notes.contains("Onion skin") && notes.contains("40% feed") && !notes.contains("tabs a part"), "{notes}");
+    }
+
+    #[test]
+    fn an_onion_skin_can_skip_cutouts_or_large_parts() {
+        // outlines only: the cut-out keeps its tabs and goes through
+        let t = Tooling { onion: crate::tooling::OnionSkin { on: crate::tooling::SkinOn::Outlines, ..onion() }, ..tools(6.35) };
+        let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &Opts::default()).unwrap();
+        let zs = values(&nc, 'Z');
+        assert!(zs.contains(&-17.5) && zs.contains(&-18.5) && zs.contains(&-15.0), "{zs:?}");
+        // small parts only: this 0.18 m² side is cut through as before
+        let t = Tooling { onion: crate::tooling::OnionSkin { under_area: 0.1, ..onion() }, ..tools(6.35) };
+        let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &Opts::default()).unwrap();
+        let zs = values(&nc, 'Z');
+        assert!(!zs.contains(&-17.5) && zs.contains(&-18.5), "{zs:?}");
+        // a skin no thinner than the board is cut through and listed
+        let t = Tooling { onion: crate::tooling::OnionSkin { thickness: 18.0, ..onion() }, ..tools(6.35) };
+        let (nc, skipped) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &Opts::default()).unwrap();
+        assert!(values(&nc, 'Z').contains(&-18.5));
+        assert_eq!(skipped.iter().filter(|s| s.contains("not thinner than the 18 mm board")).count(), 1, "{skipped:?}");
     }
 
     #[test]

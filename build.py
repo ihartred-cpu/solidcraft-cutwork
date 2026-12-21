@@ -1,6 +1,7 @@
 """Build and package the plugin.
 
     python build.py        cargo test, build the wasm component, write dist/layflat-nest-<version>.zip,
+                           point solidcraft-workshop.json at that version and zip,
                            then ask solidcraft-cli to check it
 
 Needs: cargo (with the wasm32-unknown-unknown target), wasm-tools, solidcraft-cli
@@ -38,8 +39,20 @@ def build():
             z.write(PKG / name, f"layflat-nest/{name}")
         for icon in ICONS:
             z.write(ROOT / "icons" / icon, f"layflat-nest/icons/{icon}")
+    sync_workshop(manifest["version"], archive.name)
     sh(CLI, "plugin", "check", str(archive))
     return archive
+
+
+def sync_workshop(version, asset):
+    """Keep solidcraft-workshop.json's version and package asset in step with plugin.json."""
+    path = ROOT / "solidcraft-workshop.json"
+    workshop = json.loads(path.read_text(encoding="utf-8"))
+    workshop["version"] = version
+    for f in workshop.get("files", []):
+        if f.get("role") == "package":
+            f["asset"] = asset
+    path.write_text(json.dumps(workshop, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 if __name__ == "__main__":

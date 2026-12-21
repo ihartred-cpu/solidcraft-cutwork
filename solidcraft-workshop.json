@@ -3,7 +3,7 @@
   "id": "layflat-nest",
   "name": "Layflat Nest",
   "kind": "plugin",
-  "version": "0.3.0",
+  "version": "0.5.0",
   "licence": "MIT",
   "min_app_version": "0.65.0",
   "summary": "Lays Woodwork cabinet panels flat, nests them on sheets in the model and writes G-code, or Biesse CIX with a worklist through the built-in CIX post.",
@@ -32,7 +32,7 @@
   ],
   "files": [
     {
-      "asset": "layflat-nest-0.3.0.zip",
+      "asset": "layflat-nest-0.5.0.zip",
       "role": "package"
     },
     {
