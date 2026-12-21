@@ -39,7 +39,7 @@ A cabinet pasted with **Paste (Instance)** works like any other. Each placing's 
 ## How it works
 
 1. **Lay flat.** Each board is laid with its long side along x. By default the face with most of the drilling goes up, and a mitred board's show face goes down for the V-bit. Bores, grooves, pockets, countersinks, cut-outs and mitred ends are read from the board's own shape.
-2. **Nest.** Boards are grouped by material and thickness. Plain rectangles are nested by their boxes. A group with a shaped or curved part is also nested by true shape, and the layout with fewer sheets is kept. Grain is kept along the sheet's length.
+2. **Nest.** Boards are grouped by material and thickness. Plain rectangles are nested by their boxes. A group with a shaped or curved part is also nested by true shape, and the layout with fewer sheets is kept. Grain is kept along the sheet's length. For a beam saw, the same boards can be laid out as rip-cut patterns instead (see **Beam saw** below).
 3. **See the nest.** Each sheet is drawn as a sketch below the model, labelled with its number, material and thickness, and a copy of each part lies on it, face up as it will be cut. The original bodies don't move.
 4. **Write files.** One CIX per sheet, a worklist that loads them in order, printable nest sheets and labels, and a `report.txt` of everything that was left out or could not be written.
 
@@ -92,6 +92,7 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`, ..
 - `spacing`, default 12.7: the gap between parts. Use your router's diameter or more: **Write machine files** refuses less.
 - `rotate`, default on: parts with no locked grain may turn 90°.
 - `true_shape`, default on: also nest groups with shaped parts by their outlines. Off nests every part by its box.
+- `cut_by` (**Cut sheets by**), default `router`: `saw` lays the sheets out as rip-cut patterns for a beam saw instead (see **Beam saw** below), with `kerf`, `saw_levels` and `first_cut`.
 
 **Nest parts onto sheets in the model** (`nest-model`): the nest inputs, plus
 - `gap`, default 300: the distance between the model and the first sheet, and between sheets.
@@ -133,9 +134,28 @@ With `post` set to `gcode`, **Write machine files** writes one `.nc` program per
 
 Its fields (all in mm, feeds in mm/min): `gcode_units` (`mm` or `inch`, for the program only), `gcode_z_zero`, `gcode_feed` (2500), `gcode_plunge_feed` (600), `gcode_rpm` (18000; 0 writes no M3), `gcode_pass_depth` (5), `gcode_cut_below` (0.5 into the spoilboard), `gcode_safe_z` (10), `gcode_stepover` (40 % of the router), `gcode_direction` (`climb` or `conventional`), `gcode_tabs` (4 a part, fewer on small parts, up to 2 in a cut-out; 0 for none), `gcode_tab_length` (10), `gcode_tab_height` (3), `gcode_drills` (`m6`, `m0` or `skip`).
 
+![A G-code program drawn from its moves: a sheet with five cabinet parts, each outline routed at full depth with small gaps left as tabs, 5 mm holes drilled, larger holes and two pairs of hinge cups milled, and the rapid moves between them](docs/images/gcode-toolpath.png)
+
+*Sheet 1 of a test base cabinet for a 4 × 2.7 ft router with a 1/4 in bit, drawn from the `.nc` file's own moves: small holes drilled first, then hinge cups and larger holes milled, then every outline with four tabs.*
+
 Outlines are routed outside the line, so parts on a sheet must be at least the router's diameter apart. When the files are nested sheets (the default) and the post writes programs, the run refuses a `spacing` narrower than the router, whether its size came from the form or the tooling file, and writes nothing: each outline would cut into the part beside it. Equal is fine: neighbouring parts then share one cut. `report.txt` lists the spacing under the tooling. With `post` `none` the run goes ahead and `report.txt` says the spacing is narrower than the router.
 
 It is an `edit` command only because SolidCraft does not let read-only commands write files. It changes nothing in the design. It runs as a job, so its form shows no preview: SolidCraft previews an edit command on a copy of the design without the folder access, so any preview of it would fail on its first file.
+
+### Beam saw
+
+With `cut_by` set to `saw`, **Nest panels on sheets** and **Write machine files** lay each sheet out for a beam saw instead of the router: straight cuts right across the sheet or the piece cut from it. Rips come first, then cross-cuts across each strip, then recuts that split a piece into parts of the same width. Parts are a kerf apart and each is cut to its box; a shaped part is listed with a warning, to be shaped after the saw.
+
+- `kerf` (**Beam saw kerf**), default 4.4: the blade's cut width, mm. It is separate from `saw_kerf`, the CNC's groove saw.
+- `margin` (**Edge trim**) is cut off the two edges the saw starts from.
+- `saw_levels`, default 3: rip, cross-cut, recut. 4 also trims a part narrower than the piece it is stacked in, which fills sheets better but takes more handling.
+- `first_cut`, default `auto`: which way the rips run, `along` the sheet, `across` it, or whichever uses fewer sheets.
+
+**Write machine files** then writes, for each sheet, a saw pattern in `nest_sheets.html` with every cut numbered in order, and `saw_cuts.csv` (every cut, its level and size) and `saw_parts.csv` (one row a part, for a cutting optimiser's import). The router no longer cuts the sheets, so the spacing check is skipped, and a post that writes programs writes one per part, for its drilling and shaping after the saw.
+
+![A beam saw pattern for a 96 × 48 in sheet: four red rips across the sheet, blue cross-cuts and green recuts, each part numbered, the cut sequence in order, and the parts table](docs/images/saw-pattern.png)
+
+*The saw pattern for the same test cabinet's 18 mm parts: rip 1, then its cross-cuts 1.1 and 1.2, and so on. Every cut runs edge to edge of its piece.*
 
 ### Tooling file
 

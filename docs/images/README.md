@@ -8,6 +8,8 @@ Screenshots for the main README. Each is a PNG at about 1600 px wide or less.
 | `true-shape.png` | Twelve tapered panels on one sheet, paired end for end by true-shape nesting |
 | `nest-sheet.png` | Page 1 of `nest_sheets.html` for the demo cabinets |
 | `labels.png` | Six labels from `labels.html` for the demo cabinets |
+| `saw-pattern.png` | Page 1 of `nest_sheets.html` in beam saw mode (`cut_by` `saw`) for a test base cabinet |
+| `gcode-toolpath.png` | Sheet 1 of the same cabinet's G-code (`post` `gcode`), drawn from the `.nc` file's moves |
 | `ribbon.png` | The Layflat dropdown open on the ribbon |
 | `nest-in-model.png` | Older shot of sheets below the model, no longer used by the README |
 

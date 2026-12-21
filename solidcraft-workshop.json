@@ -59,6 +59,14 @@
       "role": "image"
     },
     {
+      "path": "docs/images/gcode-toolpath.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/saw-pattern.png",
+      "role": "image"
+    },
+    {
       "path": "docs/images/ribbon.png",
       "role": "image"
     }
