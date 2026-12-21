@@ -54,6 +54,17 @@ pub fn review(out: &Value) -> Value {
     json!({"critical": critical, "warnings": warnings, "notes": notes, "code": code})
 }
 
+/// The review with more warnings, and the code for them all.
+pub fn with(mut r: Value, more: Vec<String>) -> Value {
+    if more.is_empty() {
+        return r;
+    }
+    let warnings: Vec<String> = texts(&r["warnings"]).chain(more).collect();
+    r["code"] = json!(code_of(&warnings));
+    r["warnings"] = json!(warnings);
+    r
+}
+
 /// Six letters and digits standing for this exact set of warnings (FNV-1a over them, sorted).
 pub fn code_of(warnings: &[String]) -> String {
     let mut sorted: Vec<&String> = warnings.iter().collect();

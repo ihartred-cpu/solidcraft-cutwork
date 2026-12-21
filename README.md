@@ -41,7 +41,7 @@ A cabinet pasted with **Paste (Instance)** works like any other. Each placing's 
 
 ## How it works
 
-1. **Lay flat.** Each board is laid with its long side along x. By default the face with most of the drilling goes up, and a mitred board's show face goes down for the V-bit. Bores, grooves, pockets, countersinks, cut-outs and mitred ends are read from the board's own shape.
+1. **Lay flat.** Each board is laid with its long side along x. By default the face with most of the drilling goes up, and a mitred board's show face goes down for the V-bit. Bores, grooves, pockets, countersinks, cut-outs and mitred ends are read from the board's own shape, and so are cuts that run out of an edge: grooves and dadoes end to end, rabbets, and the shoulders of tongues and tenons (which count in the part's size).
 2. **Nest.** Boards are grouped by material and thickness. Plain rectangles are nested by their boxes. A group with a shaped or curved part is also nested by true shape, and the layout with fewer sheets is kept. Grain is kept along the sheet's length. For a beam saw, the same boards can be laid out as rip-cut patterns instead (see **Beam saw** below).
 3. **See the nest.** Each sheet is drawn as a sketch below the model, labelled with its number, material and thickness, and a copy of each part lies on it, face up as it will be cut. The original bodies don't move.
 4. **Write files.** One program per sheet (G-code, or CIX with a worklist that loads them in order), printable nest sheets and labels, and a `report.txt` of everything that was left out or could not be written.
@@ -58,7 +58,9 @@ A cabinet pasted with **Paste (Instance)** works like any other. Each placing's 
 
 The plugin tries to fail safe rather than cut something wrong:
 
-- A groove narrower than the main router is cut with a smaller named router, in side-by-side passes. A groove narrower than every named router is left out and listed as `NOT CUT`. A groove is never cut wider than drawn.
+- A groove narrower than the main router is cut with a smaller named router, in side-by-side passes. A groove narrower than every named router is left out as `NOT CUT`, and the review shows it before any file is written. A groove is never cut wider than drawn.
+- A rabbet or shoulder narrower than the main router is cut with the router hanging over the part's edge, by no more than the part spacing.
+- A cut it can't read (a groove or slot in an edge, a biscuit slot, a moulded edge), and a groove or rabbet left on the underside, is a warning in the review.
 - Countersinks are not routed. The hole under one is drilled and the countersink is listed in the report.
 - Mitred ends get a V-bit pass, before the outlines, only when a V tool is named and the cut would not reach a neighbouring part. Otherwise the end is routed square and listed.
 - With the Biesse CIX post and a saw blade named, a straight top-face groove that runs edge to edge is sawn (a `GEO` line and a `CUT_GEO` per pass, passes side by side when it is wider than the kerf). Stopped grooves, grooves narrower than the kerf or wider than four kerfs, cuts deeper than 0.35 of the blade, and cuts whose run-out would reach a neighbouring part are routed, and the reason is listed. Not yet cut on a machine: check saw cuts in bSolid first.
@@ -256,6 +258,8 @@ With `cut_by` set to `saw`, **Nest panels on sheets** and **Write machine files*
 - Every material is treated as grained, so in practice parts keep their grain along the sheet and `rotate` rarely turns anything.
 
 **Laying flat**
+- Grooves, slots and mortises in a board's edge are not cut, only warned about. A cut that runs out of the edge but is not a rectangle keeps the router's round corners at the edge, with a warning.
+- A board with grooves or rabbets on both faces (a tongue, a tenon, a partition dadoed on both sides) gets only the ones on the face that is up, with a warning.
 - When only one face of a drawer side has a groove, `auto` puts the groove side up and warns. Use `face_up` or **Faces up** if you want the other side.
 - Grain and edge banding are taken from Woodwork's part names. Bodies from elsewhere get their grain along their longest side and no banding.
 - A cabinet pasted as an instance and turned another way from the first is told apart by where its boards lie. Where that can't be told, its front edges are left unbanded rather than banded on the wrong edge.
@@ -301,6 +305,7 @@ python build.py        # cargo test, wasm build, dist/layflat-nest-<version>.zip
 ```
 src/lib.rs     entries, hardware filter, wasm guest (feature "guest")
 src/section.rs cutting bodies into boards along sketch lines
+src/floors.rs  cuts that run out of an edge, read from their floors
 src/geom.rs    laying a panel flat: outline, holes, bores, pockets, face up
 src/woodwork.rs Woodwork's names: which bodies are not boards, each part's banding and grain
 src/mesh.rs    reading a body's mesh within SolidCraft's limit on what a plugin may read

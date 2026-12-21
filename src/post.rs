@@ -89,6 +89,32 @@ fn check_spacing(spacing: Option<f64>, post: &dyn Post, tools: &Tooling, source:
     }
 }
 
+/// The cuts `post` leaves out for want of a tool (its `NOT CUT` lines), by part.
+fn not_cut(out: &Value, layout: &str, saw: bool, panels: &[Value], post: &dyn Post, tools: &Tooling) -> Result<Vec<String>, String> {
+    let mut lines: Vec<String> = Vec::new();
+    if post.ext().is_none() {
+        return Ok(lines);
+    }
+    let mut add = |skipped: Vec<String>| {
+        for s in skipped.into_iter().filter(|s| s.starts_with("NOT CUT")) {
+            if !lines.contains(&s) {
+                lines.push(s);
+            }
+        }
+    };
+    if layout == "sheets" && !saw {
+        let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
+        for sheet in out["sheets"].as_array().into_iter().flatten() {
+            add(post.sheet(sheet, size, panels, tools)?.1);
+        }
+    } else {
+        for panel in panels {
+            add(post.panel(panel, tools)?.1);
+        }
+    }
+    Ok(lines)
+}
+
 /// The job's files, as (file name, bytes): a program per sheet (`layout` `sheets`, nested by the
 /// plugin's own `nest`) or per panel (`panels`), the paperwork and `report.txt`, which opens with
 /// the post's notes, then the tooling (from `source`) and the part spacing. Refuses a nest whose
@@ -111,6 +137,9 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     }
     // critical problems stop here; warnings need the review code (review::gate)
     let review = if out["review"].is_object() { out["review"].clone() } else { crate::review::review(&out) };
+    // what this post cannot cut with these tools is only known once it has tried: a groove
+    // narrower than every router must be read before the files are written, not found after
+    let review = crate::review::with(review, not_cut(&out, layout, saw.is_some(), &panels, post, tools)?);
     crate::review::gate(&review, options)?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut report = post.notes(tools);

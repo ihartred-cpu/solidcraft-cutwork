@@ -2,6 +2,7 @@
 //! over app commands, so `cargo test` covers them; only `guest` touches the wasm bindings.
 
 pub mod cix;
+mod floors;
 mod geom;
 mod mesh;
 mod model;
@@ -575,6 +576,13 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                     geom::flip(&mut l);
                 }
                 let under = if flipped { top } else { back };
+                // a groove, rabbet or shoulder left underneath is a joint that will not go together
+                let below = l.ops.iter().filter(|o| o.face == "back" && o.kind == "pocket").count();
+                if below > 0 {
+                    l.warnings.push(format!(
+                        "{below} groove(s), rabbet(s) or pocket(s) on the underside: NOT CUT, turn the board over for them"
+                    ));
+                }
                 let sliced = slab.as_ref().is_some_and(|j| j.is_part(&body.definition));
                 // slots for interlocking parts: checked, and relieved where asked
                 let mut slot_json = Value::Null;
@@ -734,6 +742,70 @@ mod tests {
         Ok(json!({"bodies": wanted.iter().map(|n| json!({
             "name": n, "material": "Birch plywood",
             "bbox": {"min": [0, 0, 0], "max": [18, 560, 720]}})).collect::<Vec<_>>()}))
+    }
+
+    /// A cabinet side (876.3 x 600 x 19) with a 6.35 back groove 12 from the back, a rabbet 10 wide
+    /// along the front and a 19 mm dado, all running out of its edges, written by `post`.
+    fn edge_cuts_job(more: Value) -> Result<Vec<(String, String)>, String> {
+        let side = geom::tests::blocks(
+            &[0.0, 400.0, 419.0, 876.3], &[0.0, 12.0, 18.35, 590.0, 600.0], &[0.0, 9.5, 13.0, 19.0],
+            |x, y, z| !((y > 12.0 && y < 18.35 && z > 9.5) || (y > 590.0 && z > 9.5) || (x > 400.0 && x < 419.0 && z > 13.0)),
+        );
+        let mut run = |cmd: &str, _: Value| -> Result<Value, String> {
+            match cmd {
+                "inspect.measure" => Ok(json!({"bodies": [{"name": "Side", "material": "Ply",
+                    "bbox": {"min": [0, 0, 0], "max": [876.3, 600, 19]}}]})),
+                "model.mesh" => Ok(side.clone()),
+                other => Err(format!("unexpected {other}")),
+            }
+        };
+        let mut params = json!({"layout": "panels", "paperwork": false, "worklist": "none"});
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let mut files = Vec::new();
+        write_cix(&params, &mut run, &mut |_| Err("none".into()), &mut |name, bytes| {
+            files.push((name.to_string(), String::from_utf8_lossy(bytes).into_owned()));
+            Ok(())
+        })?;
+        Ok(files)
+    }
+
+    #[test]
+    fn cuts_that_run_out_of_an_edge_reach_the_g_code_where_they_are() {
+        let files = edge_cuts_job(json!({"post": "gcode", "router_dia": 6.35})).unwrap();
+        let nc = &files.iter().find(|f| f.0.ends_with(".nc")).unwrap().1;
+        // turned groove side up: the groove is 581.65..588 across, 9.5 deep, end to end
+        assert!(nc.contains("G0 X876.3 Y584.825\n"), "{nc}");
+        assert!(nc.contains("G1 Z-9.5 F600\nG1 X876.3 Y584.825 F2500"), "{nc}");
+        // the rabbet's wall is at 10: the router's centre stops 3.175 short of it
+        assert!(nc.contains("Y6.825\n") && !nc.contains("Y7") && !nc.contains("Y8."), "{nc}");
+        // the dado is 457.3..476.3 along, 6 deep, right across
+        assert!(nc.contains("X460.475 Y0") && nc.contains("X473.125 Y600") && nc.contains("G1 Z-6 F600"), "{nc}");
+        assert!(files.iter().any(|f| f.1.contains("clear: no critical problems or warnings")));
+    }
+
+    #[test]
+    fn cuts_that_run_out_of_an_edge_reach_the_cix_where_they_are() {
+        let files = edge_cuts_job(json!({"post": "biesse-cix", "groove_tools": "T6:6.35"})).unwrap();
+        let cix = files.iter().find(|f| f.0.ends_with(".cix")).unwrap().1.replace("\r\n", "\n");
+        let starts: Vec<(f64, f64)> = (cix.split("NAME=START_POINT").skip(1))
+            .map(|m| {
+                let v = |k: &str| m.split(k).nth(1).unwrap().lines().next().unwrap().parse().unwrap();
+                (v("NAME=X,VALUE="), v("NAME=Y,VALUE="))
+            })
+            .collect();
+        // the rabbet 10 wide with the 12.7 router hanging over the edge, the groove with its own
+        // router, the dado in two passes
+        assert_eq!(starts, vec![(876.3, 3.65), (876.3, 584.825), (469.95, 0.0), (463.65, 0.0)]);
+        assert_eq!(cix.matches("TNM,VALUE=\"T6\"").count(), 1);
+    }
+
+    #[test]
+    fn a_groove_no_router_fits_must_be_read_before_anything_is_written() {
+        let err = edge_cuts_job(json!({"post": "gcode"})).unwrap_err();
+        assert!(err.contains("Nothing written: 1 warning") && err.contains("groove 6.35 wide"), "{err}");
+        let code = err.split("review code ").nth(1).unwrap()[..6].to_string();
+        let files = edge_cuts_job(json!({"post": "gcode", "review_code": code})).unwrap();
+        assert!(files.iter().any(|f| f.0.ends_with(".nc")));
     }
 
     #[test]

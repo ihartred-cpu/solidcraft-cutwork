@@ -5,6 +5,7 @@
 //! Panel coordinates: x along the long side, y across, z from the reference face into the
 //! material (0 on the reference face, the thickness on the back).
 
+use crate::floors::{self, Floor};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +24,8 @@ pub struct Flat {
     pub holes: Vec<Vec<P2>>,
 }
 
-/// One cut into the board: a round hole (`bore`) or anything else closed (`pocket`).
+/// One cut into the board: a round hole (`bore`) or anything else (`pocket`): a closed ring in a
+/// face, or a groove, dado, rabbet or shoulder that runs out of an edge, as rectangles.
 #[derive(Debug)]
 pub struct Op {
     pub kind: &'static str,
@@ -318,11 +320,6 @@ impl Loops {
     fn ring(&self, i: usize) -> Vec<P2> {
         self.rings[i].iter().map(|&j| self.flat[j]).collect()
     }
-
-    /// The ring around the most area.
-    fn outer(&self) -> Option<usize> {
-        (0..self.rings.len()).max_by(|&a, &b| area2(&self.ring(a)).abs().total_cmp(&area2(&self.ring(b)).abs()))
-    }
 }
 
 fn loops(pts: &[P3], face: &[[usize; 3]], u: P3, v: P3) -> Result<Loops, String> {
@@ -383,6 +380,10 @@ fn loops(pts: &[P3], face: &[[usize; 3]], u: P3, v: P3) -> Result<Loops, String>
     Ok(Loops { flat, space, rings })
 }
 
+/// How nearly a triangle must lie parallel to the board to be the floor of a cut (0.26°): a facet of
+/// a round hole in an edge is not one.
+const FLAT: f64 = 0.99999;
+
 /// Everything worked out once about a board: its faces, its frame and where it lies flat.
 struct Prep {
     pts: Vec<P3>,
@@ -402,6 +403,10 @@ struct Prep {
     outline: Vec<P2>,
     holes: Vec<Vec<P2>>,
     pieces: usize,
+    /// The floors of the cuts in the reference face and in the back, and the flat faces inside the
+    /// board that something lies over.
+    floors: [Vec<Floor>; 2],
+    shut: Vec<Floor>,
     e: P2,
     quarter: bool,
     low: P2,
@@ -458,16 +463,52 @@ fn prep(mesh: &Value) -> Result<Prep, String> {
     let thickness = across.clone().fold(f64::MIN, f64::max) - across.fold(f64::MAX, f64::min);
     let top = pts.iter().map(|&p| dot(p, up)).fold(f64::MIN, f64::max);
 
-    let found = loops(&pts, &front, u, v)?;
-    let outer = found.outer().ok_or("the face has no outline")?;
-    let mut outline = found.ring(outer);
+    // the body's triangles seen from the reference face, but for the walls square to it
+    let flats: Vec<floors::Tri> = (tris.iter().enumerate())
+        .filter_map(|(id, &t)| {
+            let (a, b, c) = corners(&pts, t)?;
+            let m = cross(sub(b, a), sub(c, a));
+            let len = dot(m, m).sqrt();
+            let facing = if len > 0.0 { dot(m, up) / len } else { 0.0 };
+            (facing.abs() > 0.02).then(|| floors::Tri {
+                p: [a, b, c].map(|q| [dot(q, u), dot(q, v)]),
+                z: [a, b, c].map(|q| top - dot(q, up)),
+                up: facing > 0.0,
+                flat: facing.abs() > FLAT,
+                id,
+            })
+        })
+        .collect();
+    let (in_ref, mut shut) = floors::floors(&flats, true, thickness);
+    let (in_back, shut_back) = floors::floors(&flats, false, thickness);
+    shut.extend(shut_back);
+
+    // The reference face with the floors cut into it is the whole board seen from above: a groove
+    // edge to edge does not split it, and a tongue or tenon counts.
+    let whole = if in_ref.is_empty() {
+        None
+    } else {
+        let mut cover: Vec<[P2; 3]> = flats.iter().filter(|x| x.flat && x.up && x.depth().abs() < 0.02).map(|x| x.p).collect();
+        cover.extend(in_ref.iter().flat_map(|f| f.tris.iter().copied()));
+        floors::boundary(&cover)
+    };
+    let rings: Vec<Vec<P2>> = match whole {
+        Some(r) if !r.is_empty() => r,
+        _ => {
+            let found = loops(&pts, &front, u, v)?;
+            (0..found.rings.len()).map(|i| found.ring(i)).collect()
+        }
+    };
+    let outer = (0..rings.len())
+        .max_by(|&a, &b| area2(&rings[a]).abs().total_cmp(&area2(&rings[b]).abs()))
+        .ok_or("the face has no outline")?;
+    let mut outline = rings[outer].clone();
     if area2(&outline) < 0.0 {
         outline.reverse();
     }
-    // A ring outside the outline is another piece of the face: a groove runs edge to edge.
+    // A ring outside the outline is another piece of the face.
     let (mut holes, mut pieces) = (Vec::new(), 0);
-    for i in (0..found.rings.len()).filter(|&i| i != outer) {
-        let mut ring = found.ring(i);
+    for mut ring in rings.into_iter().enumerate().filter(|(i, _)| *i != outer).map(|(_, r)| r) {
         let c = [
             ring.iter().map(|p| p[0]).sum::<f64>() / ring.len() as f64,
             ring.iter().map(|p| p[1]).sum::<f64>() / ring.len() as f64,
@@ -510,6 +551,8 @@ fn prep(mesh: &Value) -> Result<Prep, String> {
         outline,
         holes,
         pieces,
+        floors: [in_ref, in_back],
+        shut,
         e,
         quarter,
         low,
@@ -531,8 +574,9 @@ fn flat_of(p: &Prep) -> Flat {
 }
 
 /// What opens in one planar face: `face` its triangles, `m` its normal, (`u2`, `v2`) two
-/// directions across it and `d` its height along `m`. A ring inside the face's outline is a
-/// cut; its depth is how far the points above it (the wall) reach from the face.
+/// directions across it, `d` its height along `m` and `into` the way into the board. A ring inside
+/// the face's outline is a cut; its depth is how far the points under it (the wall) reach from the
+/// face. A ring with a wall going the other way is something that stands up on the face.
 #[allow(clippy::too_many_arguments)]
 fn face_ops(
     p: &Prep,
@@ -540,25 +584,23 @@ fn face_ops(
     m: P3,
     (u2, v2): (P3, P3),
     d: f64,
+    into: P3,
     name: &'static str,
     centroid: P3,
     out: &mut Vec<Op>,
 ) {
     let Ok(found) = loops(&p.pts, face, u2, v2) else { return };
-    let Some(outer) = found.outer() else { return };
     if found.rings.len() < 2 {
         return;
     }
-    let outline = found.ring(outer);
-    let cuts: Vec<usize> = (0..found.rings.len())
-        .filter(|&i| i != outer)
+    // a ring inside another is a cut; the face may be in several pieces (a groove splits it)
+    let rings: Vec<Vec<P2>> = (0..found.rings.len()).map(|i| found.ring(i)).collect();
+    let cuts: Vec<usize> = (0..rings.len())
         .filter(|&i| {
-            let r = found.ring(i);
-            let c = [
-                r.iter().map(|q| q[0]).sum::<f64>() / r.len() as f64,
-                r.iter().map(|q| q[1]).sum::<f64>() / r.len() as f64,
-            ];
-            inside(c, &outline)
+            let around = (0..rings.len())
+                .filter(|&j| j != i && area2(&rings[j]).abs() > area2(&rings[i]).abs() && inside(rings[i][0], &rings[j]))
+                .count();
+            around % 2 == 1
         })
         .collect();
     if cuts.is_empty() {
@@ -574,11 +616,13 @@ fn face_ops(
         }
     }
     let mut depth: BTreeMap<usize, f64> = BTreeMap::new();
+    let mut raised: BTreeSet<usize> = BTreeSet::new();
+    let side = dot(into, m);
     let mut span = 0.0f64;
     for &q3 in &p.pts {
-        let off = (dot(q3, m) - d).abs();
+        let off = (dot(q3, m) - d) * side;
         span = span.max(off);
-        if off < 0.01 {
+        if off.abs() < 0.01 {
             continue;
         }
         let q = [dot(q3, u2), dot(q3, v2)];
@@ -588,6 +632,10 @@ fn face_ops(
                 let Some(list) = grid.get(&(cx + dx, cy + dy)) else { continue };
                 for &(ri, r) in list {
                     if (r[0] - q[0]).hypot(r[1] - q[1]) < 0.01 {
+                        if off < 0.0 {
+                            raised.insert(ri);
+                            continue;
+                        }
                         let far = depth.entry(ri).or_insert(0.0);
                         if off > *far {
                             *far = off;
@@ -602,6 +650,9 @@ fn face_ops(
     let axis = round3_p3(p.dir(w));
     for ri in cuts {
         let deep = depth.get(&ri).copied().unwrap_or(0.0);
+        if deep < 0.05 && raised.contains(&ri) {
+            continue;
+        }
         let ring = found.ring(ri);
         let round = fit_circle(&ring).filter(|(c, r)| {
             *r > 0.1 && ring.iter().all(|q| ((q[0] - c[0]).hypot(q[1] - c[1]) - r).abs() < 0.02)
@@ -652,8 +703,8 @@ fn ops_of(p: &Prep, warnings: &mut Vec<String>) -> Vec<Op> {
     let centroid = mean(&p.pts);
     let mut out = Vec::new();
     let flat_frame = (p.u, p.v);
-    face_ops(p, &p.front, p.up, flat_frame, p.top, "ref", centroid, &mut out);
-    face_ops(p, &p.back, p.up, flat_frame, p.top - p.thickness, "back", centroid, &mut out);
+    face_ops(p, &p.front, p.up, flat_frame, p.top, p.up.map(|c| -c), "ref", centroid, &mut out);
+    face_ops(p, &p.back, p.up, flat_frame, p.top - p.thickness, p.up, "back", centroid, &mut out);
     // the planar faces square to the board: its edges
     let mut groups: BTreeMap<([i64; 3], i64), Vec<[usize; 3]>> = BTreeMap::new();
     for &t in &p.tris {
@@ -673,10 +724,12 @@ fn ops_of(p: &Prep, warnings: &mut Vec<String>) -> Vec<Op> {
     for tris in groups.into_values().filter(|g| g.len() >= 5) {
         let Some((a, b, c)) = corners(&p.pts, tris[0]) else { continue };
         let m = unit(cross(sub(b, a), sub(c, a)));
-        face_ops(p, &tris, m, frame(m), dot(a, m), "edge", centroid, &mut out);
+        face_ops(p, &tris, m, frame(m), dot(a, m), m.map(|c| -c), "edge", centroid, &mut out);
     }
+    floor_ops(p, centroid, &mut out, warnings);
     bevels(p, centroid, &mut out, warnings);
     countersinks(p, &mut out, warnings);
+    joined(p, &mut out);
     // a hole through the board shows on both faces: it counts once
     let mut keep: Vec<Op> = Vec::new();
     for op in out {
@@ -696,6 +749,317 @@ fn ops_of(p: &Prep, warnings: &mut Vec<String>) -> Vec<Op> {
         }
     }
     keep
+}
+
+/// The cuts with a flat floor that `face_ops` does not find: those that run out of the board's
+/// edge (grooves and dadoes end to end, rabbets, the shoulders of tongues and tenons), those with
+/// more than one depth, and the holes that open on a floor instead of on the board's face.
+fn floor_ops(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<String>) {
+    let t = p.thickness;
+    for (name, list) in [("ref", &p.floors[0]), ("back", &p.floors[1])] {
+        let (mouth_z, axis) = if name == "ref" { (0.0, [0.0, 0.0, 1.0]) } else { (round3(t), [0.0, 0.0, -1.0]) };
+        let deep = |f: &Floor| if name == "ref" { f.z } else { t - f.z };
+        // holes in each floor, their depth counted from the board's face
+        for f in list {
+            let height = p.top - f.z;
+            let on: Vec<[usize; 3]> = f.ids.iter().map(|&i| p.tris[i]).collect();
+            let mut found = Vec::new();
+            face_ops(p, &on, p.up, (p.u, p.v), height, if name == "ref" { p.up.map(|c| -c) } else { p.up }, name, centroid, &mut found);
+            for mut op in found {
+                if op.kind == "pocket" {
+                    // a deeper pocket is its own floor below, and an opening right through is one of
+                    // the board's holes
+                    continue;
+                }
+                op.through = op.kind == "bore" && deep(f) + op.depth >= t - 0.05;
+                op.depth = if op.through { round3(t) } else { round3(deep(f) + op.depth) };
+                op.center[2] = mouth_z;
+                op.axis = axis;
+                out.push(op);
+            }
+        }
+        // each floor's outline and what is inside it, in panel coordinates
+        let mut shaped: Vec<(f64, Vec<P2>, Vec<Vec<P2>>)> = Vec::new();
+        for f in list {
+            let tris: Vec<[P2; 3]> = f.tris.iter().map(|x| ccw3(x.map(|q| p.xy(q)))).collect();
+            let rings = floors::boundary(&tris).unwrap_or_default();
+            let Some(k) = (0..rings.len()).max_by(|&a, &b| area2(&rings[a]).total_cmp(&area2(&rings[b]))) else { continue };
+            let inner = rings.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, r)| r.clone()).collect();
+            shaped.push((deep(f), rings[k].clone(), inner));
+        }
+        let within = |ring: &[P2], op: &Op| {
+            if op.kind == "bore" {
+                ring.iter().all(|q| (q[0] - op.center[0]).hypot(q[1] - op.center[1]) < op.diameter / 2.0 + 0.05)
+            } else {
+                let mouth: Vec<P2> = op.outline.iter().map(|q| [q[0], q[1]]).collect();
+                ring.iter().all(|q| inside(*q, &mouth) || floors::to_ring(*q, &mouth) < 0.05)
+            }
+        };
+        // a hole whose floor reaches its wall ends there, whatever lies in line with it on the other
+        // side (shelf pins from both faces of a partition are two holes, not one through)
+        for o in out.iter_mut().filter(|o| o.face == name && o.kind == "bore") {
+            let r = o.diameter / 2.0;
+            let floor = shaped.iter().find(|(d, ring, _)| {
+                *d < o.depth - 0.05
+                    && within(ring, o)
+                    && ring.iter().all(|q| (q[0] - o.center[0]).hypot(q[1] - o.center[1]) > r - 0.1)
+            });
+            if let Some((d, _, _)) = floor {
+                (o.depth, o.through) = (round3(*d), false);
+            }
+        }
+        // a closed pocket of more than one depth was read as its deepest: its floors say better
+        out.retain(|o| {
+            o.face != name || o.kind != "pocket"
+                || shaped.iter().all(|(d, ring, _)| !within(ring, o) || (d - o.depth).abs() < 0.05)
+        });
+        let pocket = |mouth: Vec<P2>, d: f64| {
+            let mouth: Vec<P3> = mouth.into_iter().map(|q| round3_p3([q[0], q[1], mouth_z])).collect();
+            Op {
+                kind: "pocket",
+                face: name,
+                center: round3_p3(mean(&mouth)),
+                diameter: 0.0,
+                outline: mouth,
+                depth: round3(d),
+                through: false,
+                axis,
+            }
+        };
+        let known: Vec<usize> = (0..shaped.len())
+            .filter(|&i| {
+                let (d, ring, _) = &shaped[i];
+                out.iter().any(|o| o.face == name && matches!(o.kind, "bore" | "pocket") && (o.depth - d).abs() < 0.05 && within(ring, o))
+            })
+            .collect();
+        // the floors of one depth that are square-sided are cleared together, so a dado that a
+        // deeper groove breaks in two is still one cut
+        let mut together: Vec<(f64, Vec<Vec<P2>>, Vec<Vec<P2>>)> = Vec::new();
+        for (i, (d, ring, inner)) in shaped.iter().enumerate() {
+            if known.contains(&i) {
+                continue;
+            }
+            // what stands up inside the floor, as against holes and deeper cuts in it
+            let islands: Vec<Vec<P2>> = (inner.iter())
+                .filter(|r| {
+                    let faces = p.tris.iter().filter_map(|&tr| {
+                        let (a, b, c) = corners(&p.pts, tr)?;
+                        let h = [a, b, c].map(|q| p.panel(q));
+                        let shallow = h.iter().all(|q| (q[2] - mouth_z).abs() < d - 0.02);
+                        shallow.then(|| floors::middle(&h.map(|q| [q[0], q[1]])))
+                    });
+                    faces.into_iter().any(|m| inside(m, r))
+                })
+                .cloned()
+                .collect();
+            let at = |r: &[P2]| {
+                let n = r.len() as f64;
+                [round3(r.iter().map(|q| q[0]).sum::<f64>() / n), round3(r.iter().map(|q| q[1]).sum::<f64>() / n)]
+            };
+            if floors::square_sided(ring) && islands.iter().all(|r| floors::square_sided(r)) {
+                match together.iter_mut().find(|g| (g.0 - d).abs() < 0.02) {
+                    Some(g) => {
+                        g.1.push(ring.clone());
+                        g.2.extend(islands);
+                    }
+                    None => together.push((*d, vec![ring.clone()], islands)),
+                }
+                continue;
+            }
+            if islands.is_empty() {
+
+                    let edge: Vec<P2> = p.outline.iter().map(|&q| p.xy(q)).collect();
+                    let n = ring.len();
+                    let open = (0..n).any(|i| {
+                        let (a, b) = (ring[i], ring[(i + 1) % n]);
+                        (a[0] - b[0]).hypot(a[1] - b[1]) > 1.0
+                            && floors::to_ring([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], &edge) < 0.05
+                    });
+                    if open {
+                        let c = at(ring);
+                        warnings.push(format!(
+                            "the cut {} deep near ({}, {}) runs out of the edge but is no rectangle: its corners at the edge are left round",
+                            round3(*d), c[0], c[1]
+                        ));
+                    }
+                    out.push(pocket(ring.clone(), *d));
+            } else {
+                    let c = at(ring);
+                    warnings.push(format!(
+                        "the cut {} deep near ({}, {}) goes round a raised part of a shape layflat cannot clear: not cut",
+                        round3(*d), c[0], c[1]
+                    ));
+            }
+        }
+        for (d, rings, islands) in together {
+            let deeper: Vec<Vec<P2>> = (shaped.iter())
+                .filter(|(e, r, _)| *e > d + 0.02 && floors::square_sided(r))
+                .map(|(_, r, _)| r.clone())
+                .collect();
+            match floors::rectangles(&rings, &islands, &deeper) {
+                Some(list) => out.extend(list.into_iter().map(|[x0, y0, x1, y1]| pocket(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]], d))),
+                None => warnings.push(format!("the cuts {} deep have too many corners for layflat to clear: NOT CUT", round3(d))),
+            }
+        }
+    }
+}
+
+fn ccw3(t: [P2; 3]) -> [P2; 3] {
+    if area2(&t) < 0.0 { [t[0], t[2], t[1]] } else { t }
+}
+
+/// One hole read from both sides, because it opens on the floor of a cut, is one bore through
+/// the board from the reference face.
+fn joined(p: &Prep, out: &mut Vec<Op>) {
+    let t = round3(p.thickness);
+    let mut drop = BTreeSet::new();
+    for i in 0..out.len() {
+        for j in 0..out.len() {
+            let (a, b) = (&out[i], &out[j]);
+            let same = a.kind == "bore" && b.kind == "bore" && a.face == "ref" && b.face == "back"
+                && (a.diameter - b.diameter).abs() < 0.02
+                && (a.center[0] - b.center[0]).hypot(a.center[1] - b.center[1]) < 0.05;
+            if same && (a.through || b.through) {
+                (out[i].through, out[i].depth) = (true, t);
+                drop.insert(j);
+            }
+        }
+    }
+    let mut i = 0;
+    out.retain(|_| {
+        i += 1;
+        !drop.contains(&(i - 1))
+    });
+}
+
+/// Every part of the board's surface is its outline, a through hole or a cut that was read. What
+/// is left over is a cut that was not (a groove or slot in an edge, a biscuit slot, a moulded
+/// edge): each is named by where it is and how big, so it is never left out unsaid.
+fn unread(p: &Prep, flat: &Flat, ops: &[Op], warnings: &mut Vec<String>) {
+    // a facet of a rounded wall lies this near the line its corners follow
+    const NEAR: f64 = 0.3;
+    let t = p.thickness;
+    let shut: BTreeSet<usize> = p.shut.iter().flat_map(|f| f.ids.iter().copied()).collect();
+    let xy = |o: &Op| -> Vec<P2> { o.outline.iter().map(|q| [q[0], q[1]]).collect() };
+    let mut sides: Vec<Vec<P2>> = vec![flat.outline.clone()];
+    sides.extend(flat.holes.iter().cloned());
+    sides.extend(ops.iter().filter(|o| o.kind == "pocket" && o.face != "edge").map(xy));
+    // floors that are cut (their walls stand on their outlines)
+    for f in p.floors.iter().flatten() {
+        let tris: Vec<[P2; 3]> = f.tris.iter().map(|x| ccw3(x.map(|q| p.xy(q)))).collect();
+        sides.extend(floors::boundary(&tris).unwrap_or_default());
+    }
+    let bevels: Vec<Vec<P2>> = ops.iter().filter(|o| o.kind == "bevel").map(xy).collect();
+    let read = |c: P3, slant: f64| -> bool {
+        let q = [c[0], c[1]];
+        for o in ops {
+            let along = dot(sub(c, o.center), o.axis);
+            let hit = match (o.kind, o.face) {
+                ("bore" | "countersink", _) => in_bore(o, c),
+                // a mortise in an edge: inside its mouth, looked at along the cut
+                ("pocket", "edge") if along > -NEAR && along < o.depth + NEAR => {
+                    let (a, b) = frame(o.axis);
+                    let flat: Vec<P2> = o.outline.iter().map(|&m| [dot(m, a), dot(m, b)]).collect();
+                    let q = [dot(c, a), dot(c, b)];
+                    inside(q, &flat) || floors::to_ring(q, &flat) < NEAR
+                }
+                ("pocket", _) if along > -NEAR && along < o.depth + NEAR => {
+                    let mouth = xy(o);
+                    inside(q, &mouth) || floors::to_ring(q, &mouth) < NEAR
+                }
+                _ => false,
+            };
+            if hit {
+                return true;
+            }
+        }
+        if slant > 0.02 && bevels.iter().any(|b| inside(q, b) || floors::to_ring(q, b) < NEAR) {
+            return true;
+        }
+        slant < 0.15 && sides.iter().any(|r| floors::to_ring(q, r) < NEAR)
+    };
+    // the triangles nothing explains, joined where they share a corner
+    let mut root: BTreeMap<usize, usize> = BTreeMap::new();
+    fn find(root: &mut BTreeMap<usize, usize>, i: usize) -> usize {
+        let r = *root.entry(i).or_insert(i);
+        if r == i {
+            return i;
+        }
+        let r = find(root, r);
+        root.insert(i, r);
+        r
+    }
+    let mut left: Vec<([usize; 3], f64)> = Vec::new();
+    for (id, &tr) in p.tris.iter().enumerate() {
+        let Some((a, b, c)) = corners(&p.pts, tr) else { continue };
+        let m = cross(sub(b, a), sub(c, a));
+        let len = dot(m, m).sqrt();
+        if len < 1e-9 {
+            continue;
+        }
+        let q = mean(&[p.panel(a), p.panel(b), p.panel(c)]);
+        let slant = dot(m, p.n).abs() / len;
+        let known = (slant > FLAT && !shut.contains(&id)) || read(q, slant);
+        if !known {
+            for k in 1..3 {
+                let (x, y) = (find(&mut root, tr[0]), find(&mut root, tr[k]));
+                root.insert(x, y);
+            }
+            left.push((tr, len / 2.0));
+        }
+    }
+    let mut groups: BTreeMap<usize, (f64, P3, P3)> = BTreeMap::new();
+    for (tr, area) in left {
+        let g = groups.entry(find(&mut root, tr[0])).or_insert((0.0, [f64::MAX; 3], [f64::MIN; 3]));
+        g.0 += area;
+        for q in tr.map(|i| p.panel(p.pts[i])) {
+            for k in 0..3 {
+                g.1[k] = g.1[k].min(q[k]);
+                g.2[k] = g.2[k].max(q[k]);
+            }
+        }
+    }
+    let slanted = warnings.iter().any(|w| w.starts_with("a slanted face"));
+    let mut found: Vec<(f64, P3, P3)> = groups.into_values().filter(|g| g.0 >= 20.0).collect();
+    found.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if slanted && found.len() == 1 {
+        // already said, by where the slanted face is
+        found.clear();
+    }
+    const SHOWN: usize = 4;
+    for (_, lo, hi) in found.iter().take(SHOWN) {
+        let r1 = |x: f64| (x * 10.0).round() / 10.0 + 0.0;
+        let where_ = if lo[2] > 0.05 && hi[2] < t - 0.05 {
+            "in the edge"
+        } else if lo[2] <= 0.05 && hi[2] >= t - 0.05 {
+            "through the board"
+        } else {
+            "in a face"
+        };
+        warnings.push(format!(
+            "a cut or shaped edge {where_} near ({}, {}), {} x {} mm and {} mm of the thickness, could not be read: NOT CUT",
+            r1((lo[0] + hi[0]) / 2.0), r1((lo[1] + hi[1]) / 2.0), r1(hi[0] - lo[0]), r1(hi[1] - lo[1]), r1(hi[2] - lo[2])
+        ));
+    }
+    if found.len() > SHOWN {
+        warnings.push(format!("and {} more cuts like it could not be read: NOT CUT", found.len() - SHOWN));
+    }
+    // nothing may stick out past the size the part is cut to
+    if bevels.is_empty() {
+        let mut out = 0.0f64;
+        for q in p.pts.iter().map(|&q| p.panel(q)) {
+            for k in 0..2 {
+                out = out.max(-q[k]).max(q[k] - flat.size[k]);
+            }
+        }
+        if out > 0.1 {
+            warnings.push(format!("the part reaches {} mm past the size it is cut to: it will come out short", round3(out)));
+        }
+    }
+    let mortises = ops.iter().filter(|o| o.kind == "pocket" && o.face == "edge").count();
+    if mortises > 0 {
+        warnings.push(format!("{mortises} slot(s) or mortise(s) in an edge: NOT CUT, a flat router cannot reach them"));
+    }
 }
 
 /// Gives each countersink the depth of its cone and makes the hole under it go through: the
@@ -731,6 +1095,16 @@ fn countersinks(p: &Prep, out: &mut [Op], warnings: &mut Vec<String>) {
     }
 }
 
+/// Whether a point (in panel coordinates) is on the wall or at the end of a bore.
+fn in_bore(o: &Op, c: P3) -> bool {
+    const NEAR: f64 = 0.12;
+    let v = sub(c, o.center);
+    let along = dot(v, o.axis);
+    let w = sub(v, o.axis.map(|a| a * along));
+    let r = o.diameter / 2.0 + NEAR;
+    dot(w, w).sqrt() < r && (o.face != "edge" || (along > -NEAR && along < o.depth + r))
+}
+
 /// Planar faces at a slant to the board that run from face to face: mitred or bevelled ends.
 /// Each is a `bevel` op on the face where it reaches furthest out (the long face, which a V-bit
 /// needs underneath): its `outline` is that face's edge line (two points) then the other face's
@@ -757,6 +1131,10 @@ fn bevels(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<String>)
     for tris in groups.into_values() {
         let idx: BTreeSet<usize> = tris.iter().flatten().copied().collect();
         let q: Vec<P3> = idx.iter().map(|&i| p.panel(p.pts[i])).collect();
+        // a facet of a round hole in an edge is no bevel
+        if out.iter().any(|o| o.kind == "bore" && o.face == "edge" && q.iter().all(|&c| in_bore(o, c))) {
+            continue;
+        }
         let span = |pts: &[P3]| {
             let mut best = (0.0, 0, 0);
             for i in 0..pts.len() {
@@ -816,28 +1194,36 @@ pub fn lay(mesh: &Value) -> Result<Laid, String> {
     let mut warnings = Vec::new();
     if p.pieces > 0 {
         warnings.push(format!(
-            "the reference face is in {} pieces (a groove runs edge to edge): the outline is the largest piece",
+            "the reference face is in {} pieces: the outline is the largest piece",
             p.pieces + 1
         ));
     }
     let ops = ops_of(&p, &mut warnings);
     let mut flat = flat_of(&p);
     // An opening in the reference face that a bore or a blind pocket already describes is not a
-    // cut-out to route: `holes` keeps only what goes through and has no bore of its own.
+    // cut-out to route, nor is one with wood under it (a biscuit slot, whose floor is round):
+    // `holes` keeps only what goes through and has no bore of its own.
+    let under: Vec<[P2; 3]> = (p.back.iter())
+        .filter_map(|&t| corners(&p.pts, t))
+        .map(|(a, b, c)| [a, b, c].map(|q| { let q = p.panel(q); [q[0], q[1]] }))
+        .collect();
     flat.holes.retain(|h| {
         let n = h.len().max(1) as f64;
         let c = [h.iter().map(|q| q[0]).sum::<f64>() / n, h.iter().map(|q| q[1]).sum::<f64>() / n];
-        !ops.iter().filter(|o| o.face == "ref").any(|o| {
+        let described = ops.iter().filter(|o| o.face == "ref").any(|o| {
             if o.kind == "bore" || o.kind == "countersink" {
                 (o.center[0] - c[0]).hypot(o.center[1] - c[1]) < o.diameter / 2.0 + 0.05
             } else {
+                // the pocket's own mouth; a cut-out in the floor of a wider cut stays
                 !o.through && {
                     let mouth: Vec<P2> = o.outline.iter().map(|q| [q[0], q[1]]).collect();
-                    inside(c, &mouth)
+                    inside(c, &mouth) && (area2(&mouth).abs() - area2(h).abs()).abs() < 0.01 * area2(h).abs()
                 }
             }
-        })
+        });
+        !described && !(inside(c, h) && under.iter().any(|t| inside(c, t)))
     });
+    unread(&p, &flat, &ops, &mut warnings);
     let (du, dv) = (p.dir(p.u), p.dir(p.v));
     let mix = |k: usize| {
         let c = [du[k], dv[k]];
@@ -954,7 +1340,7 @@ pub fn flatten(mesh: &Value) -> Result<Flat, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -1317,4 +1703,217 @@ mod tests {
         assert!(sunk.ops.iter().all(|o| o.kind != "bevel"));
     }
 
+    /// A solid of blocks: the cells of the grid (`xs`, `ys`, `zs`) that `solid` keeps, seen from
+    /// outside only, with corners shared as the app's meshes share them.
+    pub(crate) fn blocks(xs: &[f64], ys: &[f64], zs: &[f64], solid: impl Fn(f64, f64, f64) -> bool) -> Value {
+        let grid = [xs, ys, zs];
+        let has = |i: [i64; 3]| {
+            let mid = |k: usize| {
+                let j = usize::try_from(i[k]).ok()?;
+                Some((grid[k].get(j)? + grid[k].get(j + 1)?) / 2.0)
+            };
+            matches!((mid(0), mid(1), mid(2)), (Some(x), Some(y), Some(z)) if solid(x, y, z))
+        };
+        let mut ids: BTreeMap<[usize; 3], usize> = BTreeMap::new();
+        let (mut pos, mut tri) = (Vec::new(), Vec::new());
+        for i in 0..xs.len() - 1 {
+            for j in 0..ys.len() - 1 {
+                for k in 0..zs.len() - 1 {
+                    let c = [i, j, k];
+                    if !has(c.map(|v| v as i64)) {
+                        continue;
+                    }
+                    for axis in 0..3 {
+                        for high in [false, true] {
+                            let mut next = c.map(|v| v as i64);
+                            next[axis] += if high { 1 } else { -1 };
+                            if has(next) {
+                                continue;
+                            }
+                            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                            let q: Vec<usize> = [(0, 0), (1, 0), (1, 1), (0, 1)].iter().map(|&(a, b)| {
+                                let mut g = c;
+                                g[axis] += high as usize;
+                                g[u] += a;
+                                g[v] += b;
+                                *ids.entry(g).or_insert_with(|| {
+                                    pos.push(json!([xs[g[0]], ys[g[1]], zs[g[2]]]));
+                                    pos.len() - 1
+                                })
+                            }).collect();
+                            let q = if high { q } else { vec![q[0], q[3], q[2], q[1]] };
+                            tri.push(json!([q[0], q[1], q[2]]));
+                            tri.push(json!([q[0], q[2], q[3]]));
+                        }
+                    }
+                }
+            }
+        }
+        json!({"positions": pos, "triangles": tri})
+    }
+
+    /// A pocket's box [x0, y0, x1, y1] and depth.
+    fn cut_box(o: &Op) -> ([f64; 4], f64) {
+        let r = |k: usize| {
+            let v = o.outline.iter().map(|q| q[k]);
+            (v.clone().fold(f64::MAX, f64::min), v.fold(f64::MIN, f64::max))
+        };
+        ([r(0).0, r(1).0, r(0).1, r(1).1], o.depth)
+    }
+
+    #[test]
+    fn a_back_groove_edge_to_edge_is_read_where_it_is() {
+        // Woodwork's cabinet side: 876.3 x 600.075 x 19.05, the back groove 12 in from the back
+        let m = blocks(&[0.0, 876.3], &[0.0, 12.0, 18.35, 600.075], &[0.0, 9.525, 19.05],
+                       |_, y, z| !(y > 12.0 && y < 18.35 && z > 9.525));
+        for mesh in [turned(&m, 0.0), turned(&m, 37.0), turned(&m, 90.0)] {
+            let mut laid = lay(&mesh).unwrap();
+            assert!(near(laid.flat.size[0], 876.3) && near(laid.flat.size[1], 600.075), "{:?}", laid.flat.size);
+            assert_eq!((laid.ops.len(), laid.flat.outline.len(), laid.flat.holes.len()), (1, 4, 0), "{:?}", laid.ops);
+            assert!(laid.warnings.is_empty(), "{:?}", laid.warnings);
+            assert!(auto_flip(&laid).0, "the groove goes up");
+            flip(&mut laid);
+            let o = &laid.ops[0];
+            let (b, d) = cut_box(o);
+            assert_eq!((o.kind, o.face, o.axis), ("pocket", "ref", [0.0, 0.0, 1.0]));
+            assert!(near(b[0], 0.0) && near(b[2], 876.3) && near(d, 9.525));
+            // 12 in from one long edge, whichever way the board was turned
+            let from = b[1].min(600.075 - b[3]);
+            assert!(near(from, 12.0) && near(b[3] - b[1], 6.35), "{b:?}");
+        }
+    }
+
+    #[test]
+    fn dadoes_on_both_faces_leave_the_whole_board() {
+        // a partition: the reference face is in pieces whichever it is
+        let m = blocks(&[0.0, 300.0, 319.0, 800.0], &[0.0, 500.0], &[0.0, 6.0, 13.0, 19.0],
+                       |x, _, z| !(x > 300.0 && x < 319.0 && !(6.0..13.0).contains(&z)));
+        let laid = lay(&m).unwrap();
+        assert!(near(laid.flat.size[0], 800.0) && near(laid.flat.size[1], 500.0));
+        assert_eq!(laid.flat.outline.len(), 4);
+        assert_eq!(faces_used(&laid), (1, 1), "{:?}", laid.ops);
+        assert!(laid.ops.iter().all(|o| near(o.depth, 6.0) && near(cut_box(o).0[2] - cut_box(o).0[0], 19.0)));
+        assert!(laid.warnings.is_empty(), "{:?}", laid.warnings);
+    }
+
+    #[test]
+    fn a_dado_crossing_a_deeper_groove_is_one_cut() {
+        let m = blocks(&[0.0, 300.0, 319.0, 800.0], &[0.0, 12.0, 18.0, 500.0], &[0.0, 9.0, 13.0, 19.0], |x, y, z| {
+            let groove = y > 12.0 && y < 18.0 && z > 9.0;
+            let dado = x > 300.0 && x < 319.0 && z > 13.0;
+            !groove && !dado
+        });
+        let laid = lay(&m).unwrap();
+        let mut cuts: Vec<_> = laid.ops.iter().map(cut_box).collect();
+        cuts.sort_by(|a, b| a.1.total_cmp(&b.1));
+        cuts.dedup();
+        assert!(cuts.iter().any(|(b, d)| near(*d, 10.0) && near(b[2] - b[0], 800.0)), "{cuts:?}");
+        assert!(cuts.iter().any(|(b, d)| near(*d, 6.0) && near(b[3] - b[1], 500.0)), "{cuts:?}");
+        assert!(laid.warnings.is_empty(), "{:?}", laid.warnings);
+    }
+
+    #[test]
+    fn a_tongue_is_part_of_the_size_with_a_shoulder_on_each_face() {
+        let m = blocks(&[0.0, 600.0], &[0.0, 9.0, 109.0], &[0.0, 6.0, 12.0, 18.0], |_, y, z| y > 9.0 || (z > 6.0 && z < 12.0));
+        let laid = lay(&m).unwrap();
+        assert!(near(laid.flat.size[1], 109.0), "the tongue was left off: {:?}", laid.flat.size);
+        assert_eq!(faces_used(&laid), (1, 1));
+        assert!(laid.ops.iter().all(|o| near(o.depth, 6.0) && near(cut_box(o).0[3] - cut_box(o).0[1], 9.0)));
+    }
+
+    #[test]
+    fn holes_in_a_dado_are_as_deep_as_from_the_face() {
+        // a square hole right through the dado's floor, and a blind one beside it
+        let m = blocks(&[0.0, 300.0, 319.0, 800.0], &[0.0, 50.0, 60.0, 80.0, 90.0, 500.0], &[0.0, 5.0, 13.0, 19.0], |x, y, z| {
+            let dado = x > 300.0 && x < 319.0;
+            !(dado && z > 13.0) && !(dado && y > 50.0 && y < 60.0) && !(dado && y > 80.0 && y < 90.0 && z > 5.0)
+        });
+        let mut laid = lay(&m).unwrap();
+        assert_eq!(laid.flat.holes.len(), 1, "{:?}", laid.flat.holes);
+        if faces_used(&laid).1 > 0 {
+            flip(&mut laid);
+        }
+        assert!(laid.ops.iter().any(|o| near(o.depth, 14.0) && near(cut_box(o).0[3] - cut_box(o).0[1], 10.0)), "{:?}", laid.ops);
+        assert!(laid.warnings.is_empty(), "{:?}", laid.warnings);
+    }
+
+    #[test]
+    fn a_stepped_pocket_is_not_all_cut_to_its_deepest() {
+        let m = blocks(&[0.0, 100.0, 150.0, 200.0, 800.0], &[0.0, 100.0, 200.0, 500.0], &[0.0, 5.0, 13.0, 19.0], |x, y, z| {
+            let y_in = y > 100.0 && y < 200.0;
+            !(y_in && x > 100.0 && x < 200.0 && z > 13.0) && !(y_in && x > 150.0 && x < 200.0 && z > 5.0)
+        });
+        let laid = lay(&m).unwrap();
+        let mut deep: Vec<f64> = laid.ops.iter().map(|o| o.depth).collect();
+        deep.sort_by(f64::total_cmp);
+        assert_eq!(deep, vec![6.0, 14.0], "{:?}", laid.ops);
+    }
+
+    #[test]
+    fn pins_from_both_faces_of_a_partition_are_two_blind_holes() {
+        let n = 24;
+        let ring = |r: f64, z: f64| -> Vec<P3> {
+            (0..n).map(|i| {
+                let a = (i as f64 * 360.0 / n as f64).to_radians();
+                [60.0 + r * a.cos(), 60.0 + r * a.sin(), z]
+            }).collect()
+        };
+        let mut pos: Vec<P3> = Vec::new();
+        for (r, z) in [(50.0, 19.0), (2.5, 19.0), (2.5, 11.0), (2.5, 8.0), (2.5, 0.0), (50.0, 0.0), (0.0, 11.0), (0.0, 8.0)] {
+            pos.extend(ring(r, z));
+        }
+        let mut quads = Vec::new();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let q = |a: usize, b: usize| [a * n + i, a * n + j, b * n + j, b * n + i];
+            let v = pos[i];
+            let out = [v[0] - 60.0, v[1] - 60.0, 0.0];
+            let (up, down, wall) = ([0.0, 0.0, 1.0], [0.0, 0.0, -1.0], out.map(|c| -c));
+            quads.extend([(q(0, 1), up), (q(1, 2), wall), (q(2, 6), up), (q(3, 7), down), (q(3, 4), wall), (q(4, 5), down), (q(0, 5), out)]);
+        }
+        let laid = lay(&faces(&pos, &quads)).unwrap();
+        let got: Vec<_> = laid.ops.iter().map(|o| (o.kind, o.face, o.depth, o.through)).collect();
+        assert_eq!(got, vec![("bore", "ref", 8.0, false), ("bore", "back", 8.0, false)]);
+        assert!(laid.flat.holes.is_empty() && laid.warnings.is_empty(), "{:?}", laid.warnings);
+    }
+
+    #[test]
+    fn a_groove_in_an_edge_is_never_left_out_unsaid() {
+        let m = blocks(&[0.0, 600.0], &[0.0, 10.0, 100.0], &[0.0, 6.0, 12.0, 18.0], |_, y, z| y > 10.0 || !(6.0..12.0).contains(&z));
+        let laid = lay(&m).unwrap();
+        assert!(laid.ops.is_empty(), "{:?}", laid.ops);
+        assert_eq!(laid.warnings.len(), 1, "{:?}", laid.warnings);
+        assert!(laid.warnings[0].contains("in the edge") && laid.warnings[0].contains("600 x 10 mm"), "{:?}", laid.warnings);
+    }
+
+    /// Every mesh (`*.json`) in the folder LAYFLAT_MESHES names, read and printed.
+    #[test]
+    #[ignore]
+    fn read_a_folder_of_meshes() {
+        let dir = std::env::var("LAYFLAT_MESHES").expect("LAYFLAT_MESHES");
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
+        files.sort();
+        for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "json")) {
+            let mesh: Value = serde_json::from_str(&std::fs::read_to_string(f).unwrap()).unwrap();
+            let name = f.file_stem().unwrap().to_string_lossy().into_owned();
+            match lay(&mesh) {
+                Ok(l) => {
+                    println!("{name}: {:?} t{} corners {} holes {}", l.flat.size, l.flat.thickness, l.flat.outline.len(), l.flat.holes.len());
+                    let mut lines: BTreeMap<String, usize> = BTreeMap::new();
+                    for o in &l.ops {
+                        let what = if o.kind == "bore" || o.kind == "countersink" {
+                            format!("d{}", o.diameter)
+                        } else {
+                            let r = |k: usize| (o.outline.iter().map(|q| q[k]).fold(f64::MAX, f64::min), o.outline.iter().map(|q| q[k]).fold(f64::MIN, f64::max));
+                            format!("{} corners x{:?} y{:?}", o.outline.len(), r(0), r(1))
+                        };
+                        *lines.entry(format!("  {} {} {what} deep {}{}", o.kind, o.face, o.depth, if o.through { " through" } else { "" })).or_default() += 1;
+                    }
+                    lines.iter().for_each(|(l, n)| println!("{l}  x{n}"));
+                    l.warnings.iter().for_each(|w| println!("  ! {w}"));
+                }
+                Err(e) => println!("{name}: ERROR {e}"),
+            }
+        }
+    }
 }

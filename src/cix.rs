@@ -360,7 +360,7 @@ impl Cuts<'_> {
     /// is named but the groove cannot be sawn, says why (the caller routes it).
     #[allow(clippy::too_many_arguments)]
     fn saw_groove(&mut self, name: &str, a: P2, b: P2, width: f64, depth: f64, through: bool, size: Option<P2>,
-                  place: Place, at: P2, others: &[Vec<P2>]) -> bool {
+                  outline: &[P2], place: Place, at: P2, others: &[Vec<P2>]) -> bool {
         let o = self.opts;
         if o.saw_tool.is_empty() || through {
             return false;
@@ -368,7 +368,7 @@ impl Cuts<'_> {
         let (kerf, dia) = (o.saw_kerf, o.saw_dia);
         let at = fmt_pt(place.map(at));
         let mut why = |s: String| self.skipped.push(format!("ROUTED, NOT SAWN  {name}: groove at {at}: {s}"));
-        if size.is_none() || trim_ends(a, b, kerf, size).2 {
+        if size.is_none() || trim_ends(a, b, kerf, size, outline).2 {
             why("it stops inside the panel".into());
             return false;
         }
@@ -552,11 +552,26 @@ impl Cuts<'_> {
             let depth = if through { t } else { op["depth"].as_f64().unwrap_or(0.0) };
             let mapped: Vec<P2> = mouth.iter().map(|&p| place.map(p)).collect();
             let size = pt(&panel["size"]);
+            let edge = pts(&panel["outline"]);
             match narrow_groove(&mouth) {
                 // a straight groove that runs edge to edge: sawn, when a saw is named and fits
                 Some((a, b, width))
-                    if self.saw_groove(name, a, b, width, depth, through, size, place,
+                    if self.saw_groove(name, a, b, width, depth, through, size, &edge, place,
                                        pt(&op["center"]).unwrap_or([0.0, 0.0]), others) => {}
+                // a rabbet or a shoulder: the main router, hanging over the panel's edge
+                Some((a, b, width)) if !through && over_edge(a, b, width, dia, size, &edge).is_some() => {
+                    let Some((a, b, width, both)) = over_edge(a, b, width, dia, size, &edge) else { continue };
+                    let (a, b, stopped) = trim_ends(a, b, dia, size, &edge);
+                    if stopped && !both {
+                        self.skipped.push(format!(
+                            "{name}: stopped rabbet at {}: its ends are left round (Ø{})",
+                            fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0]))), num(dia)
+                        ));
+                    }
+                    for (pa, pb) in groove_passes(a, b, width, dia) {
+                        self.w.rout(&[place.map(pa), place.map(pb)], false, depth, false, 0, &tool, dia);
+                    }
+                }
                 // a straight groove: passes side by side down its length with the largest router
                 // that is not wider than it; none fits, it is left out
                 Some((a, b, width)) => match self.groove_tool(width) {
@@ -567,7 +582,7 @@ impl Cuts<'_> {
                         self.opts.groove_tools.iter().map(|(n, d)| format!(", {n} {}", num(*d))).collect::<String>()
                     )),
                     Some((gtool, gdia)) => {
-                        let (a, b, stopped) = trim_ends(a, b, gdia, size);
+                        let (a, b, stopped) = trim_ends(a, b, gdia, size, &edge);
                         if stopped {
                             self.skipped.push(format!(
                                 "{name}: stopped groove at {}: its ends are left round (Ø{})",
@@ -737,10 +752,14 @@ fn poly_near_segment(poly: &[P2], l: [P2; 2], r: f64) -> bool {
 
 /// A groove's centre line from `a` to `b`, cut with a `d` router: an end inside the panel is
 /// pulled in by `d/2` so the cut stops at the groove's end (and is reported as stopped); an end
-/// on the panel's edge stays. Without the panel's `size` both ends stay.
-pub(crate) fn trim_ends(a: P2, b: P2, d: f64, size: Option<P2>) -> (P2, P2, bool) {
+/// on the panel's edge (its box, or its `outline` where that is shaped) stays. Without the
+/// panel's `size` both ends stay.
+pub(crate) fn trim_ends(a: P2, b: P2, d: f64, size: Option<P2>, outline: &[P2]) -> (P2, P2, bool) {
     let Some(size) = size else { return (a, b, false) };
-    let on_edge = |p: P2| p[0] < 0.01 || p[1] < 0.01 || p[0] > size[0] - 0.01 || p[1] > size[1] - 0.01;
+    let on_edge = |p: P2| {
+        p[0] < 0.01 || p[1] < 0.01 || p[0] > size[0] - 0.01 || p[1] > size[1] - 0.01
+            || (outline.len() > 2 && crate::floors::to_ring(p, outline) < 0.02)
+    };
     let dir = unit2([b[0] - a[0], b[1] - a[1]]);
     let len = (b[0] - a[0]).hypot(b[1] - a[1]);
     let (mut a2, mut b2, mut stopped) = (a, b, false);
@@ -755,6 +774,49 @@ pub(crate) fn trim_ends(a: P2, b: P2, d: f64, size: Option<P2>) -> (P2, P2, bool
         stopped = true;
     }
     (a2, b2, stopped)
+}
+
+/// A straight cut whose long side lies on the panel's edge (a rabbet, the shoulder of a tongue or
+/// tenon), as the router of diameter `d` cuts it: widened out over that edge, so a router wider
+/// than the cut hangs over the edge instead of into the part, and leaves no round corner there
+/// where the cut stops. At most `d` past the edge, which is no more than the part spacing.
+/// Returns the centre line, the width to clear and whether both sides are open; `None` when
+/// neither long side is on the edge.
+pub(crate) fn over_edge(a: P2, b: P2, width: f64, d: f64, size: Option<P2>, outline: &[P2]) -> Option<(P2, P2, f64, bool)> {
+    let size = size?;
+    let dir = unit2([b[0] - a[0], b[1] - a[1]]);
+    let across = [-dir[1], dir[0]];
+    let boxed = [[0.0, 0.0], [size[0], 0.0], size, [0.0, size[1]]];
+    let edge = if outline.len() > 2 { outline } else { &boxed[..] };
+    // a side is open when all of it runs along the edge
+    let open = |s: f64| {
+        (0..=8).all(|k| {
+            let f = k as f64 / 8.0;
+            let q = |i: usize| a[i] + (b[i] - a[i]) * f + across[i] * s * width / 2.0;
+            crate::floors::to_ring([q(0), q(1)], edge) < 0.02
+        })
+    };
+    let stops = trim_ends(a, b, d, Some(size), outline).2;
+    let more = (d - width).max(if stops { d / 2.0 } else { 0.0 });
+    // and the router over it meets none of the part again (the far side of a narrow notch)
+    let clear = |s: f64| {
+        (0..=16).all(|k| {
+            let f = k as f64 / 16.0;
+            (1..=4).all(|n| {
+                let out = s * (width / 2.0 + more * n as f64 / 4.0 + 0.05);
+                let q = |i: usize| a[i] + (b[i] - a[i]) * f + across[i] * out;
+                !crate::floors::inside([q(0), q(1)], edge)
+            })
+        })
+    };
+    let (left, right) = (open(1.0) && clear(1.0), open(-1.0) && clear(-1.0));
+    if !left && !right {
+        return None;
+    }
+    let (l, r) = (if left { more } else { 0.0 }, if right { more } else { 0.0 });
+    let shift = (l - r) / 2.0;
+    let m = |p: P2| [p[0] + across[0] * shift, p[1] + across[1] * shift];
+    Some((m(a), m(b), width + l + r, left && right))
 }
 
 /// The passes that clear a groove `width` wide along `a`–`b` with a `d` router: one down the

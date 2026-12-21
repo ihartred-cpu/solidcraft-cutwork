@@ -20,7 +20,7 @@
 //! the program says. Edge bores, cuts on the underside, countersinks and V-cut mitres are listed in
 //! report.txt, not written.
 
-use crate::cix::{area2, dist_to_segment, fmt_pt, is_box, narrow_groove, num_short, part_area, placement, pt, pts, segments_cross, trim_ends};
+use crate::cix::{area2, dist_to_segment, fmt_pt, is_box, narrow_groove, num_short, part_area, placement, pt, pts, over_edge, segments_cross, trim_ends};
 use crate::nest;
 use crate::tooling::{Skin, SkinOn, Tooling};
 use serde_json::Value;
@@ -954,6 +954,10 @@ impl Plan {
         let depth = if through { t + o.cut_below } else { op["depth"].as_f64().unwrap_or(0.0) };
         let at = fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0])));
         if let Some((a, b, width)) = narrow_groove(&mouth) {
+            let (size, edge) = (pt(&panel["size"]), pts(&panel["outline"]));
+            // a rabbet or a shoulder: the router hangs over the panel's edge
+            let over = if through { None } else { over_edge(a, b, width, d, size, &edge) };
+            let (a, b, width, both) = over.unwrap_or((a, b, width, false));
             if width < d - 0.01 {
                 self.skipped.push(format!(
                     "NOT CUT  {name}: groove {} wide at {at} is narrower than the Ø{} router",
@@ -961,8 +965,8 @@ impl Plan {
                 ));
                 return;
             }
-            let (a, b, stopped) = trim_ends(a, b, d, pt(&panel["size"]));
-            if stopped {
+            let (a, b, stopped) = trim_ends(a, b, d, size, &edge);
+            if stopped && !both {
                 self.skipped.push(format!("{name}: stopped groove at {at}: its ends are left round (Ø{})", num_short(d)));
             }
             let passes = passes_across(a, b, width, d, o.stepover);
