@@ -6,7 +6,7 @@
   "version": "0.3.0",
   "licence": "MIT",
   "min_app_version": "0.65.0",
-  "summary": "Lays Woodwork cabinet panels flat, nests them on sheets in the model and writes Biesse CIX with a worklist. Cut on a Biesse Rover; simulate grooves first.",
+  "summary": "Lays Woodwork cabinet panels flat, nests them on sheets in the model and writes G-code, or Biesse CIX with a worklist through the built-in CIX post.",
   "description": "README.md",
   "category": "productivity",
   "tags": [
@@ -14,6 +14,7 @@
     "cabinets",
     "cnc",
     "nesting",
+    "gcode",
     "biesse",
     "cix",
     "flat-parts",

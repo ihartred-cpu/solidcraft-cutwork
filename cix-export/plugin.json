@@ -1,7 +1,7 @@
 {
   "id": "layflat-cix",
   "name": "Layflat CIX",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Exports the panels, laid flat and nested on sheets, as Biesse CIX files.",
   "capabilities": [
     "formats@0.2"
@@ -11,7 +11,8 @@
     "commands": [
       "inspect.measure",
       "model.mesh",
-      "component.list"
+      "component.list",
+      "component.metadata"
     ],
     "entries": [
       {
@@ -24,6 +25,8 @@
         "output": "files",
         "input_schema": {
           "x-solidcraft-icon": "icons/cix.svg",
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
           "type": "object",
           "required": [],
           "properties": {
@@ -35,13 +38,87 @@
                 "sheets",
                 "panels"
               ],
-              "default": "sheets"
+              "default": "sheets",
+              "x-solidcraft-section": "Output"
+            },
+            "job": {
+              "type": "string",
+              "title": "Job",
+              "description": "Job name or number printed on every nest sheet and label. Empty leaves it off.",
+              "default": ""
+            },
+            "match": {
+              "type": "string",
+              "title": "Name contains",
+              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
+              "default": "",
+              "x-solidcraft-section": "Parts"
+            },
+            "face_up": {
+              "type": "string",
+              "title": "Face up",
+              "description": "Which face lies up on the machine. auto turns each board so the face with most of its drilling is up; ref and back force the larger or the other face.",
+              "enum": [
+                "auto",
+                "ref",
+                "back"
+              ],
+              "default": "auto"
+            },
+            "sheet_length": {
+              "type": "number",
+              "title": "Sheet length",
+              "description": "The sheet's side along its grain, in mm.",
+              "default": 2438.4,
+              "minimum": 100,
+              "maximum": 10000,
+              "x-solidcraft-section": "Sheet"
+            },
+            "sheet_width": {
+              "type": "number",
+              "title": "Sheet width",
+              "description": "The sheet's side across its grain, in mm.",
+              "default": 1219.2,
+              "minimum": 100,
+              "maximum": 10000
+            },
+            "margin": {
+              "type": "number",
+              "title": "Edge trim",
+              "description": "Kept clear at every edge of the sheet, in mm.",
+              "default": 10,
+              "minimum": 0,
+              "maximum": 200
+            },
+            "spacing": {
+              "type": "number",
+              "title": "Part spacing",
+              "description": "The gap between parts, in mm: the router's diameter or more, since outlines are routed outside the line. With Files set to sheets, a spacing narrower than Router diameter is refused.",
+              "default": 12.7,
+              "minimum": 0,
+              "maximum": 50
+            },
+            "rotate": {
+              "type": "boolean",
+              "title": "Turn parts",
+              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
+              "default": true
+            },
+            "true_shape": {
+              "type": "boolean",
+              "title": "True-shape nesting",
+              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
+              "default": true,
+              "x-solidcraft-section": "Cutting",
+              "x-solidcraft-section-open": false
             },
             "router_tool": {
               "type": "string",
               "title": "Router tool",
               "description": "The router's name in the machine's tool table (TNM). Empty leaves it out.",
-              "default": ""
+              "default": "",
+              "x-solidcraft-section": "Tools",
+              "x-solidcraft-section-open": false
             },
             "router_dia": {
               "type": "number",
@@ -107,80 +184,31 @@
               "description": "Bore diameters drilled with another bit, as MODEL=MACHINE in mm, comma separated; for example 7=8 drills 7 mm holes with an 8 mm bit. Empty drills every hole as drawn.",
               "default": ""
             },
-            "match": {
-              "type": "string",
-              "title": "Name contains",
-              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
-              "default": ""
-            },
-            "tolerance": {
+            "pass_depth": {
               "type": "number",
-              "title": "Curve tolerance",
-              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
-              "default": 0.05,
-              "minimum": 0.01,
-              "maximum": 10
-            },
-            "face_up": {
-              "type": "string",
-              "title": "Face up",
-              "description": "Which face lies up on the machine. auto turns each board so the face with most of its drilling is up; ref and back force the larger or the other face.",
-              "enum": [
-                "auto",
-                "ref",
-                "back"
-              ],
-              "default": "auto"
-            },
-            "sheet_length": {
-              "type": "number",
-              "title": "Sheet length",
-              "description": "The sheet's side along its grain, in mm.",
-              "default": 2438.4,
-              "minimum": 100,
-              "maximum": 10000
-            },
-            "sheet_width": {
-              "type": "number",
-              "title": "Sheet width",
-              "description": "The sheet's side across its grain, in mm.",
-              "default": 1219.2,
-              "minimum": 100,
-              "maximum": 10000
-            },
-            "margin": {
-              "type": "number",
-              "title": "Edge trim",
-              "description": "Kept clear at every edge of the sheet, in mm.",
-              "default": 10,
+              "title": "Router depth per pass",
+              "unit": "mm",
+              "default": 0,
               "minimum": 0,
-              "maximum": 200
+              "description": "How deep each router pass goes, in mm: deeper cuts step down in even passes. 0: Biesse CIX cuts the full depth in one pass, G-code uses G-code depth per pass. Biesse CIX writes it as the macro's own passes (VTR), so the machine steps down itself.",
+              "x-solidcraft-section": "Pecking and passes",
+              "x-solidcraft-section-open": false
             },
-            "spacing": {
+            "peck_depth": {
               "type": "number",
-              "title": "Part spacing",
-              "description": "The gap between parts, in mm: the router's diameter or more, since outlines are routed outside the line. With Files set to sheets, a spacing narrower than Router diameter is refused.",
-              "default": 12.7,
+              "title": "Drill peck depth",
+              "unit": "mm",
+              "default": 0,
               "minimum": 0,
-              "maximum": 50
-            },
-            "rotate": {
-              "type": "boolean",
-              "title": "Turn parts",
-              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
-              "default": true
-            },
-            "true_shape": {
-              "type": "boolean",
-              "title": "True-shape nesting",
-              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
-              "default": true
+              "description": "How deep each drill peck goes before the drill comes up to clear chips, in mm. 0: Biesse CIX bores in one plunge, G-code pecks at the pass depth (at most twice the drill). Biesse CIX writes it as the bore's own passes (VTR)."
             },
             "paperwork": {
               "type": "boolean",
               "title": "Paperwork",
               "description": "Add nest_sheets.html (one page per sheet for the CNC operator: program #, layout, parts list) and labels.html (a label per part) to the zip. Open them in a browser to print.",
-              "default": true
+              "default": true,
+              "x-solidcraft-section": "Paperwork",
+              "x-solidcraft-section-open": false
             },
             "units": {
               "type": "string",
@@ -190,13 +218,11 @@
                 "in",
                 "mm"
               ],
-              "default": "in"
-            },
-            "job": {
-              "type": "string",
-              "title": "Job",
-              "description": "Job name or number printed on every nest sheet and label. Empty leaves it off.",
-              "default": ""
+              "default": "in",
+              "x-solidcraft-visible-when": {
+                "field": "paperwork",
+                "eq": true
+              }
             },
             "label_width": {
               "type": "number",
@@ -204,7 +230,11 @@
               "description": "In inches.",
               "default": 2,
               "minimum": 0.75,
-              "maximum": 8
+              "maximum": 8,
+              "x-solidcraft-visible-when": {
+                "field": "paperwork",
+                "eq": true
+              }
             },
             "label_height": {
               "type": "number",
@@ -212,7 +242,29 @@
               "description": "In inches.",
               "default": 2,
               "minimum": 0.75,
-              "maximum": 8
+              "maximum": 8,
+              "x-solidcraft-visible-when": {
+                "field": "paperwork",
+                "eq": true
+              }
+            },
+            "tolerance": {
+              "type": "number",
+              "title": "Curve tolerance",
+              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
+              "default": 0.05,
+              "minimum": 0.01,
+              "maximum": 10,
+              "x-solidcraft-section": "Details",
+              "x-solidcraft-section-open": false
+            },
+            "star_zero_depth": {
+              "type": "number",
+              "title": "Star Zero hole depth",
+              "description": "How deep the 1 in holes for Star Zero clips are bored into cladding panel backs and backers, in mm. Never through a face panel.",
+              "default": 12.7,
+              "minimum": 3,
+              "maximum": 50
             }
           }
         }

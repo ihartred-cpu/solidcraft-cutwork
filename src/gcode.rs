@@ -9,8 +9,9 @@
 //! - Order on a sheet: holes smaller than the router with a drill (one tool change per size), then
 //!   with the router: holes it can mill, grooves and pockets, through cut-outs, and every outline
 //!   last, with tabs, so no part comes loose early (cut-outs get up to two tabs too).
-//! - Depth is taken in passes of `gcode_pass_depth`; through cuts go `gcode_cut_below` into the
-//!   spoilboard.
+//! - Depth is taken in passes of `pass_depth` (the tooling's), or `gcode_pass_depth` when that is
+//!   0; drills peck `peck_depth` at a time, or the pass depth (at most twice the drill) when that
+//!   is 0. Through cuts go `gcode_cut_below` into the spoilboard.
 //!
 //! Everything the form asks for is in mm (feeds in mm/min); `gcode_units` `inch` only changes what
 //! the program says. Edge bores, cuts on the underside, countersinks and V-cut mitres are listed in
@@ -773,6 +774,17 @@ impl<'a> Prog<'a> {
     }
 }
 
+/// How deep each router pass goes: the tooling's pass depth when set, else `gcode_pass_depth`.
+fn pass_step(tools: &Tooling, o: &Opts) -> f64 {
+    if tools.pass_depth > 0.0 { tools.pass_depth } else { o.pass_depth }
+}
+
+/// How deep each peck of a drill `dia` across goes: the tooling's peck depth when set, else the
+/// pass depth, at most twice the drill and at least 1 mm.
+fn peck_step(tools: &Tooling, o: &Opts, dia: f64) -> f64 {
+    if tools.peck_depth > 0.0 { tools.peck_depth } else { pass_step(tools, o).min(dia * 2.0).max(1.0) }
+}
+
 /// A part's cuts on the sheet, gathered before writing so each kind runs across every part.
 #[derive(Default)]
 struct Plan {
@@ -994,6 +1006,7 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
     p.comment(&format!("Tools in order: {tools_line}"));
     p.line(&format!("G90 G94 G17 {}", if o.inch { "G20" } else { "G21" }));
     p.retract();
+    let pass = pass_step(tools, o);
     let has_router_work = !(plan.circles.is_empty() && plan.grooves.is_empty() && plan.pockets.is_empty() && plan.cutouts.is_empty() && plan.outlines.is_empty());
     let mut first = true;
     for (k, s) in sizes.iter().enumerate() {
@@ -1007,7 +1020,7 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
         }
         for (dia, c, depth) in &plan.drills {
             if (dia - s).abs() < 0.001 {
-                p.peck(*c, *depth, o.pass_depth.min(*s * 2.0).max(1.0));
+                p.peck(*c, *depth, peck_step(tools, o, *s));
             }
         }
     }
@@ -1019,31 +1032,31 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
             p.tool_change(1, &format!("T1 {router}"));
         }
         for (c, dia, depth) in &plan.circles {
-            p.circle(*c, *dia, r, d * o.stepover, &levels(*depth, o.pass_depth));
+            p.circle(*c, *dia, r, d * o.stepover, &levels(*depth, pass));
         }
         for (run, depth) in &plan.grooves {
-            p.open(run, &levels(*depth, o.pass_depth));
+            p.open(run, &levels(*depth, pass));
         }
         for (runs, wall, depth) in &plan.pockets {
-            for z in levels(*depth, o.pass_depth) {
+            for z in levels(*depth, pass) {
                 for run in runs {
                     p.open(run, &[z]);
                 }
             }
             if let Some(w) = wall {
                 let tabbed: Vec<(Seg, bool)> = w.segs.iter().map(|&s| (s, false)).collect();
-                p.closed(w, &tabbed, &levels(*depth, o.pass_depth), None);
+                p.closed(w, &tabbed, &levels(*depth, pass), None);
             }
         }
         let tab_z = (o.tabs > 0 && o.tab_height > 0.0).then_some(-t + o.tab_height);
         // a cut-out's waste is held by up to two tabs too, so it is not thrown
         for (path, depth) in &plan.cutouts {
             let tabbed = if tab_z.is_some() { with_tabs(path, o.tabs.min(2), o.tab_length + d) } else { path.segs.iter().map(|&s| (s, false)).collect() };
-            p.closed(path, &tabbed, &levels(*depth, o.pass_depth), tab_z);
+            p.closed(path, &tabbed, &levels(*depth, pass), tab_z);
         }
         for (path, depth) in &plan.outlines {
             let tabbed = if tab_z.is_some() { with_tabs(path, o.tabs, o.tab_length + d) } else { path.segs.iter().map(|&s| (s, false)).collect() };
-            p.closed(path, &tabbed, &levels(*depth, o.pass_depth), tab_z);
+            p.closed(path, &tabbed, &levels(*depth, pass), tab_z);
         }
     }
     p.retract();
@@ -1112,12 +1125,15 @@ impl crate::post::Post for GCode {
             s,
             "Router Ø{} mm, {} mm/min ({} plunge), {} rpm, {} mm a pass, {} mm into the spoilboard, {} cutting.",
             num_short(tools.router_dia), num_short(o.feed), num_short(o.plunge_feed), num_short(o.rpm),
-            num_short(o.pass_depth), num_short(o.cut_below), if o.climb { "climb" } else { "conventional" }
+            num_short(pass_step(tools, o)), num_short(o.cut_below), if o.climb { "climb" } else { "conventional" }
         );
         if o.tabs > 0 && o.tab_height > 0.0 {
             let _ = writeln!(s, "Up to {} tabs a part, {} mm long, {} mm high: cut them free and sand.", o.tabs, num_short(o.tab_length), num_short(o.tab_height));
         } else {
             s.push_str("No tabs: hold parts down (vacuum, screws or tape) or they come loose on the last pass.\n");
+        }
+        if tools.peck_depth > 0.0 {
+            let _ = writeln!(s, "Drills peck {} mm at a time, clearing above the stock between pecks.", num_short(tools.peck_depth));
         }
         match o.drills {
             DrillStop::M6 => s.push_str("Holes smaller than the router: a drill per size, after M6 Tn (re-zero Z after each change).\n"),
@@ -1321,6 +1337,25 @@ mod tests {
         let xs = values(&nc[last_cut..], 'X');
         assert!(xs[0] < 10.0 || xs[0] > 610.0 || values(&nc[last_cut..], 'Y')[0] < 10.0 || values(&nc[last_cut..], 'Y')[0] > 310.0);
         assert!(nc.trim_end().ends_with("M30"));
+    }
+
+    #[test]
+    fn the_toolings_pecks_and_passes_step_the_drill_and_router() {
+        let o = Opts::default();
+        // the 5 mm hole, 12 deep: by default pecked at 5 (the pass depth, at most twice the drill)
+        let drill_zs = |nc: &str| -> Vec<f64> {
+            let m6 = nc.find("M6 T1").unwrap();
+            nc[..m6].lines().filter(|l| l.starts_with("G1 Z")).filter_map(|l| l[4..].split(' ').next()?.parse().ok()).collect()
+        };
+        let (nc, _) = panel_nc(&panel(), &tools(6.35), &o);
+        assert_eq!(drill_zs(&nc), [-4.0, -8.0, -12.0]);
+        let t = Tooling { peck_depth: 6.0, pass_depth: 9.0, ..tools(6.35) };
+        let (nc, _) = panel_nc(&panel(), &t, &o);
+        assert_eq!(drill_zs(&nc), [-6.0, -12.0]);
+        // the outline, 18.5 deep, in passes no deeper than 9: three even ones
+        let zs = values(&nc, 'Z');
+        assert!(zs.contains(&-18.5) && !zs.iter().any(|z| (z + 5.0).abs() < 1e-9 || (z + 10.0).abs() < 1e-9), "{zs:?}");
+        assert!(zs.iter().any(|z| (z + 18.5 / 3.0).abs() < 1e-3), "{zs:?}");
     }
 
     #[test]

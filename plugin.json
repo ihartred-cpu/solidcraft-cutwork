@@ -1,8 +1,8 @@
 {
   "id": "layflat-nest",
   "name": "Layflat Nest",
-  "version": "0.3.0",
-  "description": "Lays panels flat and nests them on sheets, for Biesse CIX or plain G-code.",
+  "version": "0.4.0",
+  "description": "Lays panels flat and nests them on sheets, for G-code or, with the built-in post, Biesse CIX.",
   "capabilities": [
     "commands@0.2"
   ],
@@ -92,6 +92,8 @@
         ],
         "input_schema": {
           "x-solidcraft-icon": "icons/layflat.svg",
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
           "type": "object",
           "required": [],
           "properties": {
@@ -99,15 +101,8 @@
               "type": "string",
               "title": "Name contains",
               "description": "Only panels whose name contains this text. Empty lays every panel flat.",
-              "default": ""
-            },
-            "tolerance": {
-              "type": "number",
-              "title": "Curve tolerance",
-              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
-              "default": 0.05,
-              "minimum": 0.01,
-              "maximum": 10
+              "default": "",
+              "x-solidcraft-section": "Parts"
             },
             "face_up": {
               "type": "string",
@@ -130,6 +125,24 @@
                   "face"
                 ]
               }
+            },
+            "tolerance": {
+              "type": "number",
+              "title": "Curve tolerance",
+              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
+              "default": 0.05,
+              "minimum": 0.01,
+              "maximum": 10,
+              "x-solidcraft-section": "Details",
+              "x-solidcraft-section-open": false
+            },
+            "star_zero_depth": {
+              "type": "number",
+              "title": "Star Zero hole depth",
+              "description": "How deep the 1 in holes for Star Zero clips are bored into cladding panel backs and backers, in mm. Never through a face panel.",
+              "default": 12.7,
+              "minimum": 3,
+              "maximum": 50
             }
           }
         }
@@ -145,6 +158,8 @@
         ],
         "input_schema": {
           "x-solidcraft-icon": "icons/nest.svg",
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
           "type": "object",
           "required": [],
           "properties": {
@@ -152,15 +167,8 @@
               "type": "string",
               "title": "Name contains",
               "description": "Only panels whose name contains this text. Empty lays every panel flat.",
-              "default": ""
-            },
-            "tolerance": {
-              "type": "number",
-              "title": "Curve tolerance",
-              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
-              "default": 0.05,
-              "minimum": 0.01,
-              "maximum": 10
+              "default": "",
+              "x-solidcraft-section": "Parts"
             },
             "face_up": {
               "type": "string",
@@ -190,7 +198,8 @@
               "description": "The sheet's side along its grain, in mm.",
               "default": 2438.4,
               "minimum": 100,
-              "maximum": 10000
+              "maximum": 10000,
+              "x-solidcraft-section": "Sheet"
             },
             "sheet_width": {
               "type": "number",
@@ -216,6 +225,12 @@
               "minimum": 0,
               "maximum": 50
             },
+            "rotate": {
+              "type": "boolean",
+              "title": "Turn parts",
+              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
+              "default": true
+            },
             "cut_by": {
               "type": "string",
               "title": "Cut sheets by",
@@ -224,7 +239,19 @@
                 "router",
                 "saw"
               ],
-              "default": "router"
+              "default": "router",
+              "x-solidcraft-section": "Cutting",
+              "x-solidcraft-section-open": false
+            },
+            "true_shape": {
+              "type": "boolean",
+              "title": "True-shape nesting",
+              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
+              "default": true,
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "router"
+              }
             },
             "kerf": {
               "type": "number",
@@ -232,7 +259,11 @@
               "description": "The beam saw blade's cut width, in mm, when cutting by saw (not the CNC's groove saw). Edge trim is cut off the edges the saw starts from.",
               "default": 4.4,
               "minimum": 0.5,
-              "maximum": 19
+              "maximum": 19,
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "saw"
+              }
             },
             "saw_levels": {
               "type": "integer",
@@ -240,7 +271,11 @@
               "description": "3: rip, cross-cut, recut. 4 also trims a part narrower than the piece it is stacked in, which fills sheets better but takes more handling.",
               "default": 3,
               "minimum": 3,
-              "maximum": 4
+              "maximum": 4,
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "saw"
+              }
             },
             "first_cut": {
               "type": "string",
@@ -251,19 +286,29 @@
                 "along",
                 "across"
               ],
-              "default": "auto"
+              "default": "auto",
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "saw"
+              }
             },
-            "rotate": {
-              "type": "boolean",
-              "title": "Turn parts",
-              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
-              "default": true
+            "tolerance": {
+              "type": "number",
+              "title": "Curve tolerance",
+              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
+              "default": 0.05,
+              "minimum": 0.01,
+              "maximum": 10,
+              "x-solidcraft-section": "Details",
+              "x-solidcraft-section-open": false
             },
-            "true_shape": {
-              "type": "boolean",
-              "title": "True-shape nesting",
-              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
-              "default": true
+            "star_zero_depth": {
+              "type": "number",
+              "title": "Star Zero hole depth",
+              "description": "How deep the 1 in holes for Star Zero clips are bored into cladding panel backs and backers, in mm. Never through a face panel.",
+              "default": 12.7,
+              "minimum": 3,
+              "maximum": 50
             }
           }
         }
@@ -279,22 +324,18 @@
         ],
         "input_schema": {
           "x-solidcraft-icon": "icons/nest.svg",
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
           "type": "object",
           "required": [],
+          "description": "Nests the panels as Nest panels on sheets does, then draws each sheet below the model with its material written over it and lays a copy of each part flat on it. The copies are named NEST S01 <part>; delete the NEST bodies and sketches before nesting again.",
           "properties": {
             "match": {
               "type": "string",
               "title": "Name contains",
               "description": "Only panels whose name contains this text. Empty lays every panel flat.",
-              "default": ""
-            },
-            "tolerance": {
-              "type": "number",
-              "title": "Curve tolerance",
-              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
-              "default": 0.05,
-              "minimum": 0.01,
-              "maximum": 10
+              "default": "",
+              "x-solidcraft-section": "Parts"
             },
             "face_up": {
               "type": "string",
@@ -324,7 +365,8 @@
               "description": "The sheet's side along its grain, in mm.",
               "default": 2438.4,
               "minimum": 100,
-              "maximum": 10000
+              "maximum": 10000,
+              "x-solidcraft-section": "Sheet"
             },
             "sheet_width": {
               "type": "number",
@@ -350,6 +392,20 @@
               "minimum": 0,
               "maximum": 50
             },
+            "rotate": {
+              "type": "boolean",
+              "title": "Turn parts",
+              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
+              "default": true
+            },
+            "gap": {
+              "type": "number",
+              "title": "Gap between sheets",
+              "description": "In mm: between the model and the first sheet, and between sheets.",
+              "default": 300,
+              "minimum": 0,
+              "maximum": 5000
+            },
             "cut_by": {
               "type": "string",
               "title": "Cut sheets by",
@@ -358,7 +414,19 @@
                 "router",
                 "saw"
               ],
-              "default": "router"
+              "default": "router",
+              "x-solidcraft-section": "Cutting",
+              "x-solidcraft-section-open": false
+            },
+            "true_shape": {
+              "type": "boolean",
+              "title": "True-shape nesting",
+              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
+              "default": true,
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "router"
+              }
             },
             "kerf": {
               "type": "number",
@@ -366,7 +434,11 @@
               "description": "The beam saw blade's cut width, in mm, when cutting by saw (not the CNC's groove saw). Edge trim is cut off the edges the saw starts from.",
               "default": 4.4,
               "minimum": 0.5,
-              "maximum": 19
+              "maximum": 19,
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "saw"
+              }
             },
             "saw_levels": {
               "type": "integer",
@@ -374,7 +446,11 @@
               "description": "3: rip, cross-cut, recut. 4 also trims a part narrower than the piece it is stacked in, which fills sheets better but takes more handling.",
               "default": 3,
               "minimum": 3,
-              "maximum": 4
+              "maximum": 4,
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "saw"
+              }
             },
             "first_cut": {
               "type": "string",
@@ -385,30 +461,31 @@
                 "along",
                 "across"
               ],
-              "default": "auto"
+              "default": "auto",
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "saw"
+              }
             },
-            "rotate": {
-              "type": "boolean",
-              "title": "Turn parts",
-              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
-              "default": true
-            },
-            "true_shape": {
-              "type": "boolean",
-              "title": "True-shape nesting",
-              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
-              "default": true
-            },
-            "gap": {
+            "tolerance": {
               "type": "number",
-              "title": "Gap between sheets",
-              "description": "In mm: between the model and the first sheet, and between sheets.",
-              "default": 300,
-              "minimum": 0,
-              "maximum": 5000
+              "title": "Curve tolerance",
+              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
+              "default": 0.05,
+              "minimum": 0.01,
+              "maximum": 10,
+              "x-solidcraft-section": "Details",
+              "x-solidcraft-section-open": false
+            },
+            "star_zero_depth": {
+              "type": "number",
+              "title": "Star Zero hole depth",
+              "description": "How deep the 1 in holes for Star Zero clips are bored into cladding panel backs and backers, in mm. Never through a face panel.",
+              "default": 12.7,
+              "minimum": 3,
+              "maximum": 50
             }
-          },
-          "description": "Nests the panels as Nest panels on sheets does, then draws each sheet below the model with its material written over it and lays a copy of each part flat on it. The copies are named NEST S01 <part>; delete the NEST bodies and sketches before nesting again."
+          }
         }
       },
       {
@@ -423,6 +500,8 @@
         ],
         "input_schema": {
           "x-solidcraft-icon": "icons/cix.svg",
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
           "type": "object",
           "description": "Writes machine programs (a Biesse CIX or a plain G-code file per sheet or panel), nest sheets, labels and report.txt straight into the output folder chosen when the plugin was installed. Tools come from the form, or from tooling.json in that folder with Use tooling file.",
           "required": [],
@@ -430,13 +509,14 @@
             "post": {
               "type": "string",
               "title": "Post",
-              "description": "What the files are for. biesse-cix: a Biesse CIX program per sheet or panel, with a worklist. gcode: plain G-code (.nc) for hobby and small-shop routers (Onefinity, Masso, GRBL and the like), tool path offset and tabbed; set it up with the G-code fields. none: the nest sheets, labels and report only, no programs.",
+              "description": "What the files are for. gcode: plain G-code (.nc) for CNC routers (Onefinity, Masso, GRBL and the like), tool path offset and tabbed; set it up with the G-code fields. biesse-cix: the built-in Biesse CIX post, a CIX program per sheet or panel, with a worklist. none: the nest sheets, labels and report only, no programs.",
               "enum": [
-                "biesse-cix",
                 "gcode",
+                "biesse-cix",
                 "none"
               ],
-              "default": "biesse-cix"
+              "default": "gcode",
+              "x-solidcraft-section": "Output"
             },
             "layout": {
               "type": "string",
@@ -448,132 +528,190 @@
               ],
               "default": "sheets"
             },
-            "gcode_units": {
+            "job": {
               "type": "string",
-              "title": "G-code units",
-              "description": "Units the G-code is written in (G21 mm or G20 inch). Every field on this form stays in mm.",
-              "enum": [
-                "mm",
-                "inch"
-              ],
-              "default": "mm"
+              "title": "Job",
+              "description": "Job name or number: it leads every file name (Smith_12_Sheet01_MDF_18.cix) and is printed on every nest sheet and label. Empty leaves it off.",
+              "default": ""
             },
-            "gcode_z_zero": {
+            "zip": {
+              "type": "boolean",
+              "title": "One zip",
+              "description": "Write everything as one zip instead of separate files.",
+              "default": false
+            },
+            "worklist": {
               "type": "string",
-              "title": "G-code Z zero",
-              "description": "Where Z0 is set on the machine: top of the stock, or the spoilboard (bed). X0 Y0 is always the sheet's corner, X along its length.",
+              "title": "Worklist",
+              "description": "Also write a worklist, named for the job, that loads every CIX in order, quantity 1 each. bwkl: a bSuite worklist as other CAM software writes it. wlist: the Rover's own worklist format. none: no worklist.",
               "enum": [
-                "top",
-                "bed"
+                "bwkl",
+                "wlist",
+                "none"
               ],
-              "default": "top"
+              "default": "bwkl",
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "biesse-cix"
+              }
             },
-            "gcode_feed": {
-              "type": "number",
-              "title": "G-code feed",
-              "description": "Cutting feed in mm/min (2540 is 100 in/min).",
-              "default": 2500,
-              "minimum": 1,
-              "maximum": 50000
+            "worklist_folder": {
+              "type": "string",
+              "title": "Worklist folder",
+              "description": "The folder on the machine's PC the CIX files are copied to (C:/WNC/home/d_xnc/P_P/ is bSuite's usual program folder). The worklist points each program there.",
+              "default": "C:/WNC/home/d_xnc/P_P/",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "post",
+                    "eq": "biesse-cix"
+                  },
+                  {
+                    "field": "worklist",
+                    "in": [
+                      "bwkl",
+                      "wlist"
+                    ]
+                  }
+                ]
+              }
             },
-            "gcode_plunge_feed": {
-              "type": "number",
-              "title": "G-code plunge feed",
-              "description": "Feed going down, in mm/min. The router plunges straight down, so it must be centre cutting.",
-              "default": 600,
-              "minimum": 1,
-              "maximum": 20000
+            "match": {
+              "type": "string",
+              "title": "Name contains",
+              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
+              "default": "",
+              "x-solidcraft-section": "Parts"
             },
-            "gcode_rpm": {
+            "face_up": {
+              "type": "string",
+              "title": "Face up",
+              "description": "Which face lies up on the machine. auto turns each board so the face with most of its drilling is up; ref and back force the larger or the other face.",
+              "enum": [
+                "auto",
+                "ref",
+                "back"
+              ],
+              "default": "auto"
+            },
+            "up_faces": {
+              "type": "array",
+              "title": "Faces up",
+              "description": "Click the face that should lie up on the machine, one per board. Boards with no pick follow Face up.",
+              "x-solidcraft-selection": {
+                "version": 1,
+                "accept": [
+                  "face"
+                ]
+              }
+            },
+            "sheet_length": {
               "type": "number",
-              "title": "G-code spindle speed",
-              "description": "Spindle rpm for M3 S. 0 writes no M3 (a router switched by hand).",
-              "default": 18000,
+              "title": "Sheet length",
+              "description": "The sheet's side along its grain, in mm.",
+              "default": 2438.4,
+              "minimum": 100,
+              "maximum": 10000,
+              "x-solidcraft-section": "Sheet"
+            },
+            "sheet_width": {
+              "type": "number",
+              "title": "Sheet width",
+              "description": "The sheet's side across its grain, in mm.",
+              "default": 1219.2,
+              "minimum": 100,
+              "maximum": 10000
+            },
+            "margin": {
+              "type": "number",
+              "title": "Edge trim",
+              "description": "Kept clear at every edge of the sheet, in mm.",
+              "default": 10,
               "minimum": 0,
-              "maximum": 60000
+              "maximum": 200
             },
-            "gcode_pass_depth": {
+            "spacing": {
               "type": "number",
-              "title": "G-code depth per pass",
-              "description": "How deep each pass cuts, in mm. Every cut is split into even passes no deeper than this.",
-              "default": 5,
-              "minimum": 0.1,
+              "title": "Part spacing",
+              "description": "The gap between parts, in mm: the router's diameter or more, since outlines are routed outside the line. When sheets are written as programs, a spacing narrower than the router (the form's, or the tooling file's) is refused.",
+              "default": 12.7,
+              "minimum": 0,
               "maximum": 50
             },
-            "gcode_cut_below": {
-              "type": "number",
-              "title": "G-code cut below",
-              "description": "How far through cuts go into the spoilboard, in mm.",
-              "default": 0.5,
-              "minimum": 0,
-              "maximum": 5
+            "rotate": {
+              "type": "boolean",
+              "title": "Turn parts",
+              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
+              "default": true
             },
-            "gcode_safe_z": {
-              "type": "number",
-              "title": "G-code safe Z",
-              "description": "Height above the stock for moves between cuts, in mm.",
-              "default": 10,
-              "minimum": 1,
-              "maximum": 100
-            },
-            "gcode_stepover": {
-              "type": "number",
-              "title": "G-code stepover",
-              "description": "How far apart clearing passes are in pockets and wide grooves, as a percent of the router's diameter.",
-              "default": 40,
-              "minimum": 5,
-              "maximum": 90
-            },
-            "gcode_direction": {
+            "cut_by": {
               "type": "string",
-              "title": "G-code cut direction",
-              "description": "climb or conventional milling, for a spindle turning clockwise (M3).",
+              "title": "Cut sheets by",
+              "description": "router nests parts for the CNC, spacing them by the router. saw makes rip-cut patterns for a beam saw: straight cuts right across the sheet (rips, then cross-cuts, then recuts), parts a kerf apart, each by its box.",
               "enum": [
-                "climb",
-                "conventional"
+                "router",
+                "saw"
               ],
-              "default": "climb"
+              "default": "router",
+              "x-solidcraft-section": "Cutting",
+              "x-solidcraft-section-open": false
             },
-            "gcode_tabs": {
-              "type": "number",
-              "title": "G-code tabs",
-              "description": "Tabs per part to hold it in the sheet (fewer on small parts, up to two in a cut-out). 0 cuts parts free: hold them down another way.",
-              "default": 4,
-              "minimum": 0,
-              "maximum": 20
+            "true_shape": {
+              "type": "boolean",
+              "title": "True-shape nesting",
+              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
+              "default": true,
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "router"
+              }
             },
-            "gcode_tab_length": {
+            "kerf": {
               "type": "number",
-              "title": "G-code tab length",
-              "description": "Length of each tab, in mm.",
-              "default": 10,
-              "minimum": 1,
-              "maximum": 100
+              "title": "Beam saw kerf",
+              "description": "The beam saw blade's cut width, in mm, when cutting by saw (not the CNC's groove saw). Edge trim is cut off the edges the saw starts from.",
+              "default": 4.4,
+              "minimum": 0.5,
+              "maximum": 19,
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "saw"
+              }
             },
-            "gcode_tab_height": {
-              "type": "number",
-              "title": "G-code tab height",
-              "description": "How much material each tab leaves, from the bottom of the sheet, in mm.",
+            "saw_levels": {
+              "type": "integer",
+              "title": "Saw cut levels",
+              "description": "3: rip, cross-cut, recut. 4 also trims a part narrower than the piece it is stacked in, which fills sheets better but takes more handling.",
               "default": 3,
-              "minimum": 0,
-              "maximum": 20
+              "minimum": 3,
+              "maximum": 4,
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "saw"
+              }
             },
-            "gcode_drills": {
+            "first_cut": {
               "type": "string",
-              "title": "G-code drilling",
-              "description": "Holes smaller than the router: m6 drills them with a drill per size, after M6 Tn (Buildbotics, Masso); m0 pauses with M0 instead (GRBL); skip lists them in report.txt. Holes the router's size or larger are milled with it.",
+              "title": "First cuts",
+              "description": "Which way the rips run: along the sheet's length, across it, or auto to keep whichever uses fewer sheets.",
               "enum": [
-                "m6",
-                "m0",
-                "skip"
+                "auto",
+                "along",
+                "across"
               ],
-              "default": "m6"
+              "default": "auto",
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "saw"
+              }
             },
             "router_tool": {
               "type": "string",
               "title": "Router tool",
               "description": "The router's name in the machine's tool table (TNM). Empty leaves it out.",
-              "default": ""
+              "default": "",
+              "x-solidcraft-section": "Tools",
+              "x-solidcraft-section-open": false
             },
             "router_dia": {
               "type": "number",
@@ -639,12 +777,6 @@
               "description": "Bore diameters drilled with another bit, as MODEL=MACHINE in mm, comma separated; for example 7=8 drills 7 mm holes with an 8 mm bit. Empty drills every hole as drawn.",
               "default": ""
             },
-            "tooling_file": {
-              "type": "string",
-              "title": "Tooling file",
-              "description": "A tool list in the output folder (router, groove routers, V-bit, saw, bore map): read with Use tooling file, written with Save tooling. Empty never reads or saves one.",
-              "default": "tooling.json"
-            },
             "use_tooling_file": {
               "type": "boolean",
               "title": "Use tooling file",
@@ -657,128 +789,216 @@
               "description": "Cut with the tool fields above and save them to the tooling file, so later runs use them without typing them again.",
               "default": false
             },
-            "match": {
+            "tooling_file": {
               "type": "string",
-              "title": "Name contains",
-              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
-              "default": ""
+              "title": "Tooling file",
+              "description": "A tool list in the output folder (router, groove routers, V-bit, saw, bore map, pass and peck depths): read with Use tooling file, written with Save tooling. Empty never reads or saves one.",
+              "default": "tooling.json"
             },
-            "tolerance": {
+            "pass_depth": {
               "type": "number",
-              "title": "Curve tolerance",
-              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
-              "default": 0.05,
-              "minimum": 0.01,
-              "maximum": 10
+              "title": "Router depth per pass",
+              "unit": "mm",
+              "default": 0,
+              "minimum": 0,
+              "description": "How deep each router pass goes, in mm: deeper cuts step down in even passes. 0: Biesse CIX cuts the full depth in one pass, G-code uses G-code depth per pass. Biesse CIX writes it as the macro's own passes (VTR), so the machine steps down itself.",
+              "x-solidcraft-section": "Pecking and passes",
+              "x-solidcraft-section-open": false
             },
-            "face_up": {
+            "peck_depth": {
+              "type": "number",
+              "title": "Drill peck depth",
+              "unit": "mm",
+              "default": 0,
+              "minimum": 0,
+              "description": "How deep each drill peck goes before the drill comes up to clear chips, in mm. 0: Biesse CIX bores in one plunge, G-code pecks at the pass depth (at most twice the drill). Biesse CIX writes it as the bore's own passes (VTR)."
+            },
+            "gcode_units": {
               "type": "string",
-              "title": "Face up",
-              "description": "Which face lies up on the machine. auto turns each board so the face with most of its drilling is up; ref and back force the larger or the other face.",
+              "title": "G-code units",
+              "description": "Units the G-code is written in (G21 mm or G20 inch). Every field on this form stays in mm.",
               "enum": [
-                "auto",
-                "ref",
-                "back"
+                "mm",
+                "inch"
               ],
-              "default": "auto"
-            },
-            "up_faces": {
-              "type": "array",
-              "title": "Faces up",
-              "description": "Click the face that should lie up on the machine, one per board. Boards with no pick follow Face up.",
-              "x-solidcraft-selection": {
-                "version": 1,
-                "accept": [
-                  "face"
-                ]
+              "default": "mm",
+              "x-solidcraft-section": "G-code",
+              "x-solidcraft-section-open": false,
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
               }
             },
-            "sheet_length": {
-              "type": "number",
-              "title": "Sheet length",
-              "description": "The sheet's side along its grain, in mm.",
-              "default": 2438.4,
-              "minimum": 100,
-              "maximum": 10000
+            "gcode_z_zero": {
+              "type": "string",
+              "title": "G-code Z zero",
+              "description": "Where Z0 is set on the machine: top of the stock, or the spoilboard (bed). X0 Y0 is always the sheet's corner, X along its length.",
+              "enum": [
+                "top",
+                "bed"
+              ],
+              "default": "top",
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
             },
-            "sheet_width": {
+            "gcode_feed": {
               "type": "number",
-              "title": "Sheet width",
-              "description": "The sheet's side across its grain, in mm.",
-              "default": 1219.2,
-              "minimum": 100,
-              "maximum": 10000
+              "title": "G-code feed",
+              "description": "Cutting feed in mm/min (2540 is 100 in/min).",
+              "default": 2500,
+              "minimum": 1,
+              "maximum": 50000,
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
             },
-            "margin": {
+            "gcode_plunge_feed": {
               "type": "number",
-              "title": "Edge trim",
-              "description": "Kept clear at every edge of the sheet, in mm.",
+              "title": "G-code plunge feed",
+              "description": "Feed going down, in mm/min. The router plunges straight down, so it must be centre cutting.",
+              "default": 600,
+              "minimum": 1,
+              "maximum": 20000,
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
+            },
+            "gcode_rpm": {
+              "type": "number",
+              "title": "G-code spindle speed",
+              "description": "Spindle rpm for M3 S. 0 writes no M3 (a router switched by hand).",
+              "default": 18000,
+              "minimum": 0,
+              "maximum": 60000,
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
+            },
+            "gcode_pass_depth": {
+              "type": "number",
+              "title": "G-code depth per pass",
+              "description": "How deep each pass cuts, in mm, when Router depth per pass is 0. Every cut is split into even passes no deeper than this.",
+              "default": 5,
+              "minimum": 0.1,
+              "maximum": 50,
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
+            },
+            "gcode_cut_below": {
+              "type": "number",
+              "title": "G-code cut below",
+              "description": "How far through cuts go into the spoilboard, in mm.",
+              "default": 0.5,
+              "minimum": 0,
+              "maximum": 5,
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
+            },
+            "gcode_safe_z": {
+              "type": "number",
+              "title": "G-code safe Z",
+              "description": "Height above the stock for moves between cuts, in mm.",
               "default": 10,
-              "minimum": 0,
-              "maximum": 200
+              "minimum": 1,
+              "maximum": 100,
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
             },
-            "spacing": {
+            "gcode_stepover": {
               "type": "number",
-              "title": "Part spacing",
-              "description": "The gap between parts, in mm: the router's diameter or more, since outlines are routed outside the line. When sheets are written as programs, a spacing narrower than the router (the form's, or the tooling file's) is refused.",
-              "default": 12.7,
-              "minimum": 0,
-              "maximum": 50
+              "title": "G-code stepover",
+              "description": "How far apart clearing passes are in pockets and wide grooves, as a percent of the router's diameter.",
+              "default": 40,
+              "minimum": 5,
+              "maximum": 90,
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
             },
-            "cut_by": {
+            "gcode_direction": {
               "type": "string",
-              "title": "Cut sheets by",
-              "description": "router nests parts for the CNC, spacing them by the router. saw makes rip-cut patterns for a beam saw: straight cuts right across the sheet (rips, then cross-cuts, then recuts), parts a kerf apart, each by its box.",
+              "title": "G-code cut direction",
+              "description": "climb or conventional milling, for a spindle turning clockwise (M3).",
               "enum": [
-                "router",
-                "saw"
+                "climb",
+                "conventional"
               ],
-              "default": "router"
+              "default": "climb",
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
             },
-            "kerf": {
+            "gcode_tabs": {
               "type": "number",
-              "title": "Beam saw kerf",
-              "description": "The beam saw blade's cut width, in mm, when cutting by saw (not the CNC's groove saw). Edge trim is cut off the edges the saw starts from.",
-              "default": 4.4,
-              "minimum": 0.5,
-              "maximum": 19
+              "title": "G-code tabs",
+              "description": "Tabs per part to hold it in the sheet (fewer on small parts, up to two in a cut-out). 0 cuts parts free: hold them down another way.",
+              "default": 4,
+              "minimum": 0,
+              "maximum": 20,
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
             },
-            "saw_levels": {
-              "type": "integer",
-              "title": "Saw cut levels",
-              "description": "3: rip, cross-cut, recut. 4 also trims a part narrower than the piece it is stacked in, which fills sheets better but takes more handling.",
+            "gcode_tab_length": {
+              "type": "number",
+              "title": "G-code tab length",
+              "description": "Length of each tab, in mm.",
+              "default": 10,
+              "minimum": 1,
+              "maximum": 100,
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
+            },
+            "gcode_tab_height": {
+              "type": "number",
+              "title": "G-code tab height",
+              "description": "How much material each tab leaves, from the bottom of the sheet, in mm.",
               "default": 3,
-              "minimum": 3,
-              "maximum": 4
+              "minimum": 0,
+              "maximum": 20,
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
             },
-            "first_cut": {
+            "gcode_drills": {
               "type": "string",
-              "title": "First cuts",
-              "description": "Which way the rips run: along the sheet's length, across it, or auto to keep whichever uses fewer sheets.",
+              "title": "G-code drilling",
+              "description": "Holes smaller than the router: m6 drills them with a drill per size, after M6 Tn (Buildbotics, Masso); m0 pauses with M0 instead (GRBL); skip lists them in report.txt. Holes the router's size or larger are milled with it.",
               "enum": [
-                "auto",
-                "along",
-                "across"
+                "m6",
+                "m0",
+                "skip"
               ],
-              "default": "auto"
-            },
-            "rotate": {
-              "type": "boolean",
-              "title": "Turn parts",
-              "description": "Let parts with no locked grain turn 90 degrees to fit. Grain-locked parts never turn.",
-              "default": true
-            },
-            "true_shape": {
-              "type": "boolean",
-              "title": "True-shape nesting",
-              "description": "Nest shaped and curved parts by their outlines, so they can tuck into each other's room (a part may also turn 180 degrees, keeping its grain). Off nests every part by its box.",
-              "default": true
+              "default": "m6",
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
             },
             "paperwork": {
               "type": "boolean",
               "title": "Paperwork",
               "description": "Write nest_sheets.html (one page per sheet for the CNC operator: program #, layout, parts list) and labels.html (a label per part) beside the CIX files. Open them in a browser to print.",
-              "default": true
+              "default": true,
+              "x-solidcraft-section": "Paperwork",
+              "x-solidcraft-section-open": false
             },
             "units": {
               "type": "string",
@@ -788,13 +1008,11 @@
                 "in",
                 "mm"
               ],
-              "default": "in"
-            },
-            "job": {
-              "type": "string",
-              "title": "Job",
-              "description": "Job name or number: it leads every file name (Smith_12_Sheet01_MDF_18.cix) and is printed on every nest sheet and label. Empty leaves it off.",
-              "default": ""
+              "default": "in",
+              "x-solidcraft-visible-when": {
+                "field": "paperwork",
+                "eq": true
+              }
             },
             "label_width": {
               "type": "number",
@@ -802,7 +1020,11 @@
               "description": "In inches.",
               "default": 2,
               "minimum": 0.75,
-              "maximum": 8
+              "maximum": 8,
+              "x-solidcraft-visible-when": {
+                "field": "paperwork",
+                "eq": true
+              }
             },
             "label_height": {
               "type": "number",
@@ -810,30 +1032,29 @@
               "description": "In inches.",
               "default": 2,
               "minimum": 0.75,
-              "maximum": 8
+              "maximum": 8,
+              "x-solidcraft-visible-when": {
+                "field": "paperwork",
+                "eq": true
+              }
             },
-            "zip": {
-              "type": "boolean",
-              "title": "One zip",
-              "description": "Write everything as one zip instead of separate files.",
-              "default": false
+            "tolerance": {
+              "type": "number",
+              "title": "Curve tolerance",
+              "description": "How closely curved edges and round holes are followed, in mm. Smaller is more exact and slower.",
+              "default": 0.05,
+              "minimum": 0.01,
+              "maximum": 10,
+              "x-solidcraft-section": "Details",
+              "x-solidcraft-section-open": false
             },
-            "worklist": {
-              "type": "string",
-              "title": "Worklist",
-              "description": "Also write a worklist, named for the job, that loads every CIX in order, quantity 1 each. bwkl: a bSuite worklist as other CAM software writes it. wlist: the Rover's own worklist format. none: no worklist.",
-              "enum": [
-                "bwkl",
-                "wlist",
-                "none"
-              ],
-              "default": "bwkl"
-            },
-            "worklist_folder": {
-              "type": "string",
-              "title": "Worklist folder",
-              "description": "The folder on the machine's PC the CIX files are copied to (C:/WNC/home/d_xnc/P_P/ is bSuite's usual program folder). The worklist points each program there.",
-              "default": "C:/WNC/home/d_xnc/P_P/"
+            "star_zero_depth": {
+              "type": "number",
+              "title": "Star Zero hole depth",
+              "description": "How deep the 1 in holes for Star Zero clips are bored into cladding panel backs and backers, in mm. Never through a face panel.",
+              "default": 12.7,
+              "minimum": 3,
+              "maximum": 50
             }
           }
         }
@@ -843,6 +1064,7 @@
       "inspect.measure",
       "model.mesh",
       "component.list",
+      "component.metadata",
       "sketch.inspect",
       "solid.split_body",
       "body.rename",

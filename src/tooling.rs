@@ -10,7 +10,8 @@
 //!   "grooves":  [{"name": "R6", "dia": 6.35}],
 //!   "v_bit":    {"name": "V90", "angle": 90, "below": 0.3},
 //!   "saw":      {"name": "SAW", "kerf": 4.0, "dia": 120},
-//!   "bore_map": [{"model": 7, "machine": 8}]
+//!   "bore_map": [{"model": 7, "machine": 8}],
+//!   "steps":    {"pass_depth": 6, "peck_depth": 10}
 //! }
 //! ```
 //!
@@ -44,6 +45,12 @@ pub struct Tooling {
     pub saw_dia: f64,
     /// Bore diameters drilled with another bit: (in the model, on the machine), mm.
     pub bore_map: Vec<(f64, f64)>,
+    /// How deep each router pass goes, mm; 0 leaves it to the post (Biesse CIX: the full depth in
+    /// one pass; G-code: `gcode_pass_depth`).
+    pub pass_depth: f64,
+    /// How deep each drill peck goes before the drill comes up to clear chips, mm; 0 leaves it to
+    /// the post (Biesse CIX: one plunge; G-code: the pass depth, at most twice the drill).
+    pub peck_depth: f64,
 }
 
 impl Default for Tooling {
@@ -59,6 +66,8 @@ impl Default for Tooling {
             saw_kerf: 4.0,
             saw_dia: 120.0,
             bore_map: Vec::new(),
+            pass_depth: 0.0,
+            peck_depth: 0.0,
         }
     }
 }
@@ -110,6 +119,8 @@ impl Tooling {
             saw_kerf: options["saw_kerf"].as_f64().filter(|k| *k > 0.0).unwrap_or(4.0),
             saw_dia: options["saw_dia"].as_f64().filter(|d| *d > 0.0).unwrap_or(120.0),
             bore_map: parse_bore_map(&text("bore_map"))?,
+            pass_depth: step(options, "pass_depth", "Router depth per pass")?,
+            peck_depth: step(options, "peck_depth", "Drill peck depth")?,
         })
     }
 
@@ -170,6 +181,17 @@ impl Tooling {
                 t.saw_dia = positive(&sw["dia"], "saw dia")?;
             }
         }
+        let st = &v["steps"];
+        if !st.is_null() {
+            if !st.is_object() {
+                return Err("tooling file: steps must be an object".into());
+            }
+            for (key, slot) in [("pass_depth", &mut t.pass_depth), ("peck_depth", &mut t.peck_depth)] {
+                if !st[key].is_null() {
+                    *slot = st[key].as_f64().filter(|d| *d >= 0.0).ok_or_else(|| format!("tooling file: steps {key} must be 0 or more"))?;
+                }
+            }
+        }
         if let Some(bm) = v.get("bore_map") {
             let bm = bm.as_array().ok_or("tooling file: bore_map must be a list")?;
             t.bore_map = bm
@@ -188,6 +210,7 @@ impl Tooling {
             "v_bit": {"name": self.v_tool, "angle": self.v_angle, "below": self.v_extra},
             "saw": {"name": self.saw_tool, "kerf": self.saw_kerf, "dia": self.saw_dia},
             "bore_map": self.bore_map.iter().map(|(m, b)| json!({"model": m, "machine": b})).collect::<Vec<_>>(),
+            "steps": {"pass_depth": self.pass_depth, "peck_depth": self.peck_depth},
         })
     }
 
@@ -212,7 +235,21 @@ impl Tooling {
         for (m, b) in &self.bore_map {
             s.push_str(&format!("  bore Ø{m} drilled Ø{b}\n"));
         }
+        if self.pass_depth > 0.0 {
+            s.push_str(&format!("  router passes {} deep\n", self.pass_depth));
+        }
+        if self.peck_depth > 0.0 {
+            s.push_str(&format!("  drill pecks {} deep\n", self.peck_depth));
+        }
         s
+    }
+}
+
+/// A step depth from the form: missing is 0 (the post's own), below 0 is an error.
+fn step(options: &Value, key: &str, title: &str) -> Result<f64, String> {
+    match &options[key] {
+        Value::Null => Ok(0.0),
+        v => v.as_f64().filter(|d| *d >= 0.0).ok_or_else(|| format!("{title} must be 0 or more")),
     }
 }
 
@@ -289,6 +326,8 @@ mod tests {
             saw_kerf: 4.0,
             saw_dia: 120.0,
             bore_map: vec![(7.0, 8.0)],
+            pass_depth: 6.0,
+            peck_depth: 10.0,
         }
     }
 
@@ -330,6 +369,24 @@ mod tests {
         // no file there: the form
         let mut none = |_: &str| Ok(None);
         assert_eq!(resolve(&json!({"router_tool": "X", "use_tooling_file": true}), &mut none).unwrap().1, Source::Form);
+    }
+
+    #[test]
+    fn steps_come_from_the_form_or_the_file() {
+        let t = Tooling::from_options(&json!({"pass_depth": 6, "peck_depth": 9.5})).unwrap();
+        assert_eq!((t.pass_depth, t.peck_depth), (6.0, 9.5));
+        // missing: the post's own
+        let t = Tooling::from_options(&json!({})).unwrap();
+        assert_eq!((t.pass_depth, t.peck_depth), (0.0, 0.0));
+        assert!(Tooling::from_options(&json!({"peck_depth": -1})).unwrap_err().contains("Drill peck depth"));
+        // a file without steps keeps the form's; one with steps sets them
+        let base = shop();
+        let t = Tooling::from_json(&json!({"router": {"name": "R10"}}), &base).unwrap();
+        assert_eq!((t.pass_depth, t.peck_depth), (6.0, 10.0));
+        let t = Tooling::from_json(&json!({"steps": {"peck_depth": 4}}), &base).unwrap();
+        assert_eq!((t.pass_depth, t.peck_depth), (6.0, 4.0));
+        assert!(Tooling::from_json(&json!({"steps": {"pass_depth": -2}}), &base).is_err());
+        assert!(shop().summary().contains("drill pecks 10 deep"));
     }
 
     #[test]

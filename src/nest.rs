@@ -370,6 +370,12 @@ pub fn nest_layflat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bo
             }
         }
         for (id, why) in left {
+            // a part the size of the whole sheet (a cladding's full backer sheet) needs no cutting
+            let whole = g.parts.iter().find(|p| p.id == id).is_some_and(|p| {
+                let near = |a: f64, b: f64| (a - b).abs() <= 1.0;
+                (near(p.length, sheet.length) && near(p.width, sheet.width)) || (near(p.length, sheet.width) && near(p.width, sheet.length))
+            });
+            let why = if whole { "a whole sheet: use it as it comes, no cutting".to_string() } else { why.to_string() };
             unplaced.push(json!({"id": id, "material": g.material, "thickness": g.thickness, "reason": why}));
         }
         for (k, placed) in placed_sheets.into_iter().enumerate() {
@@ -425,7 +431,8 @@ pub fn nest_layflat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bo
         "method": if saw.is_some() { "saw" } else { "router" },
         "sheet": sheet_json,
         "sheets": sheets, "unplaced": unplaced, "warnings": warnings, "true_shape_groups": shaped_groups,
-        "panels": laid["panels"], "failed": laid["failed"], "bent": laid["bent"], "message": message,
+        "panels": laid["panels"], "failed": laid["failed"], "bent": laid["bent"],
+        "left_out": laid["left_out"], "notes": laid["notes"], "message": message,
     })
 }
 

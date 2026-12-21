@@ -1,13 +1,16 @@
 # Layflat Nest
 
-A SolidCraft plugin that takes cabinet panels from the design to CNC files. It lays each board flat, nests the boards on sheets (by their boxes or by their true shape), draws the nest under the model, and writes Biesse CIX programs with a worklist, nest sheets and part labels.
+A SolidCraft plugin that takes cabinet panels from the design to CNC files. It lays each board flat, nests the boards on sheets (by their boxes or by their true shape), draws the nest under the model, and writes G-code for your router, with nest sheets and part labels. A built-in Biesse CIX post writes CIX programs and a worklist for a Biesse Rover instead.
 
 It is built around cabinets made with the [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) plugin, but any flat, even-thickness body works. Thick blocks such as worktops can first be cut into boards along section lines.
 
 ![Three Woodwork cabinets, and below them the seven sheets their boards are nested on, each part drawn where it will be cut](docs/images/cabinets-to-sheets.png)
 
-> **Status: laying flat and nesting work on a full run of test cabinets, and since 0.2.1 the Biesse CIX output has cut parts on a Biesse Rover.**
-> Outlines and bores are proven on that machine. Grooves and V cuts are not yet (see [Known limitations](#known-limitations)). Open each new kind of job in your Biesse simulation (bSuite / bSolid) before it goes to the machine, and set the tool names to your own tool table. CIX files from 0.2.0 and earlier mirror the layout and cut outlines on the inside of the parts: don't run them.
+> **Status: laying flat and nesting work on a full run of test cabinets.**
+>
+> **G-code:** new and not yet cut on a machine. Air-cut the first program (Z0 set well above the stock) and look at it in a G-code viewer before you cut.
+>
+> **Biesse CIX post:** has cut parts on a Biesse Rover since 0.2.1. Outlines and bores are proven on that machine; grooves, V cuts and stepped passes are not yet (see [Known limitations](#known-limitations)). Open each new kind of job in your Biesse simulation (bSuite / bSolid) first, and set the tool names to your own tool table. CIX files from 0.2.0 and earlier mirror the layout and cut outlines on the inside of the parts: don't run them.
 
 ![The Layflat dropdown on the ribbon](docs/images/ribbon.png)
 
@@ -22,7 +25,7 @@ Everything is under **Plugins › Layflat Nest**, and in one **Layflat** dropdow
 | **Lay panels flat** | Lays each board flat and reads its holes, grooves, pockets and mitred ends. |
 | **Nest panels on sheets** | Groups boards by material and thickness and nests them on sheets. |
 | **Nest parts onto sheets in the model** | Draws each sheet below the model, with a copy of every part where it will be cut. |
-| **Write machine files** | Writes one Biesse CIX (or plain G-code) program per sheet, a worklist, nest sheets, labels and a report. |
+| **Write machine files** | Writes one G-code program per sheet (or, with the Biesse CIX post, one CIX per sheet and a worklist), nest sheets, labels and a report. |
 
 Some bodies are never boards for the router, so they are always left out: Woodwork's hardware (hinges and slides `HW ...`, joint fasteners `... fastener`, shelf clips `... clip`, pilaster strips `... pilaster front (684 mm)`), aluminium door bars (`... alu stile L`), glass (`... glass`), legs and casters (`... Leg 1`, `... Caster 1`), face frame parts (`... Face frame ...`, which are solid wood for the saw), their copies (`... clip (2)`), and the plugin's own nest copies (`NEST ...`). The names follow Woodwork 0.8.0 and its branches that `src/woodwork.rs` names.
 
@@ -41,7 +44,7 @@ A cabinet pasted with **Paste (Instance)** works like any other. Each placing's 
 1. **Lay flat.** Each board is laid with its long side along x. By default the face with most of the drilling goes up, and a mitred board's show face goes down for the V-bit. Bores, grooves, pockets, countersinks, cut-outs and mitred ends are read from the board's own shape.
 2. **Nest.** Boards are grouped by material and thickness. Plain rectangles are nested by their boxes. A group with a shaped or curved part is also nested by true shape, and the layout with fewer sheets is kept. Grain is kept along the sheet's length. For a beam saw, the same boards can be laid out as rip-cut patterns instead (see **Beam saw** below).
 3. **See the nest.** Each sheet is drawn as a sketch below the model, labelled with its number, material and thickness, and a copy of each part lies on it, face up as it will be cut. The original bodies don't move.
-4. **Write files.** One CIX per sheet, a worklist that loads them in order, printable nest sheets and labels, and a `report.txt` of everything that was left out or could not be written.
+4. **Write files.** One program per sheet (G-code, or CIX with a worklist that loads them in order), printable nest sheets and labels, and a `report.txt` of everything that was left out or could not be written.
 
 ![True-shape nesting: twelve tapered panels, turned 180 degrees so each pair shares a sloped edge, nine of them on one sheet](docs/images/true-shape.png)
 
@@ -58,7 +61,7 @@ The plugin tries to fail safe rather than cut something wrong:
 - A groove narrower than the main router is cut with a smaller named router, in side-by-side passes. A groove narrower than every named router is left out and listed as `NOT CUT`. A groove is never cut wider than drawn.
 - Countersinks are not routed. The hole under one is drilled and the countersink is listed in the report.
 - Mitred ends get a V-bit pass, before the outlines, only when a V tool is named and the cut would not reach a neighbouring part. Otherwise the end is routed square and listed.
-- Biesse CIX only: with a saw blade named, a straight top-face groove that runs edge to edge is sawn (a `GEO` line and a `CUT_GEO` per pass, passes side by side when it is wider than the kerf). Stopped grooves, grooves narrower than the kerf or wider than four kerfs, cuts deeper than 0.35 of the blade, and cuts whose run-out would reach a neighbouring part are routed, and the reason is listed. Not yet cut on a machine: check saw cuts in bSolid first.
+- With the Biesse CIX post and a saw blade named, a straight top-face groove that runs edge to edge is sawn (a `GEO` line and a `CUT_GEO` per pass, passes side by side when it is wider than the kerf). Stopped grooves, grooves narrower than the kerf or wider than four kerfs, cuts deeper than 0.35 of the blade, and cuts whose run-out would reach a neighbouring part are routed, and the reason is listed. Not yet cut on a machine: check saw cuts in bSolid first.
 - Anything it can't place or can't write is listed in `report.txt`.
 
 ## Install
@@ -99,44 +102,59 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`, ..
 
 The command refuses to run while an earlier nest is still in the design: delete the `NEST` bodies and sketches first. One run can send at most 256 app commands; each sheet takes 4 and each part 1.
 
-**Write machine files** (`cix`): the nest inputs, plus
-- `post`, default `biesse-cix`: what the files are for. `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist; `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way; `gcode` writes plain G-code for hobby and small-shop routers (see **G-code post** below).
-- `router_tool`, default empty: the main router's name (TNM) in your tool table. Empty leaves TNM out, so set it before you run anything.
-- `router_dia`, default 12.7: the main router's diameter.
-- `groove_tools`, default empty: smaller routers for grooves, as `NAME:DIA` (for example `T6:6.35`), comma separated. A groove narrower than the main router and every named one is left out and listed as `NOT CUT`.
-- `v_tool`, default empty: the V-bit for mitred ends. Empty writes no V cuts.
-- `v_angle`, default 90: the V-bit's included angle.
-- `v_extra`, default 0.3: how far the V-bit's tip goes below the board.
-- `saw_tool`, default empty: the saw blade for edge-to-edge grooves (CIX). Empty routes every groove.
-- `saw_kerf`, default 4: the blade's cut width, mm.
-- `saw_dia`, default 120: the blade's diameter, mm, for its run-out past a groove's end.
-- `bore_map`, default empty: bore diameters drilled with another bit, as `MODEL=MACHINE` (for example `7=8` drills 7 mm Confirmat holes with an 8 mm bit). Empty drills every hole as drawn.
-- `tooling_file`, default `tooling.json`: a tool list in the output folder, read with `use_tooling_file` and written with `save_tooling`. Empty never reads or saves one.
-- `use_tooling_file`, default off: cut with the tooling file's tools, when it is there, instead of the tool fields above. Off, the folder is never read.
-- `save_tooling`, default off: cut with the tool fields above and save them to the tooling file, so later runs pick them up without retyping.
+**Write machine files** (`cix`): the nest inputs, plus the fields below. The form groups them into sections (Output, Parts, Sheet, Cutting, Tools, Pecking and passes, G-code, Paperwork, Details); the less used ones start closed, and fields that don't apply to the chosen post or cut are hidden.
+
+*Output*
+- `post`, default `gcode`: what the files are for. `gcode` writes plain G-code for your router (see **G-code** below); `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist (see **Biesse CIX post** below); `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way.
+- `layout`, default `sheets`: `sheets` writes one program per nested sheet with every outline cut; `panels` writes one per panel, cut to size, for a machine that nests on its own.
 - `job`, default empty: the job name. It leads every file name and is printed on the paperwork.
-- `zip`, default off: write one `cix.zip` instead of separate files.
-- `worklist`, default `bwkl`: `bwkl` or `wlist` writes a worklist that loads every CIX in order; `none` writes none.
-- `worklist_folder`, default `C:/WNC/home/d_xnc/P_P/` (bSuite's usual program folder): where the CIX files will sit on the machine's PC. Each worklist item points there.
+- `zip`, default off: write one zip instead of separate files.
+
+*Tools*
+- `router_dia`, default 12.7: the main router's diameter.
+- `router_tool`, default empty: the main router's name in your machine's tool table (CIX `TNM`). Empty leaves it out.
+- `groove_tools`, default empty: smaller routers for grooves, as `NAME:DIA` (for example `T6:6.35`), comma separated. A groove narrower than the main router and every named one is left out and listed as `NOT CUT`.
+- `v_tool`, `v_angle` (90), `v_extra` (0.3): the V-bit for mitred ends, its included angle, and how far its tip goes below the board. Empty `v_tool` writes no V cuts.
+- `saw_tool`, `saw_kerf` (4), `saw_dia` (120): a saw blade for edge-to-edge grooves (Biesse CIX post only). Empty routes every groove.
+- `bore_map`, default empty: bore diameters drilled with another bit, as `MODEL=MACHINE` (for example `7=8` drills 7 mm holes with an 8 mm bit). Empty drills every hole as drawn.
+- `tooling_file`, `use_tooling_file`, `save_tooling`: keep your tools in a file in the output folder (see **Tooling file** below).
+
+*Pecking and passes*
+- `pass_depth` (**Router depth per pass**), default 0: how deep each router pass goes. Deeper cuts step down in even passes. 0 leaves it to the post: G-code uses `gcode_pass_depth`, the Biesse CIX post cuts the full depth in one pass.
+- `peck_depth` (**Drill peck depth**), default 0: how deep each drill peck goes before the drill comes up to clear chips. 0 leaves it to the post: G-code pecks at the pass depth (at most twice the drill), the Biesse CIX post bores in one plunge.
+
+*Paperwork*
 - `paperwork`, default on: also write `nest_sheets.html` and `labels.html`. Open them in a browser to print.
-- `units`, default `in`: units for the paperwork, `in` (to 1/32) or `mm`. The CIX files are always in mm.
+- `units`, default `in`: units for the paperwork, `in` (to 1/32) or `mm`. The programs are always in mm, unless G-code is set to inch.
 - `label_width`, `label_height`, default 2 × 2 in.
 
-### G-code post
+### G-code
 
-With `post` set to `gcode`, **Write machine files** writes one `.nc` program per sheet (or per panel) in plain G0/G1/G2/G3, for routers such as a Onefinity (Buildbotics or Masso controller), a Masso-driven machine or a GRBL one. It is new and has not cut parts yet: air-cut a program first (Z0 set well above the stock) and look at it in a G-code viewer.
+With `post` set to `gcode`, **Write machine files** writes one `.nc` program per sheet (or per panel) in plain G0/G1/G2/G3, for routers such as a Onefinity (Buildbotics or Masso controller), a Masso-driven machine or a GRBL one. It has not cut parts yet: air-cut a program first (Z0 set well above the stock) and look at it in a G-code viewer.
 
 - X0 Y0 is the sheet's corner, X along its length; Z0 is the top of the stock, or the spoilboard with `gcode_z_zero` `bed`. Set **Sheet length** and **Sheet width** to what your machine can cut.
 - The tool offset is in the path (no G41/G42): outlines run outside the parts, cut-outs and pocket walls inside. A notch, slot or groove narrower than the router is left out and listed as `NOT CUT`.
-- On each sheet: holes smaller than the router are drilled first, a drill per size after `M6 Tn` (or `M0`, or not at all, with `gcode_drills`); then the router mills larger holes, clears grooves and pockets, cuts the cut-outs, and cuts every outline last with tabs.
+- On each sheet: holes smaller than the router are drilled first, a drill per size after `M6 Tn` (or `M0`, or not at all, with `gcode_drills`), pecked `peck_depth` at a time; then the router mills larger holes, clears grooves and pockets, cuts the cut-outs, and cuts every outline last with tabs, `pass_depth` (or `gcode_pass_depth`) a pass.
 - Set **Router diameter** to your bit and **Part spacing** to at least that. The router plunges straight down, so it must be centre cutting.
 - Mitred ends (V cuts), edge bores and cuts on the underside are not written; they are listed in `report.txt`.
 
-Its fields (all in mm, feeds in mm/min): `gcode_units` (`mm` or `inch`, for the program only), `gcode_z_zero`, `gcode_feed` (2500), `gcode_plunge_feed` (600), `gcode_rpm` (18000; 0 writes no M3), `gcode_pass_depth` (5), `gcode_cut_below` (0.5 into the spoilboard), `gcode_safe_z` (10), `gcode_stepover` (40 % of the router), `gcode_direction` (`climb` or `conventional`), `gcode_tabs` (4 a part, fewer on small parts, up to 2 in a cut-out; 0 for none), `gcode_tab_length` (10), `gcode_tab_height` (3), `gcode_drills` (`m6`, `m0` or `skip`).
+Its fields (all in mm, feeds in mm/min): `gcode_units` (`mm` or `inch`, for the program only), `gcode_z_zero`, `gcode_feed` (2500), `gcode_plunge_feed` (600), `gcode_rpm` (18000; 0 writes no M3), `gcode_pass_depth` (5, used when `pass_depth` is 0), `gcode_cut_below` (0.5 into the spoilboard), `gcode_safe_z` (10), `gcode_stepover` (40 % of the router), `gcode_direction` (`climb` or `conventional`), `gcode_tabs` (4 a part, fewer on small parts, up to 2 in a cut-out; 0 for none), `gcode_tab_length` (10), `gcode_tab_height` (3), `gcode_drills` (`m6`, `m0` or `skip`).
 
 ![A G-code program drawn from its moves: a sheet with five cabinet parts, each outline routed at full depth with small gaps left as tabs, 5 mm holes drilled, larger holes and two pairs of hinge cups milled, and the rapid moves between them](docs/images/gcode-toolpath.png)
 
 *Sheet 1 of a test base cabinet for a 4 × 2.7 ft router with a 1/4 in bit, drawn from the `.nc` file's own moves: small holes drilled first, then hinge cups and larger holes milled, then every outline with four tabs.*
+
+### Biesse CIX post
+
+With `post` set to `biesse-cix`, **Write machine files** writes one Biesse CIX program per sheet (or per panel) for a Biesse Rover, and a worklist that loads them in order. This output has cut parts on a Rover (see **CIX conventions** under [Output fields](#output-fields)); check each new kind of job in bSuite / bSolid first.
+
+- Set `router_tool` and every other tool name to your machine's tool table. With no router name, the `ROUT` macros carry no `TNM`.
+- Bores are the Rover's own `BG` macros, routing is `ROUT`. With `pass_depth` or `peck_depth` set, the post writes the macro's own pass count (`VTR`) and lets the machine step down, rather than writing each pass itself. Stepped passes have not been cut on a machine yet: check them in bSolid.
+- With a saw blade named, straight edge-to-edge grooves are sawn (see the list above).
+- `worklist`, default `bwkl`: `bwkl` writes a bSuite worklist and `wlist` the Rover's own format, each loading every CIX in order; `none` writes none.
+- `worklist_folder`, default `C:/WNC/home/d_xnc/P_P/` (bSuite's usual program folder): where the CIX files will sit on the machine's PC. Each worklist item points there.
+
+### Part spacing
 
 Outlines are routed outside the line, so parts on a sheet must be at least the router's diameter apart. When the files are nested sheets (the default) and the post writes programs, the run refuses a `spacing` narrower than the router, whether its size came from the form or the tooling file, and writes nothing: each outline would cut into the part beside it. Equal is fine: neighbouring parts then share one cut. `report.txt` lists the spacing under the tooling. With `post` `none` the run goes ahead and `report.txt` says the spacing is narrower than the router.
 
@@ -159,7 +177,7 @@ With `cut_by` set to `saw`, **Nest panels on sheets** and **Write machine files*
 
 ### Tooling file
 
-Type your tools into the form once and run with **Save tooling** on, or write the file yourself, then turn on **Use tooling file** to cut with it. Every key is optional; a missing one keeps the form's value. Sizes are in mm.
+`tooling_file`, default `tooling.json`, names the file. Type your tools into the form once and run with **Save tooling** on, or write the file yourself, then turn on **Use tooling file** to cut with it. Every key is optional; a missing one keeps the form's value. Sizes are in mm.
 
 ```json
 {
@@ -167,7 +185,8 @@ Type your tools into the form once and run with **Save tooling** on, or write th
   "grooves":  [{"name": "R6", "dia": 6.35}],
   "v_bit":    {"name": "V90", "angle": 90, "below": 0.3},
   "saw":      {"name": "SAW", "kerf": 4.0, "dia": 120},
-  "bore_map": [{"model": 7, "machine": 8}]
+  "bore_map": [{"model": 7, "machine": 8}],
+  "steps":    {"pass_depth": 6, "peck_depth": 10}
 }
 ```
 
@@ -175,9 +194,11 @@ Type your tools into the form once and run with **Save tooling** on, or write th
 
 ## Known limitations
 
-**Biesse CIX output.** The format is matched to programs that cut parts on a Biesse Rover, and 0.2.1's files have cut outlines and bores on it (see **CIX conventions** below). Still to prove:
+**G-code.** Not yet cut on a machine: air-cut first. V cuts, edge bores and underside cuts are not written, only listed.
 
-- **Grooves** (cut as centreline passes) and **V cuts** have not been cut on a machine yet.
+**Biesse CIX post.** The format is matched to programs that cut parts on a Biesse Rover, and 0.2.1's files have cut outlines and bores on it (see **CIX conventions** below). Still to prove:
+
+- **Grooves** (cut as centreline passes), **V cuts** and **stepped passes and pecks** (`VTR`) have not been cut on a machine yet.
 - **Open runs beside a V cut** (an outline broken by a mitred end) plunge straight to depth instead of ramping, because turning back along a compensated run would cut into the part.
 - **Parts turned 180° or 270°** on the sheet (only true-shape nesting does this) have not been checked in the CIX output.
 - **Edge bores and underside cuts are not written at all.** They are listed in `report.txt` and must be done another way.
@@ -237,8 +258,8 @@ src/nest.rs    nesting by boxes (MaxRects, best short side fit), grouping
 src/shape.rs   true-shape nesting (no-fit polygons)
 src/post.rs    posts: the job's files around the programs, and which post writes them
 src/tooling.rs the tools every post cuts with, and the tooling file
+src/gcode.rs   G-code post (tool offset paths, tabs, pockets, pecked drilling)
 src/cix.rs     Biesse CIX post
-src/gcode.rs   plain G-code post (tool offset paths, tabs, pockets, drilling)
 src/paper.rs   nest_sheets.html and labels.html
 cix-export/    older stand-alone CIX exporter plugin (python build_cix.py); Write machine files replaces it.
                It shares src/cix.rs: a zip built before 0.2.1 writes the old, mirrored format
@@ -246,7 +267,7 @@ icons/         64x64 SVG icons
 wit/           SolidCraft plugin interface
 ```
 
-Issues and pull requests are welcome, above all from anyone who can try the CIX output on another Biesse, or cut grooves with it.
+Issues and pull requests are welcome, above all from anyone who can cut the G-code on their router, try the CIX post on another Biesse, or cut grooves with it.
 
 ## Licence
 

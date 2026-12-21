@@ -115,6 +115,19 @@ pub(crate) fn is_box(outline: &[P2], size: P2) -> bool {
 struct Writer {
     out: String,
     id: u32,
+    /// Router pass depth and drill peck depth, mm (0: one pass, one plunge): written as the
+    /// macros' own `VTR` (number of vertical passes), so the machine steps down itself.
+    pass_depth: f64,
+    peck_depth: f64,
+}
+
+/// How many passes of at most `step` take `depth`: 1 when `step` is 0.
+fn passes(depth: f64, step: f64) -> u32 {
+    if step <= 0.0 || depth <= step + 1e-6 {
+        1
+    } else {
+        (depth / step - 1e-6).ceil() as u32
+    }
 }
 
 impl Writer {
@@ -129,7 +142,13 @@ impl Writer {
         out.push_str("        FCN=1.0000\n");
         let _ = writeln!(out, "        ORLST={}", quoted(ORIGIN));
         out.push_str("        SIMMETRY=0\n        UNIQUE=1\nEND MAINDATA\n\n\n");
-        Writer { out, id: 1000 }
+        Writer { out, id: 1000, pass_depth: 0.0, peck_depth: 0.0 }
+    }
+
+    /// Takes the router pass and drill peck depths from the tooling.
+    fn steps(&mut self, opts: &Opts) {
+        self.pass_depth = opts.pass_depth;
+        self.peck_depth = opts.peck_depth;
     }
 
     fn next_id(&mut self) -> String {
@@ -160,12 +179,17 @@ impl Writer {
     fn bore(&mut self, at: P2, dia: f64, depth: f64, through: bool) {
         let id = self.next_id();
         let depth = if through { depth + BORE_THROUGH } else { depth };
-        self.mac("BG", &[
+        let mut params = vec![
             ("CRN", quoted(CRN)), ("X", num(at[0])), ("Y", num(at[1])), ("Z", num(0.0)),
             ("DIA", num(dia)), ("ID", quoted(&id)), ("DP", num(depth)), ("SIDE", "0".into()),
             ("TTP", "0".into()), ("DX", "0".into()), ("DY", "0".into()), ("R", "0".into()),
             ("TCL", "0".into()), ("THR", "NO".into()),
-        ]);
+        ];
+        let n = passes(depth, self.peck_depth);
+        if n > 1 {
+            params.push(("VTR", n.to_string()));
+        }
+        self.mac("BG", &params);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -176,6 +200,7 @@ impl Writer {
             return;
         }
         let depth = if through { depth + ROUT_THROUGH } else { depth };
+        let vtr = passes(depth, self.pass_depth);
         let (start, moves, dp) = ramped(p, closed, depth, crc, dia);
         let id = self.next_id();
         let mut params = vec![
@@ -192,6 +217,9 @@ impl Writer {
             ("OPT", "0".into()), ("TTP", "100".into()), ("THR", "NO".into()),
             ("SHP", "12".into()), ("SHT", "0".into()),
         ]);
+        if vtr > 1 {
+            params.push(("VTR", vtr.to_string()));
+        }
         self.mac("ROUT", &params);
         self.path(&id, start, &moves);
     }
@@ -715,6 +743,7 @@ pub fn panel_cix(panel: &Value, opts: &Opts) -> (String, Vec<String>) {
     let t = panel["thickness"].as_f64().unwrap_or(0.0);
     let material = panel["material"].as_str().unwrap_or("");
     let mut w = Writer::new(size[0], size[1], t, material);
+    w.steps(opts);
     let outline = pts(&panel["outline"]);
     let shaped = outline.len() >= 3 && !is_box(&outline, size);
     let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new() };
@@ -733,6 +762,7 @@ pub fn panel_cix(panel: &Value, opts: &Opts) -> (String, Vec<String>) {
 pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Result<(String, Vec<String>), String> {
     let t = sheet["thickness"].as_f64().unwrap_or(0.0);
     let mut w = Writer::new(size[0], size[1], t, sheet["material"].as_str().unwrap_or(""));
+    w.steps(opts);
     let mut placed = Vec::new();
     for v in sheet["parts"].as_array().into_iter().flatten() {
         let pl = placement(v).ok_or_else(|| format!("a part on the sheet is not a placement: {v}"))?;
@@ -830,6 +860,15 @@ impl crate::post::Post for BiesseCix {
                 "Edge-to-edge grooves sawn with {} ({} kerf, Ø{}) as GEO + CUT_GEO: not yet cut on the machine, \
                  check them in bSolid.\n",
                 tools.saw_tool, num_short(tools.saw_kerf), num_short(tools.saw_dia)
+            );
+        }
+        if tools.pass_depth > 0.0 || tools.peck_depth > 0.0 {
+            let _ = writeln!(
+                report,
+                "Stepped as the macros' own passes (VTR): routs {} mm a pass, bores {} mm a peck. \
+                 Not yet cut on the machine: check the passes in bSolid.\n",
+                if tools.pass_depth > 0.0 { num_short(tools.pass_depth) } else { "full depth".into() },
+                if tools.peck_depth > 0.0 { num_short(tools.peck_depth) } else { "one plunge".into() },
             );
         }
         if tools.v_tool.is_empty() {
@@ -1077,6 +1116,27 @@ mod tests {
             .filter_map(|l| l.trim().strip_prefix(&format!("PARAM,NAME={name},VALUE=")))
             .map(String::from)
             .collect()
+    }
+
+    #[test]
+    fn pecks_and_passes_are_the_macros_own_vtr() {
+        // none asked: no VTR, the output as before
+        let (cix, _) = panel_cix(&side(), &Opts::default());
+        assert!(values(&cix, "VTR").is_empty());
+        let opts = Opts { peck_depth: 10.0, pass_depth: 5.0, router_dia: 6.0, ..Opts::default() };
+        let (cix, _) = panel_cix(&side(), &opts);
+        // each macro with its VTR: 12 and 18.1 deep bores in 10 pecks, the 8 deep groove in 5 passes
+        let macros: Vec<(&str, Option<String>)> = cix
+            .split("BEGIN MACRO")
+            .skip(1)
+            .map(|m| (m.lines().nth(1).unwrap().trim(), values(m, "VTR").pop()))
+            .filter(|(n, _)| *n == "NAME=BG" || *n == "NAME=ROUT")
+            .collect();
+        assert_eq!(macros, [
+            ("NAME=BG", Some("2".into())), ("NAME=BG", Some("2".into())), ("NAME=ROUT", Some("2".into())),
+        ]);
+        // a cut no deeper than a step is one pass
+        assert_eq!((passes(5.0, 5.0), passes(5.01, 5.0), passes(18.1, 6.0), passes(30.0, 0.0)), (1, 2, 4, 1));
     }
 
     #[test]

@@ -51,14 +51,14 @@ impl Post for NoPost {
 }
 
 /// The posts the form offers, default first.
-pub const IDS: &[&str] = &["biesse-cix", "gcode", "none"];
+pub const IDS: &[&str] = &["gcode", "biesse-cix", "none"];
 
 /// The post the form's `post` field names (empty or missing: the default), with its own settings
 /// from the rest of the form.
 pub fn by_id(id: &str, options: &Value) -> Result<Box<dyn Post>, String> {
     match id.trim() {
-        "" | "biesse-cix" => Ok(Box::new(crate::cix::BiesseCix)),
-        "gcode" => Ok(Box::new(crate::gcode::GCode(crate::gcode::Opts::from_options(options)?))),
+        "biesse-cix" => Ok(Box::new(crate::cix::BiesseCix)),
+        "" | "gcode" => Ok(Box::new(crate::gcode::GCode(crate::gcode::Opts::from_options(options)?))),
         "none" => Ok(Box::new(NoPost)),
         other => Err(format!("unknown post `{other}`: {}", IDS.join(", "))),
     }
@@ -243,6 +243,12 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     for b in out["bent"].as_array().into_iter().flatten() {
         let _ = writeln!(report, "BENT PART  {}: {}", b["name"].as_str().unwrap_or("?"), b["note"].as_str().unwrap_or(""));
     }
+    for l in out["left_out"].as_array().into_iter().flatten() {
+        let _ = writeln!(report, "LEFT OUT  {} x{}: {}", l["name"].as_str().unwrap_or("?"), l["count"], l["note"].as_str().unwrap_or(""));
+    }
+    for n in out["notes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let _ = writeln!(report, "NOTE  {n}");
+    }
     if paperwork {
         files.push(("labels.html".into(), crate::paper::labels(&labels, &panels, &paper_opts).into_bytes()));
     }
@@ -257,7 +263,7 @@ mod tests {
     #[test]
     fn posts_are_picked_by_id() {
         let o = Value::Null;
-        assert_eq!(by_id("", &o).unwrap().id(), "biesse-cix");
+        assert_eq!(by_id("", &o).unwrap().id(), "gcode");
         assert_eq!(by_id("none", &o).unwrap().ext(), None);
         assert_eq!(by_id("gcode", &o).unwrap().ext(), Some("nc"));
         assert!(by_id("fanuc", &o).err().unwrap().contains("gcode"));
