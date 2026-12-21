@@ -35,10 +35,11 @@ pub fn frame(mesh: &Value, laid: &geom::Laid) -> Value {
 
 /// The rigid move, rows of a 3 × 4 matrix, that takes a part's copy to where the nest put it:
 /// lying flat on the sheet whose corner is `corner` (world), its up face at the sheet's
-/// `thickness`. Measured in SolidCraft 0.66 on a Woodwork kitchen (2026-12-17): a copy a plugin
-/// makes with `solid.move` lands in the design itself, built from the body's component-local
-/// geometry, and the move is then applied to that. So the move is `S`, which takes a point of the
-/// mesh (component-local) straight to the sheet; the component's own placement plays no part.
+/// `thickness`. `S` takes a point of the mesh (component-local) straight to the sheet. A copy
+/// `solid.move` makes is the body as it stands in the world (checked live in SolidCraft on
+/// 2026-12-21: an identity copy of a door in a turned cabinet lands on the door), so the move
+/// is `S` after undoing the placing it is copied from (`place`: turn and shift, the
+/// definition's first placing). With no `place` the body is taken to sit at the world origin.
 /// None when the part has no frame, or the move would mirror it.
 pub fn part_move(panel: &Value, pl: &nest::Placement, corner: [f64; 2], thickness: f64) -> Option<[[f64; 4]; 3]> {
     let f = &panel["frame"];
@@ -54,15 +55,33 @@ pub fn part_move(panel: &Value, pl: &nest::Placement, corner: [f64; 2], thicknes
         [d[0], d[1], d[2], a[i][0] * -x0 + a[i][1] * -y0 + o[i] + off]
     };
     // the up face lands at the sheet's thickness, the board below it
-    let m = [srow(0, corner[0]), srow(1, corner[1]), [up[0], up[1], up[2], thickness - top]];
+    let s = [srow(0, corner[0]), srow(1, corner[1]), [up[0], up[1], up[2], thickness - top]];
+    // then before it, the copy's placing undone: a world point q is at R^T (q - t) in the mesh
+    let place = &panel["place"];
+    let r: [[f64; 3]; 3] = match (0..3).map(|i| p3(&place["turn"][i])).collect::<Option<Vec<P3>>>() {
+        Some(rows) => [rows[0], rows[1], rows[2]],
+        None => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    };
+    let t = p3(&place["shift"]).unwrap_or([0.0; 3]);
+    let m = s.map(|row| {
+        // row · R^T: the k-th entry is row · (R's k-th row)
+        let a = [0, 1, 2].map(|k| row[0] * r[k][0] + row[1] * r[k][1] + row[2] * r[k][2]);
+        [a[0], a[1], a[2], row[3] - (a[0] * t[0] + a[1] * t[1] + a[2] * t[2])]
+    });
     let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
     ((det - 1.0).abs() < 1e-6).then_some(m)
 }
 
-/// The `nest-model` entry: nests as `nest` does, then draws each sheet below the model and lays
-/// a copy of each of its parts on it. Refuses while an earlier nest is still in the design, and
-/// when the run would need more app commands than one run may send.
+/// The most app commands one run may send: one more is refused, and that ends the run.
+const RUN_COMMANDS: usize = 256;
+
+/// The `nest-model` entry: nests as `nest` does, then draws the sheets below the model (one
+/// sketch: each sheet's outline with its material written over it) and lays a copy of each of
+/// its parts on it. A copy is one app command, so a big job may not fit in one run: then the
+/// sheets that fit are drawn whole, and running it again draws the next ones, as long as the
+/// NEST bodies already there are the first sheets of the same nest. Refuses while any other
+/// earlier nest is still in the design.
 pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
     let mut sent = 0usize;
     let mut count = |c: &str, a: Value| {
@@ -71,7 +90,9 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
     };
     let names = count("inspect.measure", json!({"names_only": true}))?;
     let all: Vec<String> = names["bodies"].as_array().into_iter().flatten().filter_map(|b| b["name"].as_str().map(String::from)).collect();
-    if let Some(old) = all.iter().find(|n| n.starts_with(PREFIX)) {
+    let earlier: Vec<&String> = all.iter().filter(|n| n.starts_with(PREFIX)).collect();
+    // nothing to carry on from: refused before the nest is worked out, as it always was
+    if let Some(old) = earlier.iter().find(|n| !is_copy_name(n)) {
         return Err(format!(
             "an earlier nest is still in the design (`{old}`): delete the NEST bodies and sketches first"
         ));
@@ -82,15 +103,35 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
         return Err("nothing to nest: nothing matched, or none could be laid flat".into());
     }
     let sheets = out["sheets"].as_array().cloned().unwrap_or_default();
-    let parts: usize = sheets.iter().map(|s| s["parts"].as_array().map_or(0, Vec::len)).sum();
-    // one run may send 256 commands: those sent so far (laying flat, a free-form body's coarse
-    // mesh among them), then the model's box, per sheet a sketch (4), per part a copy
-    let needed = 1 + 4 * sheets.len() + parts;
-    if sent + needed > 256 {
+    let index_of = |k: usize, sheet: &Value| sheet["index"].as_u64().unwrap_or(k as u64 + 1);
+    let part_ids = |sheet: &Value| -> Vec<String> {
+        (sheet["parts"].as_array().into_iter().flatten()).filter_map(cix::placement).map(|pl| pl.id).collect()
+    };
+    // the copies each sheet makes, to tell which sheets an earlier run of this nest drew
+    let wanted: Vec<Vec<String>> = (sheets.iter().enumerate())
+        .map(|(k, s)| part_ids(s).iter().map(|id| copy_name(index_of(k, s), id)).collect())
+        .collect();
+    let first = carried_on(&earlier, &wanted)?;
+    // what this run may still send: the model's box, the sketch (create and finish), then per
+    // sheet its outline and label (2) and a copy per part. Whole sheets only.
+    let mut left = RUN_COMMANDS.saturating_sub(sent + 3);
+    let mut last = first;
+    while last < sheets.len() {
+        let cost = 2 + wanted[last].len();
+        if cost > left {
+            break;
+        }
+        left -= cost;
+        last += 1;
+    }
+    if last == first {
+        let parts = wanted[first].len();
         return Err(format!(
-            "{} sheets and {parts} parts need {needed} more app commands than the {} left in one run: \
+            "sheet {:02} alone ({parts} parts) needs {} more app commands than the {} left in one run: \
              narrow it with Name contains",
-            sheets.len(), 256 - sent
+            index_of(first, &sheets[first]),
+            parts + 5,
+            RUN_COMMANDS.saturating_sub(sent)
         ));
     }
     let (length, width) = (out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0));
@@ -106,26 +147,32 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
     if lo_x == f64::MAX {
         (lo_x, lo_y) = (0.0, 0.0);
     }
+    let corner_of = |k: usize| [lo_x, lo_y - gap - width - k as f64 * (width + gap)];
+    let (from, to) = (index_of(first, &sheets[first]), index_of(last - 1, &sheets[last - 1]));
+    let sketch = if from == to { format!("{PREFIX}Sheet {from:02}") } else { format!("{PREFIX}Sheets {from:02}-{to:02}") };
     let (mut copies, mut drawn, mut warnings) = (Vec::new(), Vec::new(), Vec::new());
-    for (k, sheet) in sheets.iter().enumerate() {
-        let index = sheet["index"].as_u64().unwrap_or(k as u64 + 1);
+    // every sheet's outline and label in one sketch: one sketch a sheet cost two more commands each
+    run("sketch.create", json!({"plane": "XY", "name": sketch}))?;
+    for (k, sheet) in sheets.iter().enumerate().take(last).skip(first) {
+        let index = index_of(k, sheet);
         let t = sheet["thickness"].as_f64().unwrap_or(0.0);
         let material = sheet["material"].as_str().unwrap_or("no material");
-        let corner = [lo_x, lo_y - gap - width - k as f64 * (width + gap)];
-        let name = format!("{PREFIX}Sheet {index:02}");
-        let on = sheet["parts"].as_array().map_or(0, Vec::len);
-        let label = format!("Sheet {index:02}   {material}   {} mm   {on} parts", fmt(t));
-        run("sketch.create", json!({"plane": "XY", "name": name}))?;
+        let corner = corner_of(k);
+        let label = format!("Sheet {index:02}   {material}   {} mm   {} parts", fmt(t), wanted[k].len());
         let (x0, y0) = (corner[0], corner[1]);
         run("sketch.line", json!({"points": [[x0, y0], [x0 + length, y0], [x0 + length, y0 + width], [x0, y0 + width]], "closed": true}))?;
         run("sketch.text", json!({"text": label, "at": [x0, y0 + width + 0.25 * gap.min(200.0)], "height": (0.25 * gap).clamp(10.0, 60.0)}))?;
-        run("sketch.finish", json!({}))?;
-        drawn.push(json!({"sketch": name, "label": label, "corner": corner}));
+        drawn.push(json!({"sketch": sketch, "label": label, "corner": corner}));
+    }
+    run("sketch.finish", json!({}))?;
+    for (k, sheet) in sheets.iter().enumerate().take(last).skip(first) {
+        let index = index_of(k, sheet);
+        let t = sheet["thickness"].as_f64().unwrap_or(0.0);
         for v in sheet["parts"].as_array().into_iter().flatten() {
             let Some(pl) = cix::placement(v) else { continue };
             let Some(panel) = panels.iter().find(|p| p["name"] == pl.id.as_str()) else { continue };
-            let copy = format!("{PREFIX}S{index:02} {}", pl.id);
-            let Some(m) = part_move(panel, &pl, corner, t) else {
+            let copy = copy_name(index, &pl.id);
+            let Some(m) = part_move(panel, &pl, corner_of(k), t) else {
                 warnings.push(format!("{}: it could not be laid flat without mirroring it: not copied", pl.id));
                 continue;
             };
@@ -136,11 +183,69 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
             }
         }
     }
-    for u in out["unplaced"].as_array().into_iter().flatten() {
-        warnings.push(format!("NOT NESTED {}: {}", u["id"].as_str().unwrap_or("?"), u["reason"].as_str().unwrap_or("")));
+    if first == 0 {
+        for u in out["unplaced"].as_array().into_iter().flatten() {
+            warnings.push(format!("NOT NESTED {}: {}", u["id"].as_str().unwrap_or("?"), u["reason"].as_str().unwrap_or("")));
+        }
     }
-    let message = format!("{} sheets drawn below the model, {} parts laid on them", drawn.len(), copies.len());
-    Ok(json!({"sheets": drawn, "copies": copies, "warnings": warnings, "message": message}))
+    let mut message = format!("{} sheets drawn below the model, {} parts laid on them", drawn.len(), copies.len());
+    if first > 0 || last < sheets.len() {
+        message = format!("sheets {from:02} to {to:02} of {} drawn below the model, {} parts laid on them", sheets.len(), copies.len());
+    }
+    if last < sheets.len() {
+        let next = index_of(last, &sheets[last]);
+        let note = format!(
+            "MORE SHEETS: one run can send only {RUN_COMMANDS} app commands, so sheets {next:02} to {:02} are not drawn yet: \
+             run Nest in model again, with the same settings and the design unchanged, to draw them",
+            index_of(sheets.len() - 1, &sheets[sheets.len() - 1])
+        );
+        message = format!("{message}; run it again for sheets {next:02} on");
+        warnings.insert(0, note);
+    }
+    Ok(json!({"sheets": drawn, "copies": copies, "warnings": warnings, "message": message,
+              "sheets_total": sheets.len(), "sheets_left": sheets.len() - last}))
+}
+
+/// A part's copy on sheet `index`: `NEST S01 <part>`.
+fn copy_name(index: u64, id: &str) -> String {
+    format!("{PREFIX}S{index:02} {id}")
+}
+
+/// Whether a NEST body is named as a copy (`NEST S01 <part>`).
+fn is_copy_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(PREFIX).and_then(|r| r.strip_prefix('S')) else { return false };
+    rest.len() > 3 && rest.as_bytes()[..2].iter().all(u8::is_ascii_digit) && rest.as_bytes()[2] == b' '
+}
+
+/// The first sheet this run draws: 0 with no NEST bodies in the design, else the sheet after
+/// the ones an earlier run of the same nest drew. The NEST bodies there must all be copies this
+/// nest makes on its first sheets, each of those sheets drawn; anything else is an earlier nest
+/// to delete first.
+fn carried_on(earlier: &[&String], wanted: &[Vec<String>]) -> Result<usize, String> {
+    if earlier.is_empty() {
+        return Ok(0);
+    }
+    let sheet_of = |name: &str| wanted.iter().position(|w| w.iter().any(|c| c == name));
+    let refuse = |old: &str| {
+        Err(format!(
+            "an earlier nest is still in the design (`{old}`), not the first sheets of this one: \
+             delete the NEST bodies and sketches first"
+        ))
+    };
+    let mut done = 0;
+    let mut touched = vec![false; wanted.len()];
+    for old in earlier {
+        let Some(k) = sheet_of(old) else { return refuse(old) };
+        touched[k] = true;
+        done = done.max(k + 1);
+    }
+    if let Some(k) = (0..done).find(|&k| !touched[k] && !wanted[k].is_empty()) {
+        return refuse(&wanted[k][0]);
+    }
+    if done == wanted.len() {
+        return Err("this nest is already drawn in full: delete the NEST bodies and sketches to nest again".into());
+    }
+    Ok(done)
 }
 
 /// A size for a label: `19.05`, `6.5`.
@@ -203,9 +308,9 @@ mod tests {
         let panel = json!({"frame": frame(&mesh, &laid), "place": place});
         let pl = nest::Placement { id: "B".into(), x: 10.0, y: 10.0, rotation: 0, length: 600.0, width: 300.0, origin: [0.0, 0.0] };
         let m = part_move(&panel, &pl, [0.0, 0.0], 18.0).unwrap();
-        // the copy is built from the component-local mesh in the design itself, then moved: the
-        // component's placement does not count
-        let moved: Vec<P3> = mesh["positions"].as_array().unwrap().iter().map(|p| apply(&m, p3(p).unwrap())).collect();
+        // the copy is the board where it stands in the world (turned, then moved), then moved
+        let world = |p: P3| [-p[1] + 5000.0, p[0] + 200.0, p[2] + 900.0];
+        let moved: Vec<P3> = mesh["positions"].as_array().unwrap().iter().map(|p| apply(&m, world(p3(p).unwrap()))).collect();
         let lo = |i: usize| moved.iter().map(|p| p[i]).fold(f64::MAX, f64::min);
         let hi = |i: usize| moved.iter().map(|p| p[i]).fold(f64::MIN, f64::max);
         assert!((lo(0) - 10.0).abs() < 1e-6 && (hi(0) - 610.0).abs() < 1e-6);
@@ -245,28 +350,77 @@ mod tests {
         assert_eq!(line["points"][3], json!([0.0, -300.0]));
     }
 
-    /// A free-form part's coarse mesh (see `mesh`) counts against the commands one run may send:
-    /// 40 parts, a sheet each, fit in one run as boards but not as free-form bodies.
-    #[test]
-    fn a_free_form_parts_coarse_mesh_counts_toward_the_run() {
+    /// The design for the run tests: `n` boards `Top 0`.. (with `kind` faces) and the NEST
+    /// bodies in `nest` already there; every copy made is added to it.
+    fn design(n: usize, kind: &'static str, nest: &mut Vec<String>, calls: &mut usize, params: Value) -> Result<Value, String> {
         let mesh = board(600.0, 300.0, 18.0, [0.0, 0.0, 0.0]);
-        let names: Vec<Value> = (0..40).map(|i| json!({"name": format!("Top {i}")})).collect();
-        let nest = |kind: &str| {
-            let mut run = |c: &str, a: Value| -> Result<Value, String> {
-                match c {
-                    "inspect.measure" if a["names_only"] == true => Ok(json!({"bodies": names})),
-                    "inspect.measure" => Ok(json!({"bodies": a["bodies"].as_array().unwrap().iter().map(|n| json!({
-                        "name": n, "material": "Oak", "face_types": {kind: 1},
-                        "bbox": {"min": [0, 0, 0], "max": [600, 300, 18]}})).collect::<Vec<_>>()})),
-                    "model.mesh" => Ok(mesh.clone()),
-                    _ => Ok(json!({})),
+        let mut run = |c: &str, a: Value| -> Result<Value, String> {
+            *calls += 1;
+            assert!(*calls <= RUN_COMMANDS, "command {} sent: the app ends the run", *calls);
+            match c {
+                "inspect.measure" if a["names_only"] == true => {
+                    let mut names: Vec<Value> = (0..n).map(|i| json!({"name": format!("Top {i}")})).collect();
+                    names.extend(nest.iter().map(|b| json!({"name": b})));
+                    Ok(json!({"bodies": names}))
                 }
-            };
-            entry(&json!({"sheet_length": 640, "sheet_width": 340}), &mut run)
+                "inspect.measure" => Ok(json!({"bodies": a["bodies"].as_array().unwrap().iter().map(|n| json!({
+                    "name": n, "material": "Oak", "face_types": {kind: 1},
+                    "bbox": {"min": [0, 0, 0], "max": [600, 300, 18]}})).collect::<Vec<_>>()})),
+                "model.mesh" => Ok(mesh.clone()),
+                "solid.move" => {
+                    nest.push(a["body_name"].as_str().unwrap().to_string());
+                    Ok(json!({}))
+                }
+                _ => Ok(json!({})),
+            }
         };
-        assert_eq!(nest("plane").unwrap()["copies"].as_array().unwrap().len(), 40);
-        let e = nest("bspline_surface").unwrap_err();
-        assert!(e.contains("left in one run"), "{e}");
+        entry(&params, &mut run)
+    }
+
+    /// A free-form part's coarse mesh (see `mesh`) counts against the commands one run may send:
+    /// 40 parts, a sheet each, fit in one run as boards; 80 free-form ones take more
+    /// runs, each, which carries on from the first sheet not yet drawn.
+    #[test]
+    fn a_job_too_big_for_one_run_is_drawn_in_two() {
+        let params = json!({"sheet_length": 640, "sheet_width": 340});
+        let (mut nest, mut calls) = (Vec::new(), 0);
+        let out = design(40, "plane", &mut nest, &mut calls, params.clone()).unwrap();
+        assert_eq!(out["copies"].as_array().unwrap().len(), 40, "{}", out["message"]);
+        assert_eq!(out["sheets_left"], 0);
+
+        let (mut nest, mut calls) = (Vec::new(), 0);
+        let out = design(80, "bspline_surface", &mut nest, &mut calls, params.clone()).unwrap();
+        let first = out["copies"].as_array().unwrap().len();
+        assert!(first > 0 && first < 80, "{first}");
+        assert!(out["warnings"][0].as_str().unwrap().starts_with("MORE SHEETS"), "{out}");
+        let mut runs = 1;
+        loop {
+            let mut calls = 0;
+            let out = design(80, "bspline_surface", &mut nest, &mut calls, params.clone()).unwrap();
+            runs += 1;
+            if out["sheets_left"] == 0 {
+                break;
+            }
+        }
+        assert_eq!(nest.len(), 80);
+        for i in 0..80 {
+            assert_eq!(nest.iter().filter(|b| b.ends_with(&format!(" Top {i}"))).count(), 1, "Top {i}");
+        }
+        assert!(runs >= 2);
+        // drawn in full: a further run is refused
+        let mut calls = 0;
+        let e = design(80, "bspline_surface", &mut nest, &mut calls, params).unwrap_err();
+        assert!(e.contains("drawn in full"), "{e}");
+    }
+
+    #[test]
+    fn the_95_part_kitchen_fits_one_run() {
+        // as live 2026-12-21: about 107 commands to lay flat and nest, 15 sheets, 95 parts
+        let params = json!({"sheet_length": 640, "sheet_width": 340 * 7});
+        let (mut nest, mut calls) = (Vec::new(), 0);
+        let out = design(95, "plane", &mut nest, &mut calls, params).unwrap();
+        assert_eq!(out["copies"].as_array().unwrap().len(), 95, "{}", out["message"]);
+        assert!(calls <= RUN_COMMANDS);
     }
 
     #[test]
@@ -274,9 +428,14 @@ mod tests {
         let mut run = |c: &str, a: Value| -> Result<Value, String> {
             assert_eq!(c, "inspect.measure");
             assert_eq!(a["names_only"], true);
-            Ok(json!({"bodies": [{"name": "Top"}, {"name": "NEST S01 Top"}]}))
+            Ok(json!({"bodies": [{"name": "Top"}, {"name": "NEST Sheet 01"}]}))
         };
         let e = entry(&json!({}), &mut run).unwrap_err();
+        assert!(e.contains("earlier nest"), "{e}");
+        // a copy this nest would not make is an earlier, other nest too
+        let mut nest = vec!["NEST S01 Gone".to_string()];
+        let mut calls = 0;
+        let e = design(3, "plane", &mut nest, &mut calls, json!({})).unwrap_err();
         assert!(e.contains("earlier nest"), "{e}");
     }
 }

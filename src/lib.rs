@@ -631,6 +631,10 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                     "grain": grain.0, "no_turn": grain.1, "banding": banding,
                     "ops": l.ops.iter().map(cut).collect::<Vec<_>>(), "warnings": l.warnings,
                     "frame": model::frame(mesh, &l),
+                    // where solid.move copies it from (its definition's first placing), so Nest
+                    // in model can take that placing off before laying the copy on a sheet
+                    "place": placings.get(&body.definition).and_then(|p| p.first())
+                        .map(|(r, t)| json!({"turn": r, "shift": t})),
                 }));
             }
             Err(reason) => failed.push(json!({"name": name, "reason": reason})),
