@@ -2,7 +2,7 @@
 
 A SolidCraft plugin that takes cabinet panels from the design to CNC files. It lays each board flat, nests the boards on sheets (by their boxes or by their true shape), draws the nest under the model, and writes G-code for your router, with nest sheets and part labels. A built-in Biesse CIX post writes CIX programs and a worklist for a Biesse Rover instead.
 
-It is built around cabinets made with the [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) plugin, but any flat, even-thickness body works. Thick blocks such as worktops can first be cut into boards along section lines.
+It is built around cabinets made with the [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork) plugin, but any flat, even-thickness body works. Thick blocks such as worktops can first be cut into boards along section lines. Interlocking or stacked slices made with [SlabLabs](#slablabs-interlocking-and-stacked-slices) can be nested and cut too.
 
 ![Three Woodwork cabinets, and below them the seven sheets their boards are nested on, each part drawn where it will be cut](docs/images/cabinets-to-sheets.png)
 
@@ -168,6 +168,42 @@ Outlines are routed outside the line, so parts on a sheet must be at least the r
 
 It is an `edit` command only because SolidCraft does not let read-only commands write files. It changes nothing in the design. It runs as a job, so its form shows no preview: SolidCraft previews an edit command on a copy of the design without the folder access, so any preview of it would fail on its first file.
 
+### Review before writing
+
+**Write machine files** reviews the job before it writes anything (**Nest panels on sheets** shows the same review in its result):
+
+- **Critical** problems stop the run and nothing is written, whatever else is set: a part on no sheet (too big for it), or a slot narrower than the router.
+- **Warnings** stop it too until you enter their **Review code**: a part that could not be laid flat, a cut that was left out, a slot that will not seat. The error lists them with a six-character code. Read them, type the code into **Review code** and write again. The code stands for that exact list, so when the job changes it asks again.
+- **Notes** (bent parts, cladding strips, a whole sheet used as it comes) are only reported.
+
+`review` (**Review**), default `acknowledge`; `critical_only` writes warnings into `report.txt` without stopping. `report.txt` opens with the review either way.
+
+### Sheet sizing
+
+`sheet_sizing` (**Sheet sizing**), default `fixed`: the sheet is cut as given, and a part too big for it is left off (a critical problem for **Write machine files**). `automatic` takes the length and width as minimums: a part that may turn is turned first, then the sheet grows just enough to fit the largest part. The result's `sheet` gives `requested` and the size used.
+
+### SlabLabs: interlocking and stacked slices
+
+[SlabLabs](https://github.com/GcodeGearHead/SlabLabs) is a separate SolidCraft plugin that slices a solid or mesh into flat parts: a single stack (optionally dowelled) or two interlocking sets joined with half-laps. It nests for a laser and writes DXF, SVG or PDF, but has no CNC post. Layflat Nest can take its parts from there to G-code or CIX for a router.
+
+Section body and SlabLabs do different jobs. Section body splits a body along lines you draw, as for a worktop cut into boards, or layers for stacking. SlabLabs slices a whole shape into plates and cuts the joints between them.
+
+**Running the chain**
+
+1. Install SlabLabs (it needs SolidCraft 0.55 or later and **Max plugin host calls** of at least 5,000 in Preferences › Plugins).
+2. In SlabLabs, under **Manufacturing**, set **Kerf handling** to **External**. Layflat Nest's posts already route outside each outline, so a kerf offset from SlabLabs as well would make every part and slot loose by that much. Set the stock thickness to the sheet you will cut.
+3. Run SlabLabs with its file outputs off (the editable sheet layout can stay on or off). It makes a `SlabLabs Output` component holding the slices `A-1`, `A-2` ... `B-1` ...
+4. Run **Nest panels on sheets** to see the layout and the review, then **Write machine files**. Use **Name contains** if the design holds other bodies you don't want cut.
+5. Set **Part spacing** (or the tooling file's router) to the bit that will cut the slots. A slot narrower than that router can't be cut, and stops the files (see [Review before writing](#review-before-writing)).
+
+**What happens to SlabLabs parts**
+
+- Only the newest `SlabLabs Output` is cut. SlabLabs hides the body it sliced, and "Generate as new" hides earlier outputs, but SolidCraft doesn't tell a plugin what is hidden. So the sliced body (the solid round the middle of the slices), any `SlabLabs working copy` and older `SlabLabs Output (n)` components are left out by name and place, and listed in the result.
+- Slices have no grain rule and no edge banding, so they turn freely to fit the sheet.
+- **Dogbones.** A router can't cut a square inside corner. Cut as drawn, a half-lap slot keeps a radius the size of the bit at its bottom, and the mating part stops short. `dogbones` (**Dogbones in slots**), default `slablabs`, cuts a round relief, just bigger than the router, into both inner corners of each slot. `all` does this for any part's slots (narrow notches no wider than 2.5 times the stock), and `off` leaves them square, with a warning for each slotted part.
+- **Slot check.** Each slot is checked against the router: one narrower than the router is critical, and one narrower than the stock it takes is a warning (the mating part won't go in without force).
+- SlabLabs' own insertion-path checks and printable assembly guide still apply. Layflat Nest doesn't repeat them, so build from SlabLabs' guide and use the part labels to match.
+
 ### Beam saw
 
 With `cut_by` set to `saw`, **Nest panels on sheets** and **Write machine files** lay each sheet out for a beam saw instead of the router: straight cuts right across the sheet or the piece cut from it. Rips come first, then cross-cuts across each strip, then recuts that split a piece into parts of the same width. Parts are a kerf apart and each is cut to its box; a shaped part is listed with a warning, to be shaped after the saw.
@@ -226,6 +262,11 @@ With `cut_by` set to `saw`, **Nest panels on sheets** and **Write machine files*
 - SolidCraft limits how big a mesh a plugin may read. Very detailed curved bodies (sculpted or textured tops) are meshed coarser than `tolerance` to fit, with a warning saying how coarse; an imported mesh body over the limit is listed as failed: use Reduce Mesh on it first.
 - Woodwork's settings (sheet size, router) can't be read by a plugin, so they are inputs here.
 
+**SlabLabs parts**
+- The sliced body, working copies and older outputs are found by name and place, because SolidCraft doesn't tell a plugin what is hidden. A body you hid yourself is still laid flat: leave it out with **Name contains**.
+- Dogbones are cut only in slots: narrow, square-bottomed notches open to an edge. Angled slots (from a slice set turned off square) are not recognised yet and stay square.
+- The chain has been tested on a model built to match SlabLabs' output, not on a physical dry fit.
+
 **Paperwork**
 - The nest sheet and label layouts (Letter landscape sheets, 2 × 2 in labels, sizes given length first along the grain, sheet origin lower left, program number = CIX file name) are a first pass and may change.
 
@@ -235,7 +276,7 @@ For scripting against the commands.
 
 **layflat** returns one entry per panel: `name`, `definition` (the body it is a placing of: its own name unless its cabinet was pasted as an instance), `outline` (CCW polygon, long side on x), `holes` (through cut-outs), `ops` (bores, pockets, countersinks, bevels; z from the face that is up), `flipped`, `other_side_cuts`, `grain` (`"x"`, `"y"` or null), `no_turn`, `banding` (`{cabinet, part, sides x0/x1/y0/y1, notes}`) and `warnings`.
 
-**nest** returns `count`, `sheet` (`{length, width, margin, spacing, grain: "x"}`), `sheets` (each `{index, material, thickness, used, parts}`, each part `{id, x, y, rotation, length, width, origin}`), `unplaced`, `warnings`, `true_shape_groups` and the laid-flat `panels`. `(x, y)` is the sheet corner of the part's footprint; `nest::to_sheet` maps part points onto the sheet.
+**nest** returns `count`, `sheet` (`{length, width, margin, spacing, grain: "x"}`), `sheets` (each `{index, material, thickness, used, parts}`, each part `{id, x, y, rotation, length, width, origin}`), `unplaced`, `warnings`, `true_shape_groups`, the laid-flat `panels`, and `review` (`{critical, warnings, notes, code}`). With automatic sizing, `sheet` also has `sizing` and `requested`. A laid panel from SlabLabs has `slablabs: true`, and a slotted panel has `slots` (`{slots: [{width, depth}], dogboned}`). `(x, y)` is the sheet corner of the part's footprint; `nest::to_sheet` maps part points onto the sheet.
 
 **CIX conventions** (proven on the machine; change them only after a new machine test):
 - `CID3 REL=5.0`, mm, `ORLST="5"`, and every macro on corner `CRN="2"`. With these the machine's X/Y is a true top view. Origin 1 / corner 1 mirrored it, which put the cut on the wrong side.

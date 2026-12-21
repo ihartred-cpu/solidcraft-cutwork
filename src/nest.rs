@@ -432,8 +432,57 @@ pub fn nest_layflat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bo
         "sheet": sheet_json,
         "sheets": sheets, "unplaced": unplaced, "warnings": warnings, "true_shape_groups": shaped_groups,
         "panels": laid["panels"], "failed": laid["failed"], "bent": laid["bent"],
-        "left_out": laid["left_out"], "notes": laid["notes"], "message": message,
+        "left_out": laid["left_out"], "notes": laid["notes"], "checks": laid["checks"], "message": message,
     })
+}
+
+/// Automatic sheet sizing: the sheet asked for, grown just enough that every part fits inside its
+/// margin, each turned only as its grain allows (a part that fits turned is turned, not grown
+/// for). The sides are minimums: of the sheets that fit every part, the smallest in area, then
+/// the shorter. Without parts, or when all fit, the sheet comes back as asked.
+pub fn grow(sheet: &Sheet, parts: &[Part]) -> Sheet {
+    let m2 = 2.0 * sheet.margin;
+    let ways = |p: &Part| -> Vec<(f64, f64)> {
+        match p.turn {
+            Turn::Along => vec![(p.length, p.width)],
+            Turn::Across => vec![(p.width, p.length)],
+            Turn::Free => vec![(p.length, p.width), (p.width, p.length)],
+        }
+    };
+    let mut lengths: Vec<f64> = vec![sheet.length];
+    for p in parts {
+        for (dx, _) in ways(p) {
+            if dx + m2 > sheet.length {
+                lengths.push(dx + m2);
+            }
+        }
+    }
+    let mut best: Option<(f64, f64)> = None;
+    for &len in &lengths {
+        let mut width = sheet.width;
+        let mut fits = true;
+        for p in parts {
+            match ways(p).into_iter().filter(|(dx, _)| dx + m2 <= len + EPS).map(|(_, dy)| dy + m2).reduce(f64::min) {
+                Some(dy) => width = width.max(dy),
+                None => {
+                    fits = false;
+                    break;
+                }
+            }
+        }
+        if !fits {
+            continue;
+        }
+        let better = best.is_none_or(|(l, w)| {
+            let (a, b) = (len * width, l * w);
+            a < b - EPS || ((a - b).abs() <= EPS && len < l)
+        });
+        if better {
+            best = Some((len, width));
+        }
+    }
+    let (length, width) = best.unwrap_or((sheet.length, sheet.width));
+    Sheet { length, width, ..*sheet }
 }
 
 /// The sheet from the entry's parameters, with the shop's defaults (TM 2026-12-17): a 4 × 8 ft
@@ -457,12 +506,48 @@ pub fn sheet_of(params: &Value) -> Result<Sheet, String> {
 
 /// The `nest` entry: lays the panels flat as `layflat` does, then nests them, for the router or,
 /// with `cut_by` `saw`, as rip-cut patterns for a beam saw.
+/// `sheet_sizing` `fixed` (the default) cuts the sheet as given; `automatic` grows it to fit the
+/// largest part (`grow`). Every nest carries its `review` (`review::review`).
 pub fn entry(params: &Value, run: crate::Run) -> Result<Value, String> {
-    let sheet = sheet_of(params)?;
+    let asked = sheet_of(params)?;
     let laid = crate::layflat(params, run)?;
     let rotate = params["rotate"].as_bool().unwrap_or(true);
-    let saw = if crate::saw::wanted(params) { Some(crate::saw::saw_of(params)?) } else { None };
-    Ok(nest_layflat_by(&laid, &sheet, rotate, params["true_shape"].as_bool().unwrap_or(true), saw.as_ref()))
+    let automatic = match params["sheet_sizing"].as_str().unwrap_or("fixed") {
+        "fixed" | "" => false,
+        "automatic" => true,
+        other => return Err(format!("unknown sheet sizing `{other}`: fixed or automatic")),
+    };
+    let sheet = if automatic {
+        let parts: Vec<Part> = laid["panels"].as_array().into_iter().flatten().filter_map(|p| part_of(p, rotate)).map(|p| p.0).collect();
+        grow(&asked, &parts)
+    } else {
+        asked
+    };
+    let mut saw = if crate::saw::wanted(params) { Some(crate::saw::saw_of(params)?) } else { None };
+    if let Some(s) = saw.as_mut() {
+        s.length = sheet.length;
+        s.width = sheet.width;
+    }
+    let mut out = nest_layflat_by(&laid, &sheet, rotate, params["true_shape"].as_bool().unwrap_or(true), saw.as_ref());
+    out["sheet"]["sizing"] = json!(if automatic { "automatic" } else { "fixed" });
+    if (sheet.length, sheet.width) != (asked.length, asked.width) {
+        out["sheet"]["requested"] = json!([asked.length, asked.width]);
+        let note = format!(
+            "Sheet sizing automatic: the {} x {} mm sheet was grown to {} x {} mm to fit every part",
+            round3(asked.length), round3(asked.width), round3(sheet.length), round3(sheet.width)
+        );
+        if !out["checks"].is_object() {
+            out["checks"] = json!({});
+        }
+        let mut notes = out["checks"]["notes"].as_array().cloned().unwrap_or_default();
+        notes.push(json!(note));
+        out["checks"]["notes"] = json!(notes);
+    }
+    let review = crate::review::review(&out);
+    let summary = crate::review::summary(&review);
+    out["message"] = json!(format!("{}; {summary}", out["message"].as_str().unwrap_or("")));
+    out["review"] = review;
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -502,6 +587,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn automatic_sizing_turns_before_it_grows_and_grows_no_more_than_it_must() {
+        let sheet = Sheet { length: 1000.0, width: 600.0, margin: 10.0, spacing: 6.0 };
+        // fits turned: no growth
+        let s = grow(&sheet, &[part("free", 500.0, 900.0, Turn::Free)]);
+        assert_eq!((s.length, s.width), (1000.0, 600.0));
+        // grain-locked along: the sheet grows across to 900 + 2 x 10
+        let s = grow(&sheet, &[part("locked", 500.0, 900.0, Turn::Along)]);
+        assert_eq!((s.length, s.width), (1000.0, 920.0));
+        // too long either way: grows along, the smaller sheet of the two
+        let s = grow(&sheet, &[part("long", 1500.0, 300.0, Turn::Free), part("ok", 100.0, 100.0, Turn::Free)]);
+        assert_eq!((s.length, s.width), (1520.0, 600.0));
+        assert_eq!(grow(&sheet, &[]).length, 1000.0);
+    }
+
+    #[test]
+    fn fixed_sizing_leaves_a_big_part_off_and_automatic_fits_it() {
+        let board = |l: f64, w: f64| json!({"positions": [[0,0,0],[l,0,0],[l,w,0],[0,w,0],[0,0,18],[l,0,18],[l,w,18],[0,w,18]],
+            "triangles": [[0,2,1],[0,3,2],[4,5,6],[4,6,7],[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7]]});
+        let mut run = |command: &str, args: Value| match command {
+            "inspect.measure" if args["names_only"] == true => Ok(json!({"bodies": [{"name": "Top"}]})),
+            "inspect.measure" => Ok(json!({"bodies": [{"name": "Top", "material": "Oak", "bbox": {"min": [0,0,0], "max": [3000, 900, 18]}}]})),
+            "model.mesh" => Ok(board(3000.0, 900.0)),
+            _ => Ok(json!({})),
+        };
+        let fixed = entry(&json!({}), &mut run).unwrap();
+        assert_eq!(fixed["unplaced"].as_array().unwrap().len(), 1);
+        assert_eq!(fixed["sheet"]["sizing"], "fixed");
+        assert_eq!(fixed["review"]["critical"].as_array().unwrap().len(), 1);
+        let auto = entry(&json!({"sheet_sizing": "automatic"}), &mut run).unwrap();
+        assert!(auto["unplaced"].as_array().unwrap().is_empty());
+        assert_eq!(auto["sheet"]["length"], 3020.0);
+        assert_eq!(auto["sheet"]["requested"], json!([2438.4, 1219.2]));
+        assert!(auto["review"]["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("grown")));
+        assert!(entry(&json!({"sheet_sizing": "huge"}), &mut run).is_err());
     }
 
     #[test]

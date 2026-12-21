@@ -896,7 +896,10 @@ pub fn export(options: &Value, run: crate::Run) -> Result<Vec<u8>, String> {
 /// `cix` entry goes through `crate::post` too, so both refuse parts nested closer than the router.
 pub fn files(options: &Value, run: crate::Run) -> Result<Vec<(String, Vec<u8>)>, String> {
     let tools = Opts::from_options(options)?;
-    crate::post::files(options, run, &BiesseCix, &tools, &crate::tooling::Source::Form)
+    // slots are checked against, and relieved for, the router that cuts them
+    let mut options = options.clone();
+    options["router_dia"] = serde_json::json!(tools.router_dia);
+    crate::post::files(&options, run, &BiesseCix, &tools, &crate::tooling::Source::Form)
 }
 
 /// The Biesse CIX post: one CIX per sheet or panel, and a bSuite worklist for the job.

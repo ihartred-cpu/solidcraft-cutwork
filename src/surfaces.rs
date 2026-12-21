@@ -143,35 +143,6 @@ pub fn left_out_note(kind: Kind) -> Option<&'static str> {
     }
 }
 
-/// A Star Zero insert as Millwork Surfaces models it: a 1 in round, 0.51 in long, into the wall
-/// from the back of the face parts. Star Hanger's 320 Zero clips press into a 1 in hole (their
-/// 910 Forstner bit), one in the panel's back and one in the wall or backer facing it.
-pub const STAR_DIAMETER: f64 = 25.4;
-pub const STAR_LENGTH: f64 = 0.51 * 25.4;
-
-/// The mouth of each Star Zero hole a laid part gets: `stars` are the inserts' back ends (the
-/// plane between the face parts and the backing) in the cladding's frame, `lo`/`hi` the part's
-/// mesh box in the same frame. A face part (lying out of the wall, toward -y) is bored on its
-/// back at its `hi.y`; a backer on its front at its `lo.y`. A hole whose round would run off the
-/// part is not bored.
-pub fn star_mouths(stars: &[[f64; 3]], lo: [f64; 3], hi: [f64; 3]) -> Vec<[f64; 3]> {
-    let r = STAR_DIAMETER / 2.0;
-    let on = |a: f64, b: f64| (a - b).abs() < 0.5;
-    stars
-        .iter()
-        .filter(|s| s[0] - r >= lo[0] - 0.01 && s[0] + r <= hi[0] + 0.01 && s[2] - r >= lo[2] - 0.01 && s[2] + r <= hi[2] + 0.01)
-        .filter_map(|s| {
-            if on(s[1], hi[1]) {
-                Some([s[0], hi[1], s[2]])
-            } else if on(s[1], lo[1]) {
-                Some([s[0], lo[1], s[2]])
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
 /// A closed mesh's volume (mm³), from its triangles.
 fn volume(mesh: &Value) -> f64 {
     let pts: Vec<[f64; 3]> = (mesh["positions"].as_array().into_iter().flatten())
@@ -245,15 +216,6 @@ mod tests {
         assert_eq!(candidates(&list), ["Lobby wall", "Odd"]);
         assert!(is_cladding(&json!({"metadata": {"plugin.surfaces": {"spec": 1}}})));
         assert!(!is_cladding(&json!({"metadata": {}})));
-    }
-
-    #[test]
-    fn a_star_lands_on_the_panel_back_or_the_backer_front_it_meets() {
-        let stars = [[100.0, -19.05, 100.0], [5.0, -19.05, 100.0], [100.0, -40.0, 100.0]];
-        // a panel out from -19.05 to -38.1: the first only (the second runs off its edge)
-        assert_eq!(star_mouths(&stars, [0.0, -38.1, 0.0], [600.0, -19.05, 1200.0]), [[100.0, -19.05, 100.0]]);
-        // the backer behind it, from -19.05 to 0
-        assert_eq!(star_mouths(&stars, [0.0, -19.05, 0.0], [1200.0, 0.0, 2400.0]), [[100.0, -19.05, 100.0]]);
     }
 
     #[test]

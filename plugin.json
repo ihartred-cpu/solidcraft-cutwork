@@ -1,7 +1,7 @@
 {
   "id": "layflat-nest",
   "name": "Layflat Nest",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Lays panels flat and nests them on sheets, for G-code or, with the built-in post, Biesse CIX.",
   "capabilities": [
     "commands@0.2"
@@ -126,6 +126,17 @@
                 ]
               }
             },
+            "dogbones": {
+              "type": "string",
+              "title": "Dogbones in slots",
+              "enum": [
+                "slablabs",
+                "all",
+                "off"
+              ],
+              "default": "slablabs",
+              "description": "Round reliefs in the inner corners of narrow slots, so an interlocking part seats right to the bottom (a router cannot cut a square inside corner). slablabs: only parts sliced by SlabLabs. all: any part's slots (notches no wider than 2.5 x the stock). off: none, and each slotted part becomes a warning to review."
+            },
             "tolerance": {
               "type": "number",
               "title": "Curve tolerance",
@@ -135,14 +146,6 @@
               "maximum": 10,
               "x-solidcraft-section": "Details",
               "x-solidcraft-section-open": false
-            },
-            "star_zero_depth": {
-              "type": "number",
-              "title": "Star Zero hole depth",
-              "description": "How deep the 1 in holes for Star Zero clips are bored into cladding panel backs and backers, in mm. Never through a face panel.",
-              "default": 12.7,
-              "minimum": 3,
-              "maximum": 50
             }
           }
         }
@@ -192,14 +195,35 @@
                 ]
               }
             },
+            "dogbones": {
+              "type": "string",
+              "title": "Dogbones in slots",
+              "enum": [
+                "slablabs",
+                "all",
+                "off"
+              ],
+              "default": "slablabs",
+              "description": "Round reliefs in the inner corners of narrow slots, so an interlocking part seats right to the bottom (a router cannot cut a square inside corner). slablabs: only parts sliced by SlabLabs. all: any part's slots (notches no wider than 2.5 x the stock). off: none, and each slotted part becomes a warning to review."
+            },
+            "sheet_sizing": {
+              "type": "string",
+              "title": "Sheet sizing",
+              "enum": [
+                "fixed",
+                "automatic"
+              ],
+              "default": "fixed",
+              "description": "fixed cuts the sheet as given; a part too big for it is left off, and machine files are not written until that is fixed. automatic takes the length and width as minimums: parts that may turn are turned first, then the sheet grows just enough to fit the largest part, and the report says the size used.",
+              "x-solidcraft-section": "Sheet"
+            },
             "sheet_length": {
               "type": "number",
               "title": "Sheet length",
               "description": "The sheet's side along its grain, in mm.",
               "default": 2438.4,
               "minimum": 100,
-              "maximum": 10000,
-              "x-solidcraft-section": "Sheet"
+              "maximum": 10000
             },
             "sheet_width": {
               "type": "number",
@@ -301,14 +325,6 @@
               "maximum": 10,
               "x-solidcraft-section": "Details",
               "x-solidcraft-section-open": false
-            },
-            "star_zero_depth": {
-              "type": "number",
-              "title": "Star Zero hole depth",
-              "description": "How deep the 1 in holes for Star Zero clips are bored into cladding panel backs and backers, in mm. Never through a face panel.",
-              "default": 12.7,
-              "minimum": 3,
-              "maximum": 50
             }
           }
         }
@@ -359,14 +375,35 @@
                 ]
               }
             },
+            "dogbones": {
+              "type": "string",
+              "title": "Dogbones in slots",
+              "enum": [
+                "slablabs",
+                "all",
+                "off"
+              ],
+              "default": "slablabs",
+              "description": "Round reliefs in the inner corners of narrow slots, so an interlocking part seats right to the bottom (a router cannot cut a square inside corner). slablabs: only parts sliced by SlabLabs. all: any part's slots (notches no wider than 2.5 x the stock). off: none, and each slotted part becomes a warning to review."
+            },
+            "sheet_sizing": {
+              "type": "string",
+              "title": "Sheet sizing",
+              "enum": [
+                "fixed",
+                "automatic"
+              ],
+              "default": "fixed",
+              "description": "fixed cuts the sheet as given; a part too big for it is left off, and machine files are not written until that is fixed. automatic takes the length and width as minimums: parts that may turn are turned first, then the sheet grows just enough to fit the largest part, and the report says the size used.",
+              "x-solidcraft-section": "Sheet"
+            },
             "sheet_length": {
               "type": "number",
               "title": "Sheet length",
               "description": "The sheet's side along its grain, in mm.",
               "default": 2438.4,
               "minimum": 100,
-              "maximum": 10000,
-              "x-solidcraft-section": "Sheet"
+              "maximum": 10000
             },
             "sheet_width": {
               "type": "number",
@@ -476,14 +513,6 @@
               "maximum": 10,
               "x-solidcraft-section": "Details",
               "x-solidcraft-section-open": false
-            },
-            "star_zero_depth": {
-              "type": "number",
-              "title": "Star Zero hole depth",
-              "description": "How deep the 1 in holes for Star Zero clips are bored into cladding panel backs and backers, in mm. Never through a face panel.",
-              "default": 12.7,
-              "minimum": 3,
-              "maximum": 50
             }
           }
         }
@@ -576,6 +605,27 @@
                 ]
               }
             },
+            "review": {
+              "type": "string",
+              "title": "Review",
+              "enum": [
+                "acknowledge",
+                "critical_only"
+              ],
+              "default": "acknowledge",
+              "description": "Before any file is written the job is reviewed. Critical problems (a part on no sheet, a slot narrower than the router) always stop it. acknowledge: warnings (a part not laid flat, a cut left out, a slot that will not seat) stop it too until you enter the review code they come with. critical_only: warnings go into report.txt without stopping.",
+              "x-solidcraft-section": "Review"
+            },
+            "review_code": {
+              "type": "string",
+              "title": "Review code",
+              "default": "",
+              "description": "The six-character code shown with the warnings (Nest gives it too). It stands for those exact warnings: when the job changes, it asks again.",
+              "x-solidcraft-visible-when": {
+                "field": "review",
+                "eq": "acknowledge"
+              }
+            },
             "match": {
               "type": "string",
               "title": "Name contains",
@@ -605,14 +655,35 @@
                 ]
               }
             },
+            "dogbones": {
+              "type": "string",
+              "title": "Dogbones in slots",
+              "enum": [
+                "slablabs",
+                "all",
+                "off"
+              ],
+              "default": "slablabs",
+              "description": "Round reliefs in the inner corners of narrow slots, so an interlocking part seats right to the bottom (a router cannot cut a square inside corner). slablabs: only parts sliced by SlabLabs. all: any part's slots (notches no wider than 2.5 x the stock). off: none, and each slotted part becomes a warning to review."
+            },
+            "sheet_sizing": {
+              "type": "string",
+              "title": "Sheet sizing",
+              "enum": [
+                "fixed",
+                "automatic"
+              ],
+              "default": "fixed",
+              "description": "fixed cuts the sheet as given; a part too big for it is left off, and machine files are not written until that is fixed. automatic takes the length and width as minimums: parts that may turn are turned first, then the sheet grows just enough to fit the largest part, and the report says the size used.",
+              "x-solidcraft-section": "Sheet"
+            },
             "sheet_length": {
               "type": "number",
               "title": "Sheet length",
               "description": "The sheet's side along its grain, in mm.",
               "default": 2438.4,
               "minimum": 100,
-              "maximum": 10000,
-              "x-solidcraft-section": "Sheet"
+              "maximum": 10000
             },
             "sheet_width": {
               "type": "number",
@@ -825,7 +896,11 @@
               "type": "string",
               "title": "Onion skin on",
               "description": "Which through cuts keep the skin: both outlines and cut-outs, outlines only, or cut-outs only (the waste inside a part).",
-              "enum": ["both", "outlines", "cutouts"],
+              "enum": [
+                "both",
+                "outlines",
+                "cutouts"
+              ],
               "default": "both"
             },
             "onion_skin_under": {
@@ -1083,14 +1158,6 @@
               "maximum": 10,
               "x-solidcraft-section": "Details",
               "x-solidcraft-section-open": false
-            },
-            "star_zero_depth": {
-              "type": "number",
-              "title": "Star Zero hole depth",
-              "description": "How deep the 1 in holes for Star Zero clips are bored into cladding panel backs and backers, in mm. Never through a face panel.",
-              "default": 12.7,
-              "minimum": 3,
-              "maximum": 50
             }
           }
         }

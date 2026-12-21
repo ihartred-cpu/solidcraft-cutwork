@@ -6,6 +6,9 @@ mod geom;
 mod mesh;
 mod model;
 mod nest;
+mod review;
+mod slablabs;
+mod slots;
 pub mod saw;
 pub mod paper;
 pub mod gcode;
@@ -203,59 +206,6 @@ fn grain_and_banding(
     }
     let banding = json!({"cabinet": cabinet, "part": plan.part, "sides": sides, "notes": notes});
     ((json!(grain), grained), banding)
-}
-
-/// Bores a laid cladding part (not yet turned over) for the Star Zero clips that meet it: a
-/// `diameter` round hole `depth` deep on whichever of its faces the clip sits against, never
-/// through a face part (3 mm is kept), through a backer thinner than the depth. How many.
-fn star_holes(l: &mut geom::Laid, mesh: &Value, stars: &[[f64; 3]], depth: f64) -> usize {
-    if stars.is_empty() {
-        return 0;
-    }
-    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for p in mesh["positions"].as_array().into_iter().flatten() {
-        for i in 0..3 {
-            let v = p[i].as_f64().unwrap_or(0.0);
-            lo[i] = lo[i].min(v);
-            hi[i] = hi[i].max(v);
-        }
-    }
-    let f = model::frame(mesh, l);
-    let axis = |k: &str| [0, 1, 2].map(|i| f[k][i].as_f64().unwrap_or(0.0));
-    let (x, y, up) = (axis("x"), axis("y"), axis("up"));
-    let (x0, y0, top) = (f["low"][0].as_f64().unwrap_or(0.0), f["low"][1].as_f64().unwrap_or(0.0), f["top"].as_f64().unwrap_or(0.0));
-    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let t = l.flat.thickness;
-    let r3 = |v: f64| (v * 1000.0).round() / 1000.0 + 0.0;
-    let mut n = 0;
-    for m in surfaces::star_mouths(stars, lo, hi) {
-        let below = top - dot(up, m);
-        let (face, z, ax) = if below.abs() < 0.5 {
-            ("ref", 0.0, [0.0, 0.0, 1.0])
-        } else if (below - t).abs() < 0.5 {
-            ("back", t, [0.0, 0.0, -1.0])
-        } else {
-            continue;
-        };
-        // the backer is the part the clip runs into the wall through
-        let backer = (m[1] - lo[1]).abs() < 0.5;
-        let deep = if backer { depth.min(t) } else { depth.min(t - 3.0) };
-        if deep <= 0.0 {
-            continue;
-        }
-        l.ops.push(geom::Op {
-            kind: "bore",
-            face,
-            center: [r3(dot(x, m) - x0), r3(dot(y, m) - y0), z],
-            diameter: surfaces::STAR_DIAMETER,
-            outline: Vec::new(),
-            depth: r3(deep),
-            through: deep >= t - 0.05,
-            axis: ax,
-        });
-        n += 1;
-    }
-    n
 }
 
 /// A Millwork Surfaces part's grain and label: a panel's grain runs up the wall (the cladding's
@@ -456,6 +406,21 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
             None => left_out.push((group, 1, note)),
         }
     };
+    // SlabLabs' newest output is cut; its working copies and earlier outputs (which it hid) are not
+    let slab = slablabs::read(&list);
+    if let Some(job) = &slab {
+        keep.retain(|body| {
+            let note = if slablabs::is_working_copy(&body.definition) {
+                "SlabLabs working copy (the scaled or hollowed source it sliced, hidden)"
+            } else if job.older.contains(&body.definition) {
+                "earlier SlabLabs output (Generate as new hid it): only the newest output is cut"
+            } else {
+                return true;
+            };
+            leave_out(&mut left_out, body.name.clone(), note);
+            false
+        });
+    }
     keep.retain(|body| {
         let Some(part) = cladding_part(body) else { return true };
         let Some(note) = surfaces::left_out_note(part.kind) else { return true };
@@ -477,6 +442,33 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
     } else {
         run("inspect.measure", json!({"bodies": names_of(&every)}))?
     };
+    // the body SlabLabs sliced, which its Run hid: the solid round the middle of the slices
+    if let Some(job) = &slab {
+        let corner = |b: &Value, k: &str| [0, 1, 2].map(|i| b["bbox"][k][i].as_f64().unwrap_or(f64::NAN));
+        let measured_boxes: Vec<(&str, [f64; 3], [f64; 3])> = (measured["bodies"].as_array().into_iter().flatten())
+            .filter_map(|b| {
+                let named = every.iter().find(|n| b["name"] == n.name.as_str())?;
+                Some((named.definition.as_str(), corner(b, "min"), corner(b, "max")))
+            })
+            .collect();
+        let sources: Vec<String> = slablabs::sources(job, &measured_boxes).into_iter().map(String::from).collect();
+        keep.retain(|body| {
+            if sources.contains(&body.definition) {
+                leave_out(&mut left_out, body.name.clone(), "the body SlabLabs sliced (its Run hid it): its slices are cut instead");
+                false
+            } else {
+                true
+            }
+        });
+    }
+    // the router the slots are checked against and relieved for: the tooling's when the machine
+    // files are written, else the part spacing (the router's width when nesting for one)
+    let router = (params["router_dia"].as_f64().filter(|d| *d > 0.0))
+        .or_else(|| params["spacing"].as_f64().filter(|d| *d > 0.0))
+        .unwrap_or(12.7);
+    let dogbones = params["dogbones"].as_str().unwrap_or("slablabs");
+    let (mut critical, mut checks_warn) = (Vec::<String>::new(), Vec::<String>::new());
+    let mut slab_parts = 0;
     // each panel as measured: its faces say how its mesh is read
     let body_of = |name: &str| (measured["bodies"].as_array().into_iter().flatten()).find(|b| b["name"] == name).unwrap_or(&Value::Null);
     // one mesh read per definition, however many placings it has
@@ -516,30 +508,6 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
     };
     let own_box = |name: &str| boxes.iter().find(|(_, n)| n.name == name).map(|(b, _)| (b.lo, b.hi));
     let placings = body_placings(&list);
-    // each cladding's Star Zero inserts, as their back ends in the cladding's own frame: the
-    // middle of each one's box in the design, taken back through every placing of its cladding
-    // (a placing that is not its own lands it nowhere near a part, and bores nothing)
-    let star_depth = params["star_zero_depth"].as_f64().unwrap_or(12.7);
-    let mut stars: HashMap<String, Vec<[f64; 3]>> = HashMap::new();
-    for b in measured["bodies"].as_array().into_iter().flatten() {
-        let Some(named) = every.iter().find(|n| b["name"] == n.name.as_str()) else { continue };
-        let Some(part) = cladding_part(named).filter(|p| p.role == "Star Zero") else { continue };
-        let mid: Option<Vec<f64>> = (0..3)
-            .map(|i| Some((b["bbox"]["min"][i].as_f64()? + b["bbox"]["max"][i].as_f64()?) / 2.0))
-            .collect();
-        let Some(mid) = mid else { continue };
-        let found = stars.entry(part.cladding).or_default();
-        for (r, t) in placings.get(&named.definition).into_iter().flatten() {
-            let d = [0, 1, 2].map(|i| mid[i] - t[i]);
-            // the turn's transpose undoes it
-            let local = [0, 1, 2].map(|j| (0..3).map(|i| r[i][j] * d[i]).sum::<f64>());
-            let back = [local[0], local[1] - surfaces::STAR_LENGTH / 2.0, local[2]];
-            if !found.iter().any(|f| (0..3).all(|i| (f[i] - back[i]).abs() < 0.01)) {
-                found.push(back);
-            }
-        }
-    }
-    let mut star_notes: Vec<String> = Vec::new();
     let picks = up_picks(params, &keep, run)?;
     let material = |name: &str| {
         (measured["bodies"].as_array().into_iter().flatten())
@@ -574,13 +542,6 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                     continue;
                 }
                 l.warnings.extend(note);
-                // a cladding's panel or backer: a 1 in hole for each Star Zero clip it meets
-                if let Some(part) = &cladding {
-                    let bored = star_holes(&mut l, mesh, stars.get(&part.cladding).map_or(&[][..], Vec::as_slice), star_depth);
-                    if bored > 0 && !star_notes.contains(&part.cladding) {
-                        star_notes.push(part.cladding.clone());
-                    }
-                }
                 let turn = turn_of(placings.get(&body.definition), mesh, own_box(name));
                 let (top, back) = geom::faces_used(&l);
                 // which face goes up: the one picked, else the one most of the drilling opens on
@@ -614,7 +575,33 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                     geom::flip(&mut l);
                 }
                 let under = if flipped { top } else { back };
+                let sliced = slab.as_ref().is_some_and(|j| j.is_part(&body.definition));
+                // slots for interlocking parts: checked, and relieved where asked
+                let mut slot_json = Value::Null;
+                if sliced || dogbones == "all" {
+                    let (pts, found) = slots::find(&l.flat.outline, slots::widest(l.flat.thickness));
+                    if !found.is_empty() {
+                        let relieve = match dogbones {
+                            "all" => true,
+                            "slablabs" => sliced,
+                            _ => false,
+                        };
+                        let c = slots::check(name, &found, l.flat.thickness, router, relieve);
+                        let cuttable = c.critical.is_empty();
+                        critical.extend(c.critical);
+                        checks_warn.extend(c.warnings);
+                        if relieve && cuttable {
+                            l.flat.outline = slots::dogbone(&pts, &found, slots::relief_radius(router), tolerance.max(0.05));
+                        }
+                        slot_json = json!({"slots": slots::to_json(&found), "dogboned": relieve && cuttable});
+                    }
+                }
+                if sliced {
+                    slab_parts += 1;
+                }
                 let (grain, banding) = match &cladding {
+                    // a sliced sculpture has no grain rule and no banding: free to turn
+                    _ if sliced => ((json!("x"), false), json!({"note": "SlabLabs part: no banding, free to turn"})),
                     Some(part) => {
                         let m = material(name);
                         if m.as_str().is_none_or(|m| m.is_empty() || m.eq_ignore_ascii_case("default")) && !unset.contains(&part.cladding) {
@@ -630,6 +617,7 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                     "flipped": flipped, "up_picked": picked.is_some(), "other_side_cuts": under,
                     "grain": grain.0, "no_turn": grain.1, "banding": banding,
                     "ops": l.ops.iter().map(cut).collect::<Vec<_>>(), "warnings": l.warnings,
+                    "slots": slot_json, "slablabs": sliced,
                     "frame": model::frame(mesh, &l),
                     // where solid.move copies it from (its definition's first placing), so Nest
                     // in model can take that placing off before laying the copy on a sheet
@@ -654,12 +642,12 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
     let mut notes: Vec<String> = (unset.iter())
         .map(|c| format!("{c}: its parts have no material (set the materials in Edit cladding), so they nest as Default"))
         .collect();
-    notes.extend(star_notes.iter().map(|c| format!(
-        "{c}: Star Zero holes bored {} mm round, {star_depth} mm deep in the panels' backs and the backer's front (depth: Star Zero hole depth; check it against Star Hanger's guide)",
-        surfaces::STAR_DIAMETER
-    )));
+    if let (Some(job), true) = (&slab, slab_parts > 0) {
+        notes.push(format!("{slab_parts} parts sliced by SlabLabs ({}), nested free to turn", job.output));
+        notes.push(slablabs::KERF_NOTE.to_string());
+    }
     Ok(json!({"count": done.len(), "panels": done, "failed": failed, "bent": bent, "left_out": left_out,
-              "notes": notes, "message": message}))
+              "notes": notes, "checks": {"critical": critical, "warnings": checks_warn}, "message": message}))
 }
 
 /// Writes one file into the plugin's output folder: (path inside it, bytes).
@@ -674,6 +662,10 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     let post = post::by_id(params["post"].as_str().unwrap_or(""), params)?;
     let post = post.as_ref();
     let (tools, source) = tooling::resolve(params, read)?;
+    // slots are checked against, and relieved for, the router that cuts them
+    let mut params = params.clone();
+    params["router_dia"] = json!(tools.router_dia);
+    let params = &params;
     let files = post::files(params, run, post, &tools, &source)?;
     let job = params["job"].as_str().unwrap_or("").trim();
     let prefix = if job.is_empty() { String::new() } else { format!("{}_", cix::file_stem(job)) };
@@ -1011,20 +1003,10 @@ mod tests {
         assert_eq!(panel["banding"]["cabinet"], "Cladding 1");
         assert_eq!(panel["banding"]["part"], "Panel (2)");
         assert_eq!(panel["material"], "Walnut veneer MDF");
-        // each panel gets a 1 in hole on its back for its Star Zero clip, which lies up to be bored;
-        // the backer one for each clip on its front, blind
-        for p in ["Cladding 1 Panel", "Cladding 1 Panel (2)"] {
-            let ops = by(p)["ops"].as_array().unwrap().clone();
-            assert_eq!(ops.len(), 1, "{p}: {ops:?}");
-            assert_eq!((ops[0]["kind"].clone(), ops[0]["face"].clone()), (json!("bore"), json!("ref")));
-            assert_eq!((ops[0]["diameter"].clone(), ops[0]["depth"].clone(), ops[0]["through"].clone()), (json!(25.4), json!(12.7), json!(false)));
-            // 750 up the wall from the panel's foot, along its length (x); across its middle (y)
-            let c = &ops[0]["center"];
-            assert!((c[0].as_f64().unwrap() - 750.0).abs() < 0.01 && (c[1].as_f64().unwrap() - 300.0).abs() < 0.01, "{c}");
+        // no clip holes: Star Zero bores belong to the Joinery plugin
+        for p in ["Cladding 1 Panel", "Cladding 1 Panel (2)", "Cladding 1 Backer"] {
+            assert!(by(p)["ops"].as_array().unwrap().is_empty(), "{p}: {:?}", by(p)["ops"]);
         }
-        let backer = by("Cladding 1 Backer");
-        assert_eq!(backer["ops"].as_array().unwrap().len(), 2);
-        assert!(backer["ops"].as_array().unwrap().iter().all(|o| o["depth"] == 12.7 && o["through"] == false));
         // a component with a part named like a cladding's but no record is no cladding
         assert!(by("Odd Rail")["banding"]["note"].as_str().unwrap().contains("no cabinet"));
         let left: Vec<(String, u64)> = (out["left_out"].as_array().unwrap().iter())
@@ -1034,8 +1016,7 @@ mod tests {
                           ("Cladding 1 Star Zero".to_string(), 2), ("Cladding 1 Rib".to_string(), 1)]);
         assert!(out["left_out"][0]["note"].as_str().unwrap().contains("lumber"));
         assert!(out["left_out"][2]["note"].as_str().unwrap().contains("hardware"));
-        assert_eq!(out["notes"].as_array().unwrap().len(), 1);
-        assert!(out["notes"][0].as_str().unwrap().contains("Star Zero holes bored 25.4 mm round, 12.7 mm deep"));
+        assert!(out["notes"].as_array().unwrap().is_empty(), "{}", out["notes"]);
         assert!(out["message"].as_str().unwrap().contains("5 cladding parts"), "{}", out["message"]);
     }
 
@@ -1075,7 +1056,7 @@ mod tests {
                 wrote.push((path.to_string(), String::from_utf8_lossy(bytes).into_owned()));
                 Ok(())
             };
-            let res = write_cix(&json!({"match": "Cladding", "post": "none"}), &mut run, &mut no_file(), &mut write);
+            let res = write_cix(&json!({"match": "Cladding", "post": "none", "sheet_sizing": "automatic", "review": "critical_only"}), &mut run, &mut no_file(), &mut write);
             (res, wrote)
         };
         res.unwrap();
@@ -1462,6 +1443,143 @@ mod tests {
         // a refused write fails the run
         let mut write = |_: &str, _: &[u8]| Err("permission denied".to_string());
         assert!(write_cix(&json!({}), &mut run, &mut no_file(), &mut write).unwrap_err().contains("permission denied"));
+    }
+
+    /// A closed prism: `poly` (counter-clockwise, in x and z) made `t` thick along y from `y0`.
+    fn prism(poly: &[[f64; 2]], y0: f64, t: f64) -> Value {
+        let n = poly.len();
+        let mut pos: Vec<Value> = Vec::new();
+        for p in poly {
+            pos.push(json!([p[0], y0, p[1]]));
+        }
+        for p in poly {
+            pos.push(json!([p[0], y0 + t, p[1]]));
+        }
+        // ear clipping, for the two caps
+        let mut idx: Vec<usize> = (0..n).collect();
+        let mut caps: Vec<[usize; 3]> = Vec::new();
+        let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+        while idx.len() > 3 {
+            let m = idx.len();
+            let ear = (0..m).find(|&k| {
+                let (a, b, c) = (poly[idx[(k + m - 1) % m]], poly[idx[k]], poly[idx[(k + 1) % m]]);
+                cross(a, b, c) > 1e-9
+                    && idx.iter().all(|&j| {
+                        let p = poly[j];
+                        if p == a || p == b || p == c {
+                            return true;
+                        }
+                        !(cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0)
+                    })
+            });
+            let k = ear.expect("an ear");
+            caps.push([idx[(k + m - 1) % m], idx[k], idx[(k + 1) % m]]);
+            idx.remove(k);
+        }
+        caps.push([idx[0], idx[1], idx[2]]);
+        let mut tris: Vec<Value> = Vec::new();
+        // x,z counter-clockwise looks along -y: the y0 face faces -y with that winding... flip one
+        for c in &caps {
+            tris.push(json!([c[0], c[1], c[2]]));
+            tris.push(json!([c[2] + n, c[1] + n, c[0] + n]));
+        }
+        for i in 0..n {
+            let j = (i + 1) % n;
+            tris.push(json!([i, i + n, j + n]));
+            tris.push(json!([i, j + n, j]));
+        }
+        json!({"positions": pos, "triangles": tris})
+    }
+
+    /// What SlabLabs leaves: the hidden source `Cat`, its working copy and two slices in
+    /// `SlabLabs Output (2)`, an earlier `SlabLabs Output` with its slice, and a shelf elsewhere.
+    fn slab_design() -> impl FnMut(&str, Value) -> Result<Value, String> {
+        // A-1: 300 x 200, 6 thick at y 47, two 6.2 wide slots 100 up from its bottom
+        let slotted: Vec<[f64; 2]> = vec![
+            [0.0, 0.0], [71.9, 0.0], [71.9, 100.0], [78.1, 100.0], [78.1, 0.0],
+            [221.9, 0.0], [221.9, 100.0], [228.1, 100.0], [228.1, 0.0],
+            [300.0, 0.0], [300.0, 200.0], [0.0, 200.0],
+        ];
+        let boxes = |name: &str| -> ([f64; 3], [f64; 3]) {
+            match name {
+                "Cat" | "SlabLabs working copy" => ([0.0, 0.0, 0.0], [300.0, 200.0, 200.0]),
+                "A-1" => ([0.0, 47.0, 0.0], [300.0, 53.0, 200.0]),
+                "B-1" => ([72.0, 0.0, 0.0], [78.0, 200.0, 200.0]),
+                "Old A-1" => ([0.0, 97.0, 0.0], [300.0, 103.0, 200.0]),
+                _ => ([1000.0, 0.0, 0.0], [1600.0, 18.0, 300.0]),
+            }
+        };
+        move |command: &str, args: Value| match command {
+            "inspect.measure" if args["names_only"] == true => Ok(json!({"bodies":
+                (["Cat", "SlabLabs working copy", "A-1", "B-1", "Old A-1", "Shelf"].iter().map(|n| json!({"name": n})).collect::<Vec<_>>())})),
+            "inspect.measure" => Ok(json!({"bodies": args["bodies"].as_array().unwrap().iter().map(|n| {
+                let (lo, hi) = boxes(n.as_str().unwrap());
+                json!({"name": n, "material": "Birch 6", "bbox": {"min": lo, "max": hi}})
+            }).collect::<Vec<_>>()})),
+            "component.list" => Ok(json!({"components": [
+                {"id": 0, "name": "Design", "bodies": ["Cat", "Shelf"], "occurrences": []},
+                {"id": 3, "name": "SlabLabs Output", "bodies": ["Old A-1"], "occurrences": [{"id": 4, "parent": 0}]},
+                {"id": 5, "name": "SlabLabs Output (2)", "bodies": ["A-1", "B-1", "SlabLabs working copy"], "occurrences": [{"id": 6, "parent": 0}]}]})),
+            "component.metadata" => Ok(json!({"metadata": {}})),
+            "model.mesh" => {
+                let name = args["body"].as_str().unwrap();
+                assert!(!["Cat", "SlabLabs working copy", "Old A-1"].contains(&name), "{name} is meshed");
+                if name == "A-1" {
+                    Ok(prism(&slotted, 47.0, 6.0))
+                } else {
+                    let (lo, hi) = boxes(name);
+                    Ok(box_mesh(lo, hi))
+                }
+            }
+            other => Err(format!("unexpected {other}")),
+        }
+    }
+
+    #[test]
+    fn slablabs_slices_are_cut_and_its_source_copies_and_old_output_are_not() {
+        let mut run = slab_design();
+        let out = execute("layflat", &json!({"spacing": 3.175}), &mut run).unwrap();
+        let names: Vec<&str> = out["panels"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["A-1", "B-1", "Shelf"], "{out}");
+        let left: Vec<&str> = out["left_out"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap()).collect();
+        assert_eq!(left.len(), 3, "{left:?}");
+        assert!(left.contains(&"Cat") && left.contains(&"SlabLabs working copy") && left.contains(&"Old A-1"));
+        let a1 = &out["panels"][0];
+        assert_eq!(a1["slablabs"], true);
+        assert_eq!(a1["no_turn"], false);
+        assert_eq!(a1["slots"]["slots"].as_array().unwrap().len(), 2);
+        assert_eq!(a1["slots"]["dogboned"], true);
+        assert!(a1["outline"].as_array().unwrap().len() > 12 + 4 * 4, "{}", a1["outline"]);
+        // the shelf is not SlabLabs': grain kept, no slots looked for
+        assert_eq!(out["panels"][2]["slablabs"], false);
+        assert!(out["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("Kerf handling to External")));
+        assert!(out["checks"]["critical"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn slots_narrower_than_the_router_block_the_machine_files() {
+        let mut run = slab_design();
+        // the shop's 1/2 in router cannot enter a 6.2 slot
+        let nested = crate::nest::entry(&json!({"spacing": 12.7}), &mut run).unwrap();
+        let review = &nested["review"];
+        assert_eq!(review["critical"].as_array().unwrap().len(), 1, "{review}");
+        assert!(nested["message"].as_str().unwrap().contains("review: 1 critical"));
+        let mut wrote: Vec<String> = Vec::new();
+        let mut write = |path: &str, _: &[u8]| {
+            wrote.push(path.to_string());
+            Ok(())
+        };
+        let err = write_cix(&json!({"spacing": 12.7, "router_dia": 12.7}), &mut run, &mut no_file(), &mut write).unwrap_err();
+        assert!(err.contains("Nothing written") && err.contains("narrower than the 12.7 mm router"), "{err}");
+        // with an 1/8 in router the slots are cut and relieved; dogbones off leaves a warning to review
+        let err = write_cix(&json!({"spacing": 3.175, "router_dia": 3.175, "dogbones": "off"}), &mut run, &mut no_file(), &mut write).unwrap_err();
+        assert!(err.contains("square inner corners") && err.contains("enter review code"), "{err}");
+        let code = err.split("enter review code ").nth(1).unwrap()[..6].to_string();
+        write_cix(&json!({"spacing": 3.175, "router_dia": 3.175, "dogbones": "off", "review_code": code}), &mut run, &mut no_file(), &mut write).unwrap();
+        drop(write);
+        // only the last, acknowledged run wrote anything
+        assert!(wrote.iter().any(|w| w == "report.txt"), "{wrote:?}");
+        assert_eq!(wrote.iter().filter(|w| *w == "report.txt").count(), 1);
     }
 
     #[test]

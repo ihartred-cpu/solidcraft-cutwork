@@ -109,6 +109,9 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     if panels.is_empty() {
         return Err("no panels to write: nothing matched, or none could be laid flat".into());
     }
+    // critical problems stop here; warnings need the review code (review::gate)
+    let review = if out["review"].is_object() { out["review"].clone() } else { crate::review::review(&out) };
+    crate::review::gate(&review, options)?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut report = post.notes(tools);
     report.push_str(&source.note(tools));
@@ -137,6 +140,7 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
         );
     }
     report.push('\n');
+    report.push_str(&crate::review::report(&review, options));
     let file_name = |stem: &str| match post.ext() {
         Some(ext) => format!("{stem}.{ext}"),
         None => stem.to_string(),
