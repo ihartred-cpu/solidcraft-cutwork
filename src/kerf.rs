@@ -87,7 +87,9 @@ pub struct Kerfed {
 }
 
 fn len(a: P2, b: P2) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    // not `hypot`: the plugin's run is metered, and there it costs ten times this
+    let (x, y) = (a[0] - b[0], a[1] - b[1]);
+    (x * x + y * y).sqrt()
 }
 
 /// How much the line `a`-`b`-`c` turns at `b`, radians, left positive.
@@ -144,12 +146,12 @@ fn bend_axis(faces: &[(P3, f64)]) -> Option<P3> {
 pub fn shape(mesh: &Value) -> Result<Shape, String> {
     let pts = geom::points(mesh);
     let tris = geom::triangles(mesh);
-    let faces: Vec<([P3; 3], P3, f64)> = (tris.iter())
+    let faces: Vec<([usize; 3], P3, f64)> = (tris.iter())
         .filter_map(|&t| {
             let (a, b, c) = geom::corners(&pts, t)?;
             let m = geom::cross(geom::sub(b, a), geom::sub(c, a));
             let l = geom::dot(m, m).sqrt();
-            (l > 0.0).then(|| ([a, b, c], m.map(|x| x / l), l / 2.0))
+            (l > 0.0).then(|| (t, m.map(|x| x / l), l / 2.0))
         })
         .collect();
     let a = bend_axis(&faces.iter().map(|f| (f.1, f.2)).collect::<Vec<_>>())
@@ -227,9 +229,18 @@ pub fn shape(mesh: &Value) -> Result<Shape, String> {
     // the outside face unrolled
     let heights = pts.iter().map(|&p| geom::dot(p, a));
     let (low, high) = heights.fold((f64::MAX, f64::MIN), |(l, h), x| (l.min(x), h.max(x)));
-    let near = |c: &[P2], t: &[P3; 3], by: f64| t.iter().all(|&p| onto(c, flat(p)).1 < by);
-    let unrolled = |t: &[P3; 3]| t.map(|p| [onto(outer, flat(p)).0, geom::dot(p, a) - low]);
-    let outside = |f: &([P3; 3], P3, f64)| geom::dot(f.1, a).abs() < 0.02 && near(outer, &f.0, 0.15);
+    // Where every point of the mesh is along the two faces. A curve's mesh has thousands of points
+    // over a hundred or so places in the profile, so each place is worked out once.
+    let mut places = std::collections::HashMap::new();
+    let on: Vec<[(f64, f64); 2]> = (pts.iter())
+        .map(|&p| {
+            let q = flat(p);
+            *places.entry(q.map(|c| (c * 1e5).round() as i64)).or_insert_with(|| [onto(outer, q), onto(inner, q)])
+        })
+        .collect();
+    let near = |side: usize, t: &[usize; 3], by: f64| t.iter().all(|&i| on[i][side].1 < by);
+    let unrolled = |t: &[usize; 3]| t.map(|i| [on[i][0].0, geom::dot(pts[i], a) - low]);
+    let outside = |f: &([usize; 3], P3, f64)| geom::dot(f.1, a).abs() < 0.02 && near(0, &f.0, 0.15);
     let cover: Vec<[P2; 3]> = faces.iter().filter(|f| outside(f)).map(|f| unrolled(&f.0)).collect();
     let rings = floors::boundary(&cover).filter(|r| !r.is_empty()).ok_or("the outline of its outside face does not close")?;
     let outline = rings.iter().max_by(|p, q| geom::area2(p).abs().total_cmp(&geom::area2(q).abs())).cloned().unwrap_or_default();
@@ -239,8 +250,8 @@ pub fn shape(mesh: &Value) -> Result<Shape, String> {
     for f in &faces {
         total += f.2;
         let capped = geom::dot(f.1, a).abs() > 0.999
-            && f.0.iter().all(|&p| { let h = geom::dot(p, a); h - low < 0.01 || high - h < 0.01 });
-        let known = capped || near(outer, &f.0, 0.15) || near(inner, &f.0, 0.15) || ends.iter().any(|e| near(e, &f.0, 0.05))
+            && f.0.iter().all(|&i| { let h = geom::dot(pts[i], a); h - low < 0.01 || high - h < 0.01 });
+        let known = capped || near(0, &f.0, 0.15) || near(1, &f.0, 0.15) || ends.iter().any(|e| f.0.iter().all(|&i| onto(e, flat(pts[i])).1 < 0.05))
             || unrolled(&f.0).iter().all(|&q| floors::to_ring(q, &outline) < 1.5);
         if !known {
             other += f.2;

@@ -95,7 +95,8 @@ impl Ids {
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for &i in self.at.get(&(x + dx, y + dy)).into_iter().flatten() {
-                    if (self.pts[i][0] - p[0]).hypot(self.pts[i][1] - p[1]) < SAME {
+                    let (x, y) = (self.pts[i][0] - p[0], self.pts[i][1] - p[1]);
+                    if x * x + y * y < SAME * SAME {
                         return i;
                     }
                 }
