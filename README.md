@@ -98,13 +98,14 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`, ..
 - `rotate`, default on: parts with no locked grain may turn 90°.
 - `true_shape`, default on: also nest groups with shaped parts by their outlines. Off nests every part by its box.
 - `cut_by` (**Cut sheets by**), default `router`: `saw` lays the sheets out as rip-cut patterns for a beam saw instead (see **Beam saw** below), with `kerf`, `saw_levels` and `first_cut`.
+- `kerf_bend` (**Kerf bent parts**), default off, on **Lay panels flat** too: lay bent parts flat with kerfs to bend them by (see **Kerf bending** below).
 
 **Nest parts onto sheets in the model** (`nest-model`): the nest inputs, plus
 - `gap`, default 300: the distance between the model and the first sheet, and between sheets.
 
 The command refuses to run while an earlier nest is still in the design: delete the `NEST` bodies and sketches first. One run can send at most 256 app commands; each sheet takes 4 and each part 1.
 
-**Write machine files** (`cix`): the nest inputs, plus the fields below. The form groups them into sections (Output, Parts, Sheet, Cutting, Tools, Pecking and passes, G-code, Paperwork, Details); the less used ones start closed, and fields that don't apply to the chosen post or cut are hidden.
+**Write machine files** (`cix`): the nest inputs, plus the fields below. The form groups them into sections (Output, Parts, Sheet, Cutting, Kerf bending, Tools, Pecking and passes, G-code, Paperwork, Details); the less used ones start closed, and fields that don't apply to the chosen post or cut are hidden.
 
 *Output*
 - `post`, default `gcode`: what the files are for. `gcode` writes plain G-code for your router (see **G-code** below); `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist (see **Biesse CIX post** below); `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way.
@@ -176,7 +177,7 @@ It is an `edit` command only because SolidCraft does not let read-only commands 
 
 - **Critical** problems stop the run and nothing is written, whatever else is set: a part on no sheet (too big for it), or a slot narrower than the router.
 - **Warnings** stop it too until you enter their **Review code**: a part that could not be laid flat, a cut that was left out, a slot that will not seat. The error lists them with a six-character code. Read them, type the code into **Review code** and write again. The code stands for that exact list, so when the job changes it asks again.
-- **Notes** (bent parts, cladding strips, a whole sheet used as it comes) are only reported.
+- **Notes** (bent parts left out because **Kerf bent parts** is off, cladding strips, a whole sheet used as it comes) are only reported.
 
 `review` (**Review**), default `acknowledge`; `critical_only` writes warnings into `report.txt` without stopping. `report.txt` opens with the review either way.
 
@@ -205,6 +206,28 @@ Section body and SlabLabs do different jobs. Section body splits a body along li
 - **Dogbones.** A router can't cut a square inside corner. Cut as drawn, a half-lap slot keeps a radius the size of the bit at its bottom, and the mating part stops short. `dogbones` (**Dogbones in slots**), default `slablabs`, cuts a round relief, just bigger than the router, into both inner corners of each slot. `all` does this for any part's slots (narrow notches no wider than 2.5 times the stock), and `off` leaves them square, with a warning for each slotted part.
 - **Slot check.** Each slot is checked against the router: one narrower than the router is critical, and one narrower than the stock it takes is a warning (the mating part won't go in without force).
 - SlabLabs' own insertion-path checks and printable assembly guide still apply. Layflat Nest doesn't repeat them, so build from SlabLabs' guide and use the part labels to match.
+
+### Kerf bending
+
+A bent part (a bowed door or drawer front, a rounded corner panel with flat legs) is left out by default, because it is made on a form or bought. Turn on **Kerf bent parts** and it is laid flat instead, with cuts (kerfs) across the inside of its bend so the shop can bend it to shape. **This has not been cut on a machine or bent yet: cut and bend a scrap of the same board, with the same settings, before a real part.**
+
+- **Which way up.** The kerfs go in the inside of the bend, so that face is always up. Its outside face stays whole. **Face up** and **Faces up** don't apply to these parts.
+- **Size.** The flat length is the length of the outside face. Woodwork's cut list gives a bent part's length at the middle of its thickness, which is shorter (4 mm shorter on a 600 mm door, 19 mm thick, bent to a 1500 mm radius).
+- **How many.** The inside of a bend is shorter than the outside, and the kerfs take up the difference as they close. The farthest apart they can be is kerf width × radius ÷ thickness. **Most kerf spacing** puts them closer than that for a smoother bend. Flat legs get none.
+
+| Field | Default | |
+|---|---|---|
+| `kerf_bend` (**Kerf bent parts**) | off | |
+| `kerf_bend_width` (**Bend kerf width**) | 4 | The blade's kerf or the router's diameter. |
+| `kerf_bend_left` (**Material left under kerfs**) | 3 | Less bends easier and breaks sooner. |
+| `kerf_bend_spacing` (**Most kerf spacing**) | 25 | Centre to centre. |
+| `kerf_bend_min_radius` (**Tightest radius to kerf**) | 150 | At the outside face. |
+
+The last three defaults are cautious guesses, not tested values.
+
+The kerfs are cut like any other groove, so a tool that fits must be named: with the Biesse CIX post a **Saw blade** or a **Groove router** no wider than the kerf, and with plain G-code the one router, no wider than the kerf. Otherwise they are listed as `NOT CUT` and the review stops for it. A saw blade runs out past the ends of its cut (41 mm for a 16 mm deep kerf and a 120 mm blade) and will not cut into a neighbour, so on a nested sheet set **Part spacing** wider than that, or set **Files** to `panels`.
+
+Left out, with a warning in the review: a bend tighter than the limit, one whose kerfs would leave less than 3 mm of wood between them, an S (it would need kerfs in both faces), a part bent two ways (a cone, a dome, a twist) or not one thickness. Also warned about: grain that runs along the kerfs, where the thin wood left can split (not for MDF, particleboard and the like), and holes, grooves or cut-outs in the part, which are **not cut** because they would weaken the bend and move with it. Machine those after bending.
 
 ### Beam saw
 
@@ -266,6 +289,10 @@ With `cut_by` set to `saw`, **Nest panels on sheets** and **Write machine files*
 - SolidCraft limits how big a mesh a plugin may read. Very detailed curved bodies (sculpted or textured tops) are meshed coarser than `tolerance` to fit, with a warning saying how coarse; an imported mesh body over the limit is listed as failed: use Reduce Mesh on it first.
 - Woodwork's settings (sheet size, router) can't be read by a plugin, so they are inputs here.
 
+**Kerf bending**
+- Not yet cut or bent for real. The flat length is the outside face's; how much a board stretches or shrinks as it bends is found on a scrap.
+- **Nest parts onto sheets in the model** keeps a kerfed part's place on its sheet but can't draw a flat copy of it.
+
 **SlabLabs parts**
 - The sliced body, working copies and older outputs are found by name and place, because SolidCraft doesn't tell a plugin what is hidden. A body you hid yourself is still laid flat: leave it out with **Name contains**.
 - Dogbones are cut only in slots: narrow, square-bottomed notches open to an edge. Angled slots (from a slice set turned off square) are not recognised yet and stay square.
@@ -280,7 +307,7 @@ For scripting against the commands.
 
 **layflat** returns one entry per panel: `name`, `definition` (the body it is a placing of: its own name unless its cabinet was pasted as an instance), `outline` (CCW polygon, long side on x), `holes` (through cut-outs), `ops` (bores, pockets, countersinks, bevels; z from the face that is up), `flipped`, `other_side_cuts`, `grain` (`"x"`, `"y"` or null), `no_turn`, `banding` (`{cabinet, part, sides x0/x1/y0/y1, notes}`) and `warnings`.
 
-**nest** returns `count`, `sheet` (`{length, width, margin, spacing, grain: "x"}`), `sheets` (each `{index, material, thickness, used, parts}`, each part `{id, x, y, rotation, length, width, origin}`), `unplaced`, `warnings`, `true_shape_groups`, the laid-flat `panels`, and `review` (`{critical, warnings, notes, code}`). With automatic sizing, `sheet` also has `sizing` and `requested`. A laid panel from SlabLabs has `slablabs: true`, and a slotted panel has `slots` (`{slots: [{width, depth}], dogboned}`). `(x, y)` is the sheet corner of the part's footprint; `nest::to_sheet` maps part points onto the sheet.
+**nest** returns `count`, `sheet` (`{length, width, margin, spacing, grain: "x"}`), `sheets` (each `{index, material, thickness, used, parts}`, each part `{id, x, y, rotation, length, width, origin}`), `unplaced`, `warnings`, `true_shape_groups`, the laid-flat `panels`, and `review` (`{critical, warnings, notes, code}`). With automatic sizing, `sheet` also has `sizing` and `requested`. A laid panel from SlabLabs has `slablabs: true`, a kerfed one has `kerf` (`{count, pitch, width, depth, left, radius, angle, runs}`), and a slotted panel has `slots` (`{slots: [{width, depth}], dogboned}`). `(x, y)` is the sheet corner of the part's footprint; `nest::to_sheet` maps part points onto the sheet.
 
 **CIX conventions** (proven on the machine; change them only after a new machine test):
 - `CID3 REL=5.0`, mm, `ORLST="5"`, and every macro on corner `CRN="2"`. With these the machine's X/Y is a true top view. Origin 1 / corner 1 mirrored it, which put the cut on the wrong side.

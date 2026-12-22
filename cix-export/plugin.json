@@ -1,7 +1,7 @@
 {
   "id": "layflat-cix",
   "name": "Layflat CIX",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Exports the panels, laid flat and nested on sheets, as Biesse CIX files.",
   "capabilities": [
     "formats@0.2"
@@ -153,6 +153,62 @@
               "default": true,
               "x-solidcraft-section": "Cutting",
               "x-solidcraft-section-open": false
+            },
+            "kerf_bend": {
+              "x-solidcraft-section": "Kerf bending",
+              "x-solidcraft-section-open": false,
+              "type": "boolean",
+              "title": "Kerf bent parts",
+              "default": false,
+              "description": "Lay bent parts (a bowed front, a rounded corner panel) flat, inside face up, with cuts across the inside of the bend so they can be bent to shape. Off: bent parts are left out, as made on a form or bought. Cut and bend a scrap of the same board first."
+            },
+            "kerf_bend_width": {
+              "type": "number",
+              "title": "Bend kerf width",
+              "default": 4,
+              "minimum": 0.5,
+              "maximum": 30,
+              "description": "The cut width of the tool that makes the kerfs, in mm: the saw blade's kerf, or a small router's diameter. The tool must be named under Tools, or the kerfs are listed as NOT CUT. Plain G-code cuts with the one router, so there it is that router's diameter.",
+              "x-solidcraft-visible-when": {
+                "field": "kerf_bend",
+                "eq": true
+              }
+            },
+            "kerf_bend_left": {
+              "type": "number",
+              "title": "Material left under kerfs",
+              "default": 3,
+              "minimum": 0.5,
+              "maximum": 20,
+              "description": "How much of the board is left uncut under each kerf, in mm. Less bends easier and breaks sooner. The right figure depends on the board: find it on a scrap.",
+              "x-solidcraft-visible-when": {
+                "field": "kerf_bend",
+                "eq": true
+              }
+            },
+            "kerf_bend_spacing": {
+              "type": "number",
+              "title": "Most kerf spacing",
+              "default": 25,
+              "minimum": 3,
+              "maximum": 300,
+              "description": "The farthest apart the kerfs are put, centre to centre, in mm. They go closer by themselves where the radius needs it; a smaller number here gives a smoother bend.",
+              "x-solidcraft-visible-when": {
+                "field": "kerf_bend",
+                "eq": true
+              }
+            },
+            "kerf_bend_min_radius": {
+              "type": "number",
+              "title": "Tightest radius to kerf",
+              "default": 150,
+              "minimum": 10,
+              "maximum": 10000,
+              "description": "A part bent tighter than this, in mm at its outside face, is left out with a warning.",
+              "x-solidcraft-visible-when": {
+                "field": "kerf_bend",
+                "eq": true
+              }
             },
             "router_tool": {
               "type": "string",

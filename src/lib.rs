@@ -4,6 +4,7 @@
 pub mod cix;
 mod floors;
 mod geom;
+mod kerf;
 mod mesh;
 mod model;
 mod nest;
@@ -384,6 +385,7 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
     let mut keep = panel_names(params["match"].as_str().unwrap_or_default(), run)?;
     let tolerance = params["tolerance"].as_f64().unwrap_or(0.05);
     let face_up = params["face_up"].as_str().unwrap_or("auto");
+    let kerfing = kerf::Settings::from_params(params)?;
     // how each cabinet is turned in the design; without it a turned cabinet's fronts are unknown.
     // It also names the components that may be Millwork Surfaces claddings.
     let list = if keep.is_empty() {
@@ -470,6 +472,7 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
     let dogbones = params["dogbones"].as_str().unwrap_or("slablabs");
     let (mut critical, mut checks_warn) = (Vec::<String>::new(), Vec::<String>::new());
     let mut slab_parts = 0;
+    let mut kerf_parts = 0;
     // each panel as measured: its faces say how its mesh is read
     let body_of = |name: &str| (measured["bodies"].as_array().into_iter().flatten()).find(|b| b["name"] == name).unwrap_or(&Value::Null);
     // one mesh read per definition, however many placings it has
@@ -522,21 +525,56 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
     for body in &keep {
         let name = body.name.as_str();
         let read = meshes.entry(&body.definition).or_insert_with(|| mesh::read(&body.definition, body_of(name), tolerance, run));
-        // a bent part (a bowed run's front) is made on a form or bought, never laid flat
-        if read.as_ref().is_ok_and(|(mesh, _)| geom::bent(mesh)) {
-            bent.push(json!({"name": name, "note": "bent part: made on a form or bought, not cut from a flat sheet"}));
-            continue;
+        // a bent part (a bowed run's front) is made on a form or bought, not laid flat, unless
+        // kerfs to bend it by are asked for
+        let mut kerfed: Option<kerf::Kerfed> = None;
+        if let Ok((mesh, _)) = read {
+            let is_bent = geom::bent(mesh);
+            if let Some(set) = &kerfing {
+                match kerf::shape(mesh) {
+                    // one with long flat legs lies on them like a board, so its shape decides
+                    Ok(shape) if is_bent || shape.upright() => match shape.kerfed(set) {
+                        Ok(k) => kerfed = Some(k),
+                        Err(why) => {
+                            checks_warn.push(format!("{name}: bent part not kerfed and not in the files: {why}"));
+                            bent.push(json!({"name": name, "note": format!("bent part, not kerfed: {why}")}));
+                            continue;
+                        }
+                    },
+                    Err(why) if is_bent => {
+                        checks_warn.push(format!("{name}: bent part not kerfed and not in the files: {why}"));
+                        bent.push(json!({"name": name, "note": format!("bent part, not kerfed: {why}")}));
+                        continue;
+                    }
+                    _ => {}
+                }
+            } else if is_bent {
+                bent.push(json!({"name": name, "note": "bent part: made on a form or bought, not cut from a flat sheet"}));
+                continue;
+            }
         }
+        let mut kerf_json = Value::Null;
+        let mut runs = "";
         let laid = read.as_ref().map_err(String::clone).and_then(|(mesh, note)| {
             let size = mesh_size(mesh);
-            geom::lay(mesh).map(|l| (l, size, mesh, note.clone()))
+            match kerfed {
+                Some(k) => {
+                    runs = k.runs;
+                    kerf_json = json!({"count": k.count, "pitch": k.pitch, "width": kerfing.as_ref().map(|s| s.width), "depth": k.depth,
+                                       "left": kerfing.as_ref().map(|s| s.left), "radius": k.radius.round(), "angle": (k.angle * 10.0).round() / 10.0,
+                                       "runs": k.runs});
+                    Ok((k.laid, size, mesh, note.clone()))
+                }
+                None => geom::lay(mesh).map(|l| (l, size, mesh, note.clone())),
+            }
         });
+        let is_kerfed = kerf_json.is_object();
         match laid {
             Ok((mut l, mesh_size, mesh, note)) => {
                 let cladding = cladding_part(body);
                 // a cladding's part that is not a flat slab (a wave slat's sloped face, a
                 // pyramid tile) is shaped on another machine
-                if cladding.as_ref().is_some_and(|_| !surfaces::flat(mesh, &l.flat.outline, &l.flat.holes, l.flat.thickness)) {
+                if cladding.as_ref().is_some_and(|_| !is_kerfed && !surfaces::flat(mesh, &l.flat.outline, &l.flat.holes, l.flat.thickness)) {
                     let part = cladding.unwrap();
                     leave_out(&mut left_out, format!("{} {}{}", part.cladding, part.role, body.suffix()),
                               "shaped part (not a flat slab): made on the moulder or shaper, not cut from a flat sheet");
@@ -548,6 +586,10 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                 // which face goes up: the one picked, else the one most of the drilling opens on
                 let picked = match picks.get(name) {
                     None => None,
+                    Some(_) if is_kerfed => {
+                        l.warnings.push("the inside of the bend is up, for the kerfs: the face picked to lie up was not used".into());
+                        None
+                    }
                     Some(Ok(normal)) => {
                         // the face was read on the definition, the placing named as it is: its turn
                         let named = turn_of(placings.get(&body.definition), mesh, own_box(&body.definition));
@@ -564,6 +606,7 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                 };
                 let flipped = match (picked, face_up) {
                     (Some(flip), _) => flip,
+                    _ if is_kerfed => false,
                     (None, "ref") => false,
                     (None, "back") => true,
                     _ => {
@@ -619,14 +662,23 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
                     }
                     None => grain_and_banding(body, &material(name), mesh_size, &l, &boxes_for(body), &cabinets, &turn),
                 };
+                if is_kerfed {
+                    // a skin left with its grain along the kerfs splits there; across them it bends
+                    let m = material(name);
+                    if grain.0 == runs && !kerf::no_grain(m.as_str().unwrap_or("")) {
+                        l.warnings.push("its grain runs along the kerfs, where the thin wood left can split: bend a scrap first, or turn its grain".into());
+                    }
+                    kerf_parts += 1;
+                }
                 done.push(json!({
                     "name": name, "definition": body.definition, "material": material(name), "thickness": l.flat.thickness,
                     "size": l.flat.size, "outline": l.flat.outline, "holes": l.flat.holes,
                     "flipped": flipped, "up_picked": picked.is_some(), "other_side_cuts": under,
                     "grain": grain.0, "no_turn": grain.1, "banding": banding,
                     "ops": l.ops.iter().map(cut).collect::<Vec<_>>(), "warnings": l.warnings,
-                    "slots": slot_json, "slablabs": sliced,
-                    "frame": model::frame(mesh, &l),
+                    "slots": slot_json, "slablabs": sliced, "kerf": kerf_json,
+                    // a bent body cannot be moved to lie flat, so Nest in model makes no copy of it
+                    "frame": if is_kerfed { Value::Null } else { model::frame(mesh, &l) },
                     // where solid.move copies it from (its definition's first placing), so Nest
                     // in model can take that placing off before laying the copy on a sheet
                     "place": placings.get(&body.definition).and_then(|p| p.first())
@@ -637,6 +689,9 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
         }
     }
     let mut message = format!("{} panels laid flat, {} failed", done.len(), failed.len());
+    if kerf_parts > 0 {
+        message.push_str(&format!(", {kerf_parts} of them bent parts with kerfs"));
+    }
     if !bent.is_empty() {
         message.push_str(&format!(", {} bent parts left out", bent.len()));
     }
@@ -653,6 +708,12 @@ fn layflat(params: &Value, run: Run) -> Result<Value, String> {
     if let (Some(job), true) = (&slab, slab_parts > 0) {
         notes.push(format!("{slab_parts} parts sliced by SlabLabs ({}), nested free to turn", job.output));
         notes.push(slablabs::KERF_NOTE.to_string());
+    }
+    if kerf_parts > 0 {
+        notes.push(format!(
+            "{kerf_parts} bent parts laid flat with kerfs to bend them by, inside face up, at their outside face's length: \
+             cut and bend a scrap of the same board with these settings before a real part"
+        ));
     }
     Ok(json!({"count": done.len(), "panels": done, "failed": failed, "bent": bent, "left_out": left_out,
               "notes": notes, "checks": {"critical": critical, "warnings": checks_warn}, "message": message}))
@@ -742,6 +803,60 @@ mod tests {
         Ok(json!({"bodies": wanted.iter().map(|n| json!({
             "name": n, "material": "Birch plywood",
             "bbox": {"min": [0, 0, 0], "max": [18, 560, 720]}})).collect::<Vec<_>>()}))
+    }
+
+    /// One bent door (radius 1500 round 600, 700 high, 19 thick) written by `post`.
+    fn bent_job(material: &str, more: Value) -> Result<Vec<(String, String)>, String> {
+        let door = kerf::tests::bowed_door();
+        let mut run = |cmd: &str, _: Value| -> Result<Value, String> {
+            match cmd {
+                "inspect.measure" => Ok(json!({"bodies": [{"name": "Front", "material": material,
+                    "bbox": {"min": [0, 0, 0], "max": [600, 60, 700]}}]})),
+                "component.list" => Ok(Value::Null),
+                "model.mesh" => Ok(door.clone()),
+                other => Err(format!("unexpected {other}")),
+            }
+        };
+        let mut p = json!({"router_tool": "R1", "review": "critical_only", "post": "biesse-cix", "worklist": "none"});
+        for (k, v) in more.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        let mut files = Vec::new();
+        write_cix(&p, &mut run, &mut |_| Ok(None), &mut |n, b| {
+            files.push((n.to_string(), String::from_utf8_lossy(b).into_owned()));
+            Ok(())
+        })?;
+        Ok(files)
+    }
+
+    fn file<'a>(files: &'a [(String, String)], end: &str) -> &'a str {
+        &files.iter().find(|f| f.0.ends_with(end)).unwrap_or_else(|| panic!("no {end}")).1
+    }
+
+    #[test]
+    fn a_bent_part_is_left_out_unless_kerfs_are_asked_for() {
+        assert!(bent_job("MDF", json!({})).unwrap_err().contains("no panels"));
+        // sawn: a blade cut per kerf, 16 deep, before the outline
+        let files = bent_job("MDF", json!({"kerf_bend": true, "saw_tool": "SAW4", "spacing": 45})).unwrap();
+        let (cix, report) = (file(&files, ".cix"), file(&files, "report.txt"));
+        assert_eq!(cix.matches("NAME=CUT_GEO").count(), 24, "{cix}");
+        assert!(report.contains("KERF BEND  Front: 24 kerfs 4 wide, 16 deep (3 left), 25 apart"), "{report}");
+        assert!(report.contains("scrap") && !report.contains("grain runs along") && !report.contains("BENT PART"), "{report}");
+        assert!(file(&files, "labels.html").contains("Kerf bend R"));
+        // routed with a 4 mm router, in G-code with the only router that wide
+        let files = bent_job("MDF", json!({"kerf_bend": true, "groove_tools": "R4:4"})).unwrap();
+        assert!(file(&files, ".cix").matches("\"R4\"").count() >= 24);
+        let files = bent_job("MDF", json!({"kerf_bend": true, "post": "gcode", "router_dia": 4})).unwrap();
+        assert!(!file(&files, "report.txt").contains("NOT CUT"));
+    }
+
+    #[test]
+    fn kerfs_no_tool_fits_and_a_grain_that_splits_stop_for_review() {
+        let err = bent_job("Red oak", json!({"kerf_bend": true, "review": "acknowledge"})).unwrap_err();
+        assert_eq!(err.matches("NOT CUT").count(), 1, "said once for all the kerfs: {err}");
+        assert!(err.contains("its bending kerfs") && err.contains("grain runs along the kerfs"), "{err}");
+        let err = bent_job("MDF", json!({"kerf_bend": true, "kerf_bend_min_radius": 2000, "review": "acknowledge"})).unwrap_err();
+        assert!(err.contains("no panels") || err.contains("tighter"), "{err}");
     }
 
     /// A cabinet side (876.3 x 600 x 19) with a 6.35 back groove 12 from the back, a rabbet 10 wide

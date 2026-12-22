@@ -952,7 +952,8 @@ impl Plan {
         }
         let through = op["through"] == true;
         let depth = if through { t + o.cut_below } else { op["depth"].as_f64().unwrap_or(0.0) };
-        let at = fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0])));
+        let kerfs = panel["kerf"].is_object();
+        let at = if kerfs { crate::cix::KERFS.to_string() } else { fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0]))) };
         if let Some((a, b, width)) = narrow_groove(&mouth) {
             let (size, edge) = (pt(&panel["size"]), pts(&panel["outline"]));
             // a rabbet or a shoulder: the router hangs over the panel's edge
@@ -1005,6 +1006,9 @@ impl Plan {
     }
 
     fn report(mut self) -> Vec<String> {
+        // a line that is the same for every kerf of a part is said once
+        let mut said = std::collections::HashSet::new();
+        self.skipped.retain(|l| !l.contains(crate::cix::KERFS) || said.insert(l.clone()));
         let mut seen: Vec<(f64, f64)> = Vec::new();
         for m in std::mem::take(&mut self.mapped) {
             if !seen.iter().any(|s| (s.0 - m.0).abs() < 0.001 && (s.1 - m.1).abs() < 0.001) {

@@ -172,6 +172,10 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
             let Some(pl) = cix::placement(v) else { continue };
             let Some(panel) = panels.iter().find(|p| p["name"] == pl.id.as_str()) else { continue };
             let copy = copy_name(index, &pl.id);
+            if panel["kerf"].is_object() {
+                warnings.push(format!("{}: bent part with kerfs: its place on the sheet is kept, but a flat copy cannot be drawn", pl.id));
+                continue;
+            }
             let Some(m) = part_move(panel, &pl, corner_of(k), t) else {
                 warnings.push(format!("{}: it could not be laid flat without mirroring it: not copied", pl.id));
                 continue;

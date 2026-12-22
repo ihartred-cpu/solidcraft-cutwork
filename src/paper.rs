@@ -291,7 +291,7 @@ pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts)
                 k + 1,
                 part_icon(panel, 42.0, 30.0),
                 esc(&part),
-                if panel["flipped"] == true { " <i>(face down)</i>" } else { "" },
+                if panel["kerf"].is_object() { " <i>(kerf bend, inside up)</i>" } else if panel["flipped"] == true { " <i>(face down)</i>" } else { "" },
                 esc(&cabinet),
                 size_text(panel, u),
                 banding_text(panel)
@@ -581,7 +581,11 @@ pub fn labels(items: &[Label], panels: &[Value], o: &Opts) -> String {
             "<div class=\"facts\">{}<br>{grain}<br>Band: {}{}</div></div>",
             esc(panel["material"].as_str().unwrap_or("")),
             banding_text(panel),
-            if panel["flipped"] == true { "<br><span class=\"face\">Face down</span>" } else { "" }
+            match panel["kerf"]["radius"].as_f64() {
+                Some(r) => format!("<br><span class=\"face\">Kerf bend R {}</span>", len(r, o.units)),
+                None if panel["flipped"] == true => "<br><span class=\"face\">Face down</span>".into(),
+                None => String::new(),
+            }
         );
         let place = match (it.sheet, it.number) {
             (0, _) | (_, 0) => String::new(),

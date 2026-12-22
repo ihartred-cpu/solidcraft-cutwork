@@ -57,13 +57,13 @@ pub struct Laid {
     pub warnings: Vec<String>,
 }
 
-fn sub(a: P3, b: P3) -> P3 {
+pub(crate) fn sub(a: P3, b: P3) -> P3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn dot(a: P3, b: P3) -> f64 {
+pub(crate) fn dot(a: P3, b: P3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn cross(a: P3, b: P3) -> P3 {
+pub(crate) fn cross(a: P3, b: P3) -> P3 {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -75,7 +75,7 @@ fn unit(a: P3) -> P3 {
     a.map(|c| c / n)
 }
 /// To thousandths of a mm; never -0.
-fn round3(x: f64) -> f64 {
+pub(crate) fn round3(x: f64) -> f64 {
     (x * 1000.0).round() / 1000.0 + 0.0
 }
 fn round3_p3(p: P3) -> P3 {
@@ -87,13 +87,13 @@ fn mean(points: &[P3]) -> P3 {
     s.map(|c| c / n)
 }
 
-fn points(mesh: &Value) -> Vec<P3> {
+pub(crate) fn points(mesh: &Value) -> Vec<P3> {
     (mesh["positions"].as_array().into_iter().flatten())
         .filter_map(|p| Some([p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?]))
         .collect()
 }
 
-fn triangles(mesh: &Value) -> Vec<[usize; 3]> {
+pub(crate) fn triangles(mesh: &Value) -> Vec<[usize; 3]> {
     (mesh["triangles"].as_array().into_iter().flatten())
         .filter_map(|t| {
             Some([
@@ -105,7 +105,7 @@ fn triangles(mesh: &Value) -> Vec<[usize; 3]> {
         .collect()
 }
 
-fn corners(pts: &[P3], t: [usize; 3]) -> Option<(P3, P3, P3)> {
+pub(crate) fn corners(pts: &[P3], t: [usize; 3]) -> Option<(P3, P3, P3)> {
     Some((*pts.get(t[0])?, *pts.get(t[1])?, *pts.get(t[2])?))
 }
 
@@ -134,13 +134,13 @@ fn main_normal(pts: &[P3], tris: &[[usize; 3]]) -> Option<P3> {
     Some(unit(most))
 }
 
-struct Face {
-    tris: Vec<[usize; 3]>,
+pub(crate) struct Face {
+    pub(crate) tris: Vec<[usize; 3]>,
     area: f64,
 }
 
 /// The triangles facing along `n` (`plus`) or against it, on the outermost plane.
-fn extreme_face(pts: &[P3], tris: &[[usize; 3]], n: P3, plus: bool) -> Face {
+pub(crate) fn extreme_face(pts: &[P3], tris: &[[usize; 3]], n: P3, plus: bool) -> Face {
     let mut list: Vec<([usize; 3], f64, f64)> = Vec::new();
     for &t in tris {
         let Some((a, b, c)) = corners(pts, t) else { continue };
@@ -168,7 +168,7 @@ fn extreme_face(pts: &[P3], tris: &[[usize; 3]], n: P3, plus: bool) -> Face {
 }
 
 /// Two directions across `up`, right-handed seen from `up`.
-fn frame(up: P3) -> (P3, P3) {
+pub(crate) fn frame(up: P3) -> (P3, P3) {
     let other = if up[0].abs() < 0.9 {
         [1.0, 0.0, 0.0]
     } else {
@@ -205,7 +205,7 @@ fn tidy(mut ring: Vec<usize>, flat: &[P2]) -> Vec<usize> {
     }
 }
 
-fn area2(ring: &[P2]) -> f64 {
+pub(crate) fn area2(ring: &[P2]) -> f64 {
     let n = ring.len();
     (0..n)
         .map(|i| ring[i][0] * ring[(i + 1) % n][1] - ring[(i + 1) % n][0] * ring[i][1])
@@ -310,19 +310,19 @@ fn fit_circle(points: &[P2]) -> Option<(P2, f64)> {
 /// The closed outlines of a set of coplanar triangles, as ids into `flat` (the points in the
 /// plane's two directions) and `space` (the same points in 3D). Points are one point when they
 /// agree to a thousandth of a mm, whichever triangle names them.
-struct Loops {
+pub(crate) struct Loops {
     flat: Vec<P2>,
     space: Vec<P3>,
-    rings: Vec<Vec<usize>>,
+    pub(crate) rings: Vec<Vec<usize>>,
 }
 
 impl Loops {
-    fn ring(&self, i: usize) -> Vec<P2> {
+    pub(crate) fn ring(&self, i: usize) -> Vec<P2> {
         self.rings[i].iter().map(|&j| self.flat[j]).collect()
     }
 }
 
-fn loops(pts: &[P3], face: &[[usize; 3]], u: P3, v: P3) -> Result<Loops, String> {
+pub(crate) fn loops(pts: &[P3], face: &[[usize; 3]], u: P3, v: P3) -> Result<Loops, String> {
     let mut ids: BTreeMap<[i64; 3], usize> = BTreeMap::new();
     let mut flat: Vec<P2> = Vec::new();
     let mut space: Vec<P3> = Vec::new();
@@ -1310,7 +1310,7 @@ pub fn flip(laid: &mut Laid) {
 /// Whether a body is a bent part, not a board: its two outermost faces across its main normal
 /// (a board's face and back) are a small part of its surface, the rest curved round (a front bent
 /// to an arc, as Woodwork's Bow fronts by makes it). A bent part is pressed on a form or bought:
-/// it is never laid flat or nested. A board's face and back are most of its surface (at least a
+/// it is not laid flat or nested unless the form asks for kerfs to bend it by (`kerf`). A board's face and back are most of its surface (at least a
 /// third of it for a cube); a bent front's are its top and bottom edges.
 pub fn bent(mesh: &Value) -> bool {
     let pts = points(mesh);
@@ -1346,7 +1346,7 @@ pub(crate) mod tests {
 
     /// A flat prism of rectangles [x0, y0, x1, y1], `t` thick: top and bottom faces only, each
     /// rectangle with its own points, as a mesh from the app has.
-    fn prism(rects: &[[f64; 4]], t: f64) -> Value {
+    pub(crate) fn prism(rects: &[[f64; 4]], t: f64) -> Value {
         let (mut pos, mut tri) = (Vec::new(), Vec::new());
         for r in rects {
             let base = pos.len();

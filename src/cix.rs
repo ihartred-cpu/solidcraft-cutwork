@@ -282,6 +282,9 @@ pub(crate) fn saw_run_out(dia: f64, depth: f64) -> f64 {
 
 /// The deepest cut the saw is given, as a share of its diameter (the arbor and flange need the rest).
 const SAW_MAX_DEPTH: f64 = 0.35;
+/// Where a bent part's kerfs are, in a line said once for them all.
+pub(crate) const KERFS: &str = "its bending kerfs";
+
 /// The widest groove the saw is given, in kerfs: wider ones are cleared faster by a router.
 const SAW_MAX_KERFS: f64 = 4.0;
 
@@ -360,13 +363,13 @@ impl Cuts<'_> {
     /// is named but the groove cannot be sawn, says why (the caller routes it).
     #[allow(clippy::too_many_arguments)]
     fn saw_groove(&mut self, name: &str, a: P2, b: P2, width: f64, depth: f64, through: bool, size: Option<P2>,
-                  outline: &[P2], place: Place, at: P2, others: &[Vec<P2>]) -> bool {
+                  outline: &[P2], place: Place, at: P2, others: &[Vec<P2>], kerfs: bool) -> bool {
         let o = self.opts;
         if o.saw_tool.is_empty() || through {
             return false;
         }
         let (kerf, dia) = (o.saw_kerf, o.saw_dia);
-        let at = fmt_pt(place.map(at));
+        let at = if kerfs { KERFS.to_string() } else { fmt_pt(place.map(at)) };
         let mut why = |s: String| self.skipped.push(format!("ROUTED, NOT SAWN  {name}: groove at {at}: {s}"));
         if size.is_none() || trim_ends(a, b, kerf, size, outline).2 {
             why("it stops inside the panel".into());
@@ -557,7 +560,7 @@ impl Cuts<'_> {
                 // a straight groove that runs edge to edge: sawn, when a saw is named and fits
                 Some((a, b, width))
                     if self.saw_groove(name, a, b, width, depth, through, size, &edge, place,
-                                       pt(&op["center"]).unwrap_or([0.0, 0.0]), others) => {}
+                                       pt(&op["center"]).unwrap_or([0.0, 0.0]), others, panel["kerf"].is_object()) => {}
                 // a rabbet or a shoulder: the main router, hanging over the panel's edge
                 Some((a, b, width)) if !through && over_edge(a, b, width, dia, size, &edge).is_some() => {
                     let Some((a, b, width, both)) = over_edge(a, b, width, dia, size, &edge) else { continue };
@@ -578,7 +581,9 @@ impl Cuts<'_> {
                     None => self.skipped.push(format!(
                         "NOT CUT  {name}: groove {} wide at {} is narrower than every router named \
                          (main {}{}): name one in Groove routers",
-                        num(width), fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0]))), num(dia),
+                        num(width),
+                        if panel["kerf"].is_object() { KERFS.to_string() } else { fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0]))) },
+                        num(dia),
                         self.opts.groove_tools.iter().map(|(n, d)| format!(", {n} {}", num(*d))).collect::<String>()
                     )),
                     Some((gtool, gdia)) => {
@@ -675,7 +680,10 @@ impl Cuts<'_> {
 
     /// What was left out, then each bore diameter drilled with another bit.
     fn report(self) -> Vec<String> {
+        // a line that is the same for every kerf of a part is said once
+        let mut said = std::collections::HashSet::new();
         let mut out = self.skipped;
+        out.retain(|l| !l.contains(KERFS) || said.insert(l.clone()));
         let mut seen: Vec<(f64, f64)> = Vec::new();
         for m in self.mapped {
             if !seen.iter().any(|s| (s.0 - m.0).abs() < 0.001 && (s.1 - m.1).abs() < 0.001) {

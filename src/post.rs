@@ -264,6 +264,15 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     }
     // what each panel's own lay-flat said, once, whatever the layout
     for panel in &panels {
+        let k = &panel["kerf"];
+        if k.is_object() {
+            let n = |key: &str| num_short(k[key].as_f64().unwrap_or(0.0));
+            let _ = writeln!(
+                report,
+                "KERF BEND  {}: {} kerfs {} wide, {} deep ({} left), {} apart, in the inside face; bend to radius {} (outside) through {} degrees",
+                panel["name"].as_str().unwrap_or("?"), k["count"], n("width"), n("depth"), n("left"), n("pitch"), n("radius"), n("angle")
+            );
+        }
         let w = warnings_of(panel);
         if !w.is_empty() {
             let _ = writeln!(report, "{}:", panel["name"].as_str().unwrap_or("?"));
