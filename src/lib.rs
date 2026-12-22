@@ -1,4 +1,4 @@
-//! Layflat-nest: lays woodwork panels flat and nests them on sheets. The modules are plain Rust
+//! Cutwork: lays woodwork panels flat and nests them on sheets. The modules are plain Rust
 //! over app commands, so `cargo test` covers them; only `guest` touches the wasm bindings.
 
 pub mod cix;
@@ -381,7 +381,7 @@ fn flip_for_pick(up: [f64; 3], normal: [f64; 3], turn: Option<&role::Turn>) -> O
 /// face (long side along x), then its drill holes and pockets, in mm. A body whose mesh cannot
 /// be read, or is too big for the app to give, is listed under `failed`, the rest still come.
 /// A free-form body too detailed for the tolerance asked is meshed coarser, with a warning.
-fn layflat(params: &Value, run: Run) -> Result<Value, String> {
+fn flatten(params: &Value, run: Run) -> Result<Value, String> {
     let mut keep = panel_names(params["match"].as_str().unwrap_or_default(), run)?;
     let tolerance = params["tolerance"].as_f64().unwrap_or(0.05);
     let face_up = params["face_up"].as_str().unwrap_or("auto");
@@ -780,7 +780,7 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
 pub fn execute(entry: &str, params: &Value, run: Run) -> Result<Value, String> {
     match entry {
         "panels" => panels(params, run),
-        "layflat" => layflat(params, run),
+        "flatten" => flatten(params, run),
         "nest" => nest::entry(params, run),
         "nest-model" => model::entry(params, run),
         "section" => section::entry(params, run),
@@ -938,7 +938,7 @@ mod tests {
     }
 
     #[test]
-    fn layflat_lays_each_panel_flat_and_reports_a_bad_mesh() {
+    fn flatten_lays_each_panel_flat_and_reports_a_bad_mesh() {
         let mut run = |command: &str, args: Value| match command {
             "inspect.measure" if args["names_only"] == true => {
                 Ok(json!({"bodies": [{"name": "Side"}, {"name": "Broken"}, {"name": "HW hinge"}]}))
@@ -949,7 +949,7 @@ mod tests {
                 "triangles": [[0,2,1],[0,3,2],[4,5,6],[4,6,7]]})),
             _ => Ok(json!({"positions": [], "triangles": []})),
         };
-        let out = execute("layflat", &json!({"match": ""}), &mut run).unwrap();
+        let out = execute("flatten", &json!({"match": ""}), &mut run).unwrap();
         assert_eq!(out["count"], 1);
         assert_eq!(out["panels"][0]["size"], json!([600.0, 300.0]));
         assert_eq!(out["panels"][0]["material"], "3/4 ACX Plywood");
@@ -978,7 +978,7 @@ mod tests {
                 "triangles": [[0,1,5],[0,5,4],[1,2,6],[1,6,5],[2,3,7],[2,7,6],[3,0,4],[3,4,7],
                               [0,3,2],[0,2,1],[4,5,6],[4,6,7]]})),
         };
-        let out = execute("layflat", &json!({"match": "Side"}), &mut run).unwrap();
+        let out = execute("flatten", &json!({"match": "Side"}), &mut run).unwrap();
         let side = &out["panels"][0];
         assert_eq!(side["grain"], "x");
         assert_eq!(side["no_turn"], true);
@@ -1180,7 +1180,7 @@ mod tests {
     #[test]
     fn a_claddings_panels_lay_flat_with_their_grain_up_the_wall() {
         let mut sent = Vec::new();
-        let out = execute("layflat", &json!({"match": ""}), &mut cladding(&mut sent, "Walnut veneer MDF")).unwrap();
+        let out = execute("flatten", &json!({"match": ""}), &mut cladding(&mut sent, "Walnut veneer MDF")).unwrap();
         let by = |n: &str| out["panels"].as_array().unwrap().iter().find(|p| p["name"] == n).cloned().unwrap_or(Value::Null);
         let names: Vec<&str> = out["panels"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["Cladding 1 Backer", "Cladding 1 Panel", "Cladding 1 Panel (2)", "Odd Rail"]);
@@ -1211,7 +1211,7 @@ mod tests {
     #[test]
     fn a_panel_wider_than_tall_keeps_its_grain_up_the_wall() {
         let mut sent = Vec::new();
-        let out = execute("layflat", &json!({"match": "Backer"}), &mut cladding(&mut sent, "")).unwrap();
+        let out = execute("flatten", &json!({"match": "Backer"}), &mut cladding(&mut sent, "")).unwrap();
         // the backer, 1200 x 2400: along its longest side (up the wall too here)
         assert_eq!(out["panels"][0]["grain"], "x");
         assert!(out["notes"][0].as_str().unwrap().starts_with("Cladding 1: its parts have no material"));
@@ -1256,7 +1256,7 @@ mod tests {
     #[test]
     fn a_cabinet_pasted_twice_lays_flat_as_two_cabinets() {
         let mut sent = Vec::new();
-        let out = execute("layflat", &json!({"match": "Side"}), &mut two_cabinets(&mut sent, false)).unwrap();
+        let out = execute("flatten", &json!({"match": "Side"}), &mut two_cabinets(&mut sent, false)).unwrap();
         assert!(!a_command_would_fail(&sent), "{sent:?}");
         // one mesh for both placings of the side
         assert_eq!(sent.iter().filter(|(c, _)| c == "model.mesh").count(), 1);
@@ -1277,7 +1277,7 @@ mod tests {
     #[test]
     fn a_cabinet_pasted_turned_half_round_is_banded_on_its_own_front() {
         let mut sent = Vec::new();
-        let out = execute("layflat", &json!({"match": "Side"}), &mut two_cabinets(&mut sent, true)).unwrap();
+        let out = execute("flatten", &json!({"match": "Side"}), &mut two_cabinets(&mut sent, true)).unwrap();
         assert!(!a_command_would_fail(&sent), "{sent:?}");
         let (first, copy) = (&out["panels"][0], &out["panels"][1]);
         assert_eq!(copy["name"], "Base Side L (Base:2)");
@@ -1292,7 +1292,7 @@ mod tests {
         let mut sent = Vec::new();
         let pick = |body: &str| json!({"type": "face", "body": body, "index": 1});
         let params = json!({"match": "Side", "up_faces": [pick("Base Side L"), pick("Base Side L (Base:2)")]});
-        let out = execute("layflat", &params, &mut two_cabinets(&mut sent, true)).unwrap();
+        let out = execute("flatten", &params, &mut two_cabinets(&mut sent, true)).unwrap();
         assert!(!a_command_would_fail(&sent), "{sent:?}");
         let (first, copy) = (&out["panels"][0], &out["panels"][1]);
         assert_eq!((first["up_picked"].clone(), copy["up_picked"].clone()), (json!(true), json!(true)));
@@ -1564,7 +1564,7 @@ mod tests {
     fn a_picked_face_lies_up() {
         let pick = |index: i64| json!({"up_faces": [{"type": "face", "body": "Side", "index": index, "point": [1, 1, 0]}]});
         // the underside picked: the board turns over; the unpicked one keeps Face up
-        let out = execute("layflat", &pick(4), &mut board_with_face([0.0, 0.0, -1.0])).unwrap();
+        let out = execute("flatten", &pick(4), &mut board_with_face([0.0, 0.0, -1.0])).unwrap();
         let side = out["panels"].as_array().unwrap().iter().find(|p| p["name"] == "Side").unwrap();
         let top = out["panels"].as_array().unwrap().iter().find(|p| p["name"] == "Top").unwrap();
         assert_eq!((side["flipped"].clone(), side["up_picked"].clone()), (json!(true), json!(true)));
@@ -1572,15 +1572,15 @@ mod tests {
         // the top face picked, even with Face up `back`
         let mut params = pick(4);
         params["face_up"] = json!("back");
-        let out = execute("layflat", &params, &mut board_with_face([0.0, 0.0, 1.0])).unwrap();
+        let out = execute("flatten", &params, &mut board_with_face([0.0, 0.0, 1.0])).unwrap();
         let side = out["panels"].as_array().unwrap().iter().find(|p| p["name"] == "Side").unwrap();
         assert_eq!(side["flipped"], false);
         // an edge, or a curved face: Face up decides, with a warning
-        let out = execute("layflat", &pick(4), &mut board_with_face([1.0, 0.0, 0.0])).unwrap();
+        let out = execute("flatten", &pick(4), &mut board_with_face([1.0, 0.0, 0.0])).unwrap();
         let side = &out["panels"][0];
         assert_eq!(side["up_picked"], false);
         assert!(side["warnings"].to_string().contains("is an edge"));
-        let out = execute("layflat", &pick(3), &mut board_with_face([0.0, 0.0, 1.0])).unwrap();
+        let out = execute("flatten", &pick(3), &mut board_with_face([0.0, 0.0, 1.0])).unwrap();
         assert!(out["panels"][0]["warnings"].to_string().contains("not flat"));
     }
 
@@ -1726,7 +1726,7 @@ mod tests {
     #[test]
     fn slablabs_slices_are_cut_and_its_source_copies_and_old_output_are_not() {
         let mut run = slab_design();
-        let out = execute("layflat", &json!({"spacing": 3.175}), &mut run).unwrap();
+        let out = execute("flatten", &json!({"spacing": 3.175}), &mut run).unwrap();
         let names: Vec<&str> = out["panels"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
         assert_eq!(names, vec!["A-1", "B-1", "Shelf"], "{out}");
         let left: Vec<&str> = out["left_out"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap()).collect();
@@ -1779,11 +1779,11 @@ mod tests {
 
 #[cfg(all(target_arch = "wasm32", feature = "guest"))]
 mod guest {
-    wit_bindgen::generate!({ path: "wit", world: "layflat-nest" });
+    wit_bindgen::generate!({ path: "wit", world: "cutwork" });
 
     use craft::plugin::types::{FieldFailure, PluginError};
 
-    struct LayflatNest;
+    struct Cutwork;
 
     /// The folder `cix` writes to: its name in the manifest's `runtime.permissions.files`.
     const OUTPUT: &str = "output";
@@ -1800,7 +1800,7 @@ mod guest {
         serde_json::from_str(&reply).map_err(|e| format!("{command}: bad reply: {e}"))
     }
 
-    impl exports::craft::plugin::entry::Guest for LayflatNest {
+    impl exports::craft::plugin::entry::Guest for Cutwork {
         fn execute(entry: String, params: String) -> Result<String, PluginError> {
             let params = serde_json::from_str(&params).map_err(|e| invalid(e.to_string()))?;
             let result = if entry == "cix" {
@@ -1818,5 +1818,5 @@ mod guest {
         }
     }
 
-    export!(LayflatNest);
+    export!(Cutwork);
 }

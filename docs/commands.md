@@ -1,0 +1,130 @@
+# Commands and settings
+
+Every field on every form, with its default.
+
+All sizes are in mm unless the input says otherwise. Sheet sizes default to 4 × 8 ft and tool names default to empty: set them to your own stock and your machine's tool table.
+
+**Section body** (`section`)
+- `sketch`: the sketch holding the cut lines, by name. Empty uses the sketch being edited. Each chain of joined lines, arcs or splines cuts right through every body it is drawn over. Construction lines are left out.
+- `match`: only cut bodies whose name contains this text.
+- `extend` (**Extend lines**), default off: continue each line past its ends so a line that stops short still cuts right across.
+
+The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`, ...) and keep its material. Off by default, a line must reach the edge of a piece (or a line that has already cut it); one that stops short cuts nothing and is reported.
+
+**List panels** (`panels`)
+- `match`: only bodies whose name contains this text. Empty lists every body.
+
+**Flatten panels** (`flatten`)
+- `match`: as above.
+- `tolerance`, default 0.05: how closely curved edges and round holes are followed.
+- `face_up`, default `auto`. `auto` puts the face with most of the drilling up, `ref` forces the larger face up, and `back` the other one.
+- `up_faces` (**Faces up**), optional: click the face that should lie up, one per board. A picked board ignores `face_up`.
+
+**Nest panels on sheets** (`nest`): the Flatten inputs, plus
+- `sheet_length`, default 2438.4 (8 ft): the sheet's side along its grain.
+- `sheet_width`, default 1219.2 (4 ft).
+- `margin`, default 10: kept clear at every edge.
+- `spacing`, default 12.7: the gap between parts. Use your router's diameter or more: **Write machine files** refuses less.
+- `rotate`, default on: parts with no locked grain may turn 90°.
+- `true_shape`, default on: also nest groups with shaped parts by their outlines. Off nests every part by its box.
+- `cut_by` (**Cut sheets by**), default `router`: `saw` lays the sheets out as rip-cut patterns for a beam saw instead (see [Beam saw](beam-saw.md)), with `kerf`, `saw_levels` and `first_cut`.
+- `kerf_bend` (**Kerf bent parts**), default off, on **Flatten panels** too: lay bent parts flat with kerfs to bend them by (see [Kerf bending](kerf-bending.md)).
+
+**Nest parts onto sheets in the model** (`nest-model`): the nest inputs, plus
+- `gap`, default 300: the distance between the model and the first sheet, and between sheets.
+
+The command refuses to run while an earlier nest is still in the design: delete the `NEST` bodies and sketches first. One run can send at most 256 app commands; each sheet takes 4 and each part 1.
+
+**Write machine files** (`cix`): the nest inputs, plus the fields below. The form groups them into sections (Output, Parts, Sheet, Cutting, Kerf bending, Tools, Pecking and passes, G-code, Paperwork, Details); the less used ones start closed, and fields that don't apply to the chosen post or cut are hidden.
+
+*Output*
+- `post`, default `gcode`: what the files are for. `gcode` writes plain G-code for your router (see [G-code](gcode.md)); `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist (see [Biesse CIX](biesse-cix.md)); `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way.
+- `layout`, default `sheets`: `sheets` writes one program per nested sheet with every outline cut; `panels` writes one per panel, cut to size, for a machine that nests on its own.
+- `job`, default empty: the job name. It leads every file name and is printed on the paperwork.
+- `zip`, default off: write one zip instead of separate files.
+
+*Tools*
+- `router_dia`, default 12.7: the main router's diameter.
+- `router_tool`, default empty: the main router's name in your machine's tool table (CIX `TNM`). Empty leaves it out.
+- `groove_tools`, default empty: smaller routers for grooves, as `NAME:DIA` (for example `T6:6.35`), comma separated. A groove narrower than the main router and every named one is left out and listed as `NOT CUT`.
+- `v_tool`, `v_angle` (90), `v_extra` (0.3): the V-bit for mitred ends, its included angle, and how far its tip goes below the board. Empty `v_tool` writes no V cuts.
+- `saw_tool`, `saw_kerf` (4), `saw_dia` (120): a saw blade for edge-to-edge grooves (Biesse CIX post only). Empty routes every groove.
+- `bore_map`, default empty: bore diameters drilled with another bit, as `MODEL=MACHINE` (for example `7=8` drills 7 mm holes with an 8 mm bit). Empty drills every hole as drawn.
+- `tooling_file`, `use_tooling_file`, `save_tooling`: keep your tools in a file in the output folder (see [Tooling file](#tooling-file)).
+
+*Pecking and passes*
+- `pass_depth` (**Router depth per pass**), default 0: how deep each router pass goes. Deeper cuts step down in even passes. 0 leaves it to the post: G-code uses `gcode_pass_depth`, the Biesse CIX post cuts the full depth in one pass.
+- `peck_depth` (**Drill peck depth**), default 0: how deep each drill peck goes before the drill comes up to clear chips. 0 leaves it to the post: G-code pecks at the pass depth (at most twice the drill), the Biesse CIX post bores in one plunge.
+- `onion_skin` (**Onion skin**), default 0 (off): leave this many mm uncut at the bottom of through cuts, so a thin skin holds each part (and the waste of a cut-out) on the spoilboard while the rest of the sheet is cut. 0.3 to 0.8 mm is usual. A path with a skin gets no tabs: the skin does their job.
+- `onion_skin_on` (**Onion skin on**), default `both`: `both` outlines and cut-outs, `outlines` only, or `cutouts` only.
+- `onion_skin_under` (**Onion skin only on parts under (m²)**), default 0: leave the skin only on parts smaller than this (their outline's area; 0.1 m² is about 1 sq ft), the ones vacuum holds worst. Larger parts are cut through (with tabs, on G-code). 0 is every part.
+- `onion_skin_cleanup` (**Cut the skin away at the end**), default off: after every part on the sheet is cut, one more pass at full depth round each skinned path, cut-outs first, cuts the skin away. Off, break the parts out and trim the skin with a flush-trim bit or a knife.
+- `onion_skin_cleanup_feed` (**Cleanup pass feed (%)**), default 50: the cleanup pass's feed as a share of the cutting feed (G-code only).
+
+A skin no thinner than the board is ignored for that part, which is cut through and listed in `report.txt`.
+
+*Paperwork*
+- `paperwork`, default on: also write `nest_sheets.html` and `labels.html`. Open them in a browser to print.
+- `units`, default `in`: units for the paperwork, `in` (to 1/32) or `mm`. The programs are always in mm, unless G-code is set to inch.
+- `label_width`, `label_height`, default 2 × 2 in.
+
+## Which bodies are cut
+
+Some bodies are never boards for the router, so they are always left out: Woodwork's hardware (hinges and slides `HW ...`, joint fasteners `... fastener`, shelf clips `... clip`, pilaster strips `... pilaster front (684 mm)`), aluminium door bars (`... alu stile L`), glass (`... glass`), legs and casters (`... Leg 1`, `... Caster 1`), face frame parts (`... Face frame ...`, which are solid wood for the saw), their copies (`... clip (2)`), and the plugin's own nest copies (`NEST ...`). The names follow Woodwork 0.8.0 and its branches that `src/woodwork.rs` names.
+
+A cabinet pasted with **Paste (Instance)** works like any other. Each placing's boards are parts of their own, under the names SolidCraft gives them (`Base Side L (Base:2)`), with their own grain and banding, and their labels name the cabinet `Base (Base:2)`. Section body leaves a second placing's bodies uncut and says so.
+
+## How it nests and cuts
+
+1. **Flatten.** Each board is laid with its long side along x. By default the face with most of the drilling goes up, and a mitred board's show face goes down for the V-bit. Bores, grooves, pockets, countersinks, cut-outs and mitred ends are read from the board's own shape, and so are cuts that run out of an edge: grooves and dadoes end to end, rabbets, and the shoulders of tongues and tenons (which count in the part's size).
+2. **Nest.** Boards are grouped by material and thickness. Plain rectangles are nested by their boxes. A group with a shaped or curved part is also nested by true shape, and the layout with fewer sheets is kept. Grain is kept along the sheet's length. For a beam saw, the same boards can be laid out as rip-cut patterns instead (see [Beam saw](beam-saw.md)).
+3. **See the nest.** Each sheet is drawn as a sketch below the model, labelled with its number, material and thickness, and a copy of each part lies on it, face up as it will be cut. The original bodies don't move.
+4. **Write files.** One program per sheet (G-code, or CIX with a worklist that loads them in order), printable nest sheets and labels, and a `report.txt` of everything that was left out or could not be written.
+
+The plugin tries to fail safe rather than cut something wrong:
+
+- A groove narrower than the main router is cut with a smaller named router, in side-by-side passes. A groove narrower than every named router is left out as `NOT CUT`, and the review shows it before any file is written. A groove is never cut wider than drawn.
+- A rabbet or shoulder narrower than the main router is cut with the router hanging over the part's edge, by no more than the part spacing.
+- A cut it can't read (a groove or slot in an edge, a biscuit slot, a moulded edge), and a groove or rabbet left on the underside, is a warning in the review.
+- Countersinks are not routed. The hole under one is drilled and the countersink is listed in the report.
+- Mitred ends get a V-bit pass, before the outlines, only when a V tool is named and the cut would not reach a neighbouring part. Otherwise the end is routed square and listed.
+- With the Biesse CIX post and a saw blade named, a straight top-face groove that runs edge to edge is sawn (a `GEO` line and a `CUT_GEO` per pass, passes side by side when it is wider than the kerf). Stopped grooves, grooves narrower than the kerf or wider than four kerfs, cuts deeper than 0.35 of the blade, and cuts whose run-out would reach a neighbouring part are routed, and the reason is listed. Not yet cut on a machine: check saw cuts in bSolid first.
+- Anything it can't place or can't write is listed in `report.txt`.
+
+## Part spacing
+
+Outlines are routed outside the line, so parts on a sheet must be at least the router's diameter apart. When the files are nested sheets (the default) and the post writes programs, the run refuses a `spacing` narrower than the router, whether its size came from the form or the tooling file, and writes nothing: each outline would cut into the part beside it. Equal is fine: neighbouring parts then share one cut. `report.txt` lists the spacing under the tooling. With `post` `none` the run goes ahead and `report.txt` says the spacing is narrower than the router.
+
+It is an `edit` command only because SolidCraft does not let read-only commands write files. It changes nothing in the design. It runs as a job, so its form shows no preview: SolidCraft previews an edit command on a copy of the design without the folder access, so any preview of it would fail on its first file.
+
+## Review before writing
+
+**Write machine files** reviews the job before it writes anything (**Nest panels on sheets** shows the same review in its result):
+
+- **Critical** problems stop the run and nothing is written, whatever else is set: a part on no sheet (too big for it), or a slot narrower than the router.
+- **Warnings** stop it too until you enter their **Review code**: a part that could not be laid flat, a cut that was left out, a slot that will not seat. The error lists them with a six-character code. Read them, type the code into **Review code** and write again. The code stands for that exact list, so when the job changes it asks again.
+- **Notes** (bent parts left out because **Kerf bent parts** is off, cladding strips, a whole sheet used as it comes) are only reported.
+
+`review` (**Review**), default `acknowledge`; `critical_only` writes warnings into `report.txt` without stopping. `report.txt` opens with the review either way.
+
+## Sheet sizing
+
+`sheet_sizing` (**Sheet sizing**), default `fixed`: the sheet is cut as given, and a part too big for it is left off (a critical problem for **Write machine files**). `automatic` takes the length and width as minimums: a part that may turn is turned first, then the sheet grows just enough to fit the largest part. The result's `sheet` gives `requested` and the size used.
+
+## Tooling file
+
+`tooling_file`, default `tooling.json`, names the file. Type your tools into the form once and run with **Save tooling** on, or write the file yourself, then turn on **Use tooling file** to cut with it. Every key is optional; a missing one keeps the form's value. Sizes are in mm.
+
+```json
+{
+  "router":   {"name": "R12", "dia": 12.7},
+  "grooves":  [{"name": "R6", "dia": 6.35}],
+  "v_bit":    {"name": "V90", "angle": 90, "below": 0.3},
+  "saw":      {"name": "SAW", "kerf": 4.0, "dia": 120},
+  "bore_map": [{"model": 7, "machine": 8}],
+  "steps":    {"pass_depth": 6, "peck_depth": 10},
+  "onion_skin": {"thickness": 0.5, "on": "both", "under_area": 0, "cleanup": true, "cleanup_feed": 50}
+}
+```
+
+`report.txt` says which tooling each run used, and the part spacing. The output folder is asked for with read access as well as write so the plugin can read this file. It is read only with **Use tooling file** on: SolidCraft stops the whole run, preview included, on a read the folder's access doesn't allow, so an install that granted write only still works with the tools on the form.

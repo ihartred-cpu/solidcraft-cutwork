@@ -1,4 +1,4 @@
-//! What layflat knows of the Millwork Surfaces plugin's claddings (plugin id `surfaces`), in one
+//! What Cutwork knows of the Millwork Surfaces plugin's claddings (plugin id `surfaces`), in one
 //! place, as `woodwork.rs` is for Woodwork's cabinets.
 //!
 //! A cladding is a component (`Cladding 1`, or the name given in Clad surface) whose metadata

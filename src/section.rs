@@ -1,5 +1,5 @@
-//! Section lines: cut solid bodies into sheet parts along lines drawn in a sketch, as Pytha's
-//! section lines do, so a block drawn as a worktop or carcass becomes boards to lay flat and nest.
+//! Cut lines: cut solid bodies into sheet parts along lines drawn in a
+//! sketch, so a block drawn as a worktop or carcass becomes boards to lay flat and nest.
 //!
 //! Each chain of joined sketch curves (lines, arcs, splines; construction curves left out) cuts
 //! through every body it is drawn over, with SolidCraft's own Split Body (`solid.split_body`).
@@ -8,7 +8,7 @@
 //! was drawn also cuts pieces it was never drawn over. The pieces are renamed after the body they came from,
 //! `Worktop 1`, `Worktop 2`..., in order along the sketch's x then y, keep its material (Split
 //! Body keeps it), and each is checked to be one even thickness. They are then ordinary panels to
-//! `layflat` and `nest`.
+//! `flatten` and `nest`.
 //!
 //! SolidCraft cancels the whole run when any command a plugin calls fails, so a split is only
 //! asked for where it will go through: each piece's mesh is projected onto the sketch, and a
@@ -311,14 +311,14 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
     };
     let sketch = run("sketch.inspect", ask).map_err(|e| {
         if wanted.is_empty() {
-            format!("Name the sketch with the section lines, or open it for editing first ({e})")
+            format!("Name the sketch with the cut lines, or open it for editing first ({e})")
         } else {
             format!("No sketch `{wanted}`: {e}")
         }
     })?;
     let sketch_id = sketch["id"].as_i64().ok_or("the sketch has no id")?;
     let sketch_name = sketch["name"].as_str().unwrap_or(wanted).to_string();
-    let plane = Plane::of(&sketch).ok_or("the sketch has no plane: section lines need a flat sketch")?;
+    let plane = Plane::of(&sketch).ok_or("the sketch has no plane: cut lines need a flat sketch")?;
     let curves: Vec<Curve> = sketch["curves"].as_array().into_iter().flatten().filter_map(curve_of).collect();
     if curves.is_empty() {
         return Err(format!("Sketch `{sketch_name}` has no lines to cut along (construction lines are left out)"));
@@ -620,7 +620,7 @@ mod tests {
     fn a_spline_is_read_from_its_fit_points() {
         let s = json!({"id": "s1", "type": "spline", "construction": false, "points": ["p1", "p2", "p3"],
             "points_at": [[230.0, -170.0], [280.0, 0.0], [220.0, 170.0]]});
-        let c = curve_of(&s).expect("a spline is a section line");
+        let c = curve_of(&s).expect("a spline is a cut line");
         assert_eq!(c.ends[0], ("p1".to_string(), [230.0, -170.0]));
         assert_eq!(c.ends[1], ("p3".to_string(), [220.0, 170.0]));
         assert!(c.samples.iter().any(|p| p[0] == 280.0 && p[1] == 0.0));

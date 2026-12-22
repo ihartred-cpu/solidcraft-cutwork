@@ -1,4 +1,4 @@
-//! The nest drawn in the design, as PYTHA does it: each sheet an outline on the XY plane with
+//! The nest drawn in the design: each sheet an outline on the XY plane with
 //! its material written over it, and a copy of each part laid flat on it where the nest put it.
 //! The parts are copies (`solid.move` with `copy`), named `NEST S01 <part>`; the originals stay
 //! where they are. Laid out below the model, one sheet under another. A copy is made from the
@@ -8,7 +8,7 @@
 use crate::{cix, geom, nest, Run};
 use serde_json::{json, Value};
 
-/// What every body and sketch this makes is named with first. Lay flat and nest leave such
+/// What every body and sketch this makes is named with first. Flatten and nest leave such
 /// bodies out, so the copies never nest again.
 pub const PREFIX: &str = "NEST ";
 

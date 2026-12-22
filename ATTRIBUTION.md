@@ -4,7 +4,8 @@ Every non-code file shipped in the plugin package.
 
 | File | Author | Source | Licence |
 |---|---|---|---|
-| icons/layflat.svg | ihartred-cpu | this repository | MIT |
+| icons/cutwork.svg | ihartred-cpu | this repository | MIT |
+| icons/flatten.svg | ihartred-cpu | this repository | MIT |
 | icons/section.svg | ihartred-cpu | this repository | MIT |
 | icons/panels.svg | ihartred-cpu | this repository | MIT |
 | icons/nest.svg | ihartred-cpu | this repository | MIT |

@@ -381,8 +381,8 @@ world command-dialog-plugin {
     export dialog-provider;
 }
 
-// Layflat-nest's world: commands, log, progress, file writes and clock; one entry export.
-world layflat-nest {
+// Cutwork's world: commands, log, progress, file writes and clock; one entry export.
+world cutwork {
     import commands;
     import log;
     import control;

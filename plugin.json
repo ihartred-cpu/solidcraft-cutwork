@@ -1,27 +1,27 @@
 {
-  "id": "layflat-nest",
-  "name": "Layflat Nest",
-  "version": "0.7.2",
-  "description": "Lays panels flat and nests them on sheets, for G-code or, with the built-in post, Biesse CIX.",
+  "id": "cutwork",
+  "name": "Cutwork",
+  "version": "0.8.0",
+  "description": "Turns a cabinet model into cut sheets: flat parts, nested sheets, G-code or Biesse CIX, nest sheets and labels.",
   "capabilities": [
     "commands@0.2"
   ],
   "runtime": {
     "ribbon_groups": [
       {
-        "label": "Layflat",
-        "icon": "icons/layflat.svg",
+        "label": "Cutwork",
+        "icon": "icons/cutwork.svg",
         "entries": [
           "section",
           "panels",
-          "layflat",
+          "flatten",
           "nest",
           "nest-model",
           "cix"
         ]
       }
     ],
-    "module": "layflat-nest.wasm",
+    "module": "cutwork.wasm",
     "entries": [
       {
         "name": "section",
@@ -40,7 +40,7 @@
             "sketch": {
               "type": "string",
               "title": "Sketch",
-              "description": "The sketch with the section lines, by name. Empty uses the sketch being edited. Each chain of joined lines cuts right through every body it is drawn over; construction lines are left out.",
+              "description": "The sketch with the cut lines, by name. Empty uses the sketch being edited. Each chain of joined lines cuts right through every body it is drawn over; construction lines are left out.",
               "default": ""
             },
             "match": {
@@ -82,16 +82,16 @@
         }
       },
       {
-        "name": "layflat",
+        "name": "flatten",
         "effect": "read",
         "slots": [
           {
             "kind": "menu",
-            "name": "Lay panels flat"
+            "name": "Flatten panels"
           }
         ],
         "input_schema": {
-          "x-solidcraft-icon": "icons/layflat.svg",
+          "x-solidcraft-icon": "icons/flatten.svg",
           "x-solidcraft-field-order": "declared",
           "x-solidcraft-sections": "collapsible",
           "type": "object",
@@ -100,7 +100,7 @@
             "match": {
               "type": "string",
               "title": "Name contains",
-              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
+              "description": "Only panels whose name contains this text. Empty uses every panel.",
               "default": "",
               "x-solidcraft-section": "Parts"
             },
@@ -225,7 +225,7 @@
             "match": {
               "type": "string",
               "title": "Name contains",
-              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
+              "description": "Only panels whose name contains this text. Empty uses every panel.",
               "default": "",
               "x-solidcraft-section": "Parts"
             },
@@ -461,7 +461,7 @@
             "match": {
               "type": "string",
               "title": "Name contains",
-              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
+              "description": "Only panels whose name contains this text. Empty uses every panel.",
               "default": "",
               "x-solidcraft-section": "Parts"
             },
@@ -797,7 +797,7 @@
             "match": {
               "type": "string",
               "title": "Name contains",
-              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
+              "description": "Only panels whose name contains this text. Empty uses every panel.",
               "default": "",
               "x-solidcraft-section": "Parts"
             },

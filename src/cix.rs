@@ -1,5 +1,5 @@
 //! Biesse CIX (CID3 REL=5.0) files from laid-flat panels, for the CIX exporter plugin
-//! (`cix-export/`). Plain Rust over layflat's JSON, so `cargo test` covers it.
+//! (`cix-export/`). Plain Rust over flatten's JSON, so `cargo test` covers it.
 //!
 //! Written to match CIX files that have cut parts on the shop's Rover (the `TESTOUT_0nN.cix`
 //! samples, 2026-12-18):
@@ -24,7 +24,7 @@
 //!
 //! Edge (horizontal) bores and cuts on the underside are left out and listed, not written.
 //!
-//! Panel coordinates are layflat's: x along the long side, y across, origin at the box corner,
+//! Panel coordinates are flatten's: x along the long side, y across, origin at the box corner,
 //! z from the top face down. A `flipped` panel already has its back face up. On a sheet, a part's
 //! points go through `nest::to_sheet` with the placement `nest` made.
 
@@ -869,7 +869,7 @@ pub(crate) fn narrow_groove(p: &[P2]) -> Option<(P2, P2, f64)> {
     }
 }
 
-/// One laid panel (an element of layflat's `panels`) as a CIX file of its own: the panel cut to
+/// One laid panel (an element of flatten's `panels`) as a CIX file of its own: the panel cut to
 /// size, its top-face cuts, and its outline routed only when it is not a plain rectangle.
 /// Returns the file and what it left out.
 pub fn panel_cix(panel: &Value, opts: &Opts) -> (String, Vec<String>) {
@@ -893,7 +893,7 @@ pub fn panel_cix(panel: &Value, opts: &Opts) -> (String, Vec<String>) {
 
 /// One sheet of `nest`'s output (`material`, `thickness`, `parts`) as one CIX file, the sheet
 /// `size` long and wide: every part's inside cuts first, then the outlines, so no part comes loose
-/// early. `panels` are layflat's panels, found by name. A part naming no panel is an error.
+/// early. `panels` are flatten's panels, found by name. A part naming no panel is an error.
 pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Result<(String, Vec<String>), String> {
     let t = sheet["thickness"].as_f64().unwrap_or(0.0);
     let mut w = Writer::new(size[0], size[1], t, sheet["material"].as_str().unwrap_or(""));
@@ -985,7 +985,7 @@ impl crate::post::Post for BiesseCix {
     }
 
     fn notes(&self, tools: &Opts) -> String {
-        let mut report = String::from("Biesse CIX export (layflat-cix)\n\n");
+        let mut report = String::from("Biesse CIX export (cutwork-cix)\n\n");
         report.push_str(
             "Written like programs that have cut parts on the Rover (origin 5, corner 2, ramped routs).\n\
              Grooves and V cuts have not been cut on the machine yet: check those sheets in bSolid.\n\n",

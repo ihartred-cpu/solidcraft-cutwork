@@ -263,8 +263,8 @@ mod tests {
     }
 
     #[test]
-    fn a_slice_as_layflat_laid_it_live() {
-        // B-1 of the SlabLabs-style test design, as layflat 0.4.2 returned it (slots from the
+    fn a_slice_as_flatten_laid_it_live() {
+        // B-1 of the SlabLabs-style test design, as 0.4.2 returned it (slots from the
         // top edge at x 200, the outline starting mid-slot)
         let b1 = vec![
             [100.0, 96.9], [100.0, 103.1], [200.0, 103.1], [200.0, 146.9], [100.0, 146.9], [100.0, 153.1],

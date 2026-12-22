@@ -1,9 +1,9 @@
 [package]
 license = "MIT"
-name = "layflat-nest"
-version = "0.7.2"
+name = "cutwork"
+version = "0.8.0"
 edition = "2021"
-description = "SolidCraft plugin: lay panels flat and nest them on sheets for Biesse CIX"
+description = "SolidCraft plugin: cabinet panels flattened, nested on sheets and written as G-code or Biesse CIX"
 publish = false
 
 [lib]

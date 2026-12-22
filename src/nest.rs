@@ -279,18 +279,18 @@ fn area_of(part: &Part, outline: &[[f64; 2]]) -> f64 {
     }
 }
 
-/// Nests `layflat`'s output: its panels grouped by material and thickness, each group on its own
+/// Nests `flatten`'s output: its panels grouped by material and thickness, each group on its own
 /// sheets. A group with a shaped part is nested both by boxes and by true shape (when
 /// `true_shape`), and the better is kept. The laid panels come back too, so one run gives a CIX
 /// writer all it needs.
 #[cfg(test)]
-pub fn nest_layflat(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool) -> Value {
-    nest_layflat_by(laid, sheet, rotate, true_shape, None)
+pub fn nest_flat(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool) -> Value {
+    nest_flat_by(laid, sheet, rotate, true_shape, None)
 }
 
-/// `nest_layflat`, or with `saw` the rip-cut patterns a beam saw follows (`saw::nest`): every
+/// `nest_flat`, or with `saw` the rip-cut patterns a beam saw follows (`saw::nest`): every
 /// part by its box, each sheet with its cuts. A shaped part is cut to its box and warned of.
-pub fn nest_layflat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool, saw: Option<&crate::saw::Saw>) -> Value {
+pub fn nest_flat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool, saw: Option<&crate::saw::Saw>) -> Value {
     struct Group {
         material: Value,
         thickness: f64,
@@ -504,13 +504,13 @@ pub fn sheet_of(params: &Value) -> Result<Sheet, String> {
     Ok(sheet)
 }
 
-/// The `nest` entry: lays the panels flat as `layflat` does, then nests them, for the router or,
+/// The `nest` entry: lays the panels flat as `flatten` does, then nests them, for the router or,
 /// with `cut_by` `saw`, as rip-cut patterns for a beam saw.
 /// `sheet_sizing` `fixed` (the default) cuts the sheet as given; `automatic` grows it to fit the
 /// largest part (`grow`). Every nest carries its `review` (`review::review`).
 pub fn entry(params: &Value, run: crate::Run) -> Result<Value, String> {
     let asked = sheet_of(params)?;
-    let laid = crate::layflat(params, run)?;
+    let laid = crate::flatten(params, run)?;
     let rotate = params["rotate"].as_bool().unwrap_or(true);
     let automatic = match params["sheet_sizing"].as_str().unwrap_or("fixed") {
         "fixed" | "" => false,
@@ -528,7 +528,7 @@ pub fn entry(params: &Value, run: crate::Run) -> Result<Value, String> {
         s.length = sheet.length;
         s.width = sheet.width;
     }
-    let mut out = nest_layflat_by(&laid, &sheet, rotate, params["true_shape"].as_bool().unwrap_or(true), saw.as_ref());
+    let mut out = nest_flat_by(&laid, &sheet, rotate, params["true_shape"].as_bool().unwrap_or(true), saw.as_ref());
     out["sheet"]["sizing"] = json!(if automatic { "automatic" } else { "fixed" });
     if (sheet.length, sheet.width) != (asked.length, asked.width) {
         out["sheet"]["requested"] = json!([asked.length, asked.width]);
@@ -700,7 +700,7 @@ mod tests {
     }
 
     #[test]
-    fn layflat_output_is_grouped_by_material_and_thickness_and_grain_is_kept() {
+    fn flatten_output_is_grouped_by_material_and_thickness_and_grain_is_kept() {
         let sq = |l: f64, w: f64| json!([[0, 0], [l, 0], [l, w], [0, w]]);
         let laid = json!({"panels": [
             {"name": "Side", "material": "Oak", "thickness": 18.0, "outline": sq(700.0, 500.0),
@@ -710,7 +710,7 @@ mod tests {
             {"name": "Back", "material": "MDF", "thickness": 6.0, "outline": sq(700.0, 560.0),
              "size": [700, 560], "grain": null, "no_turn": false}
         ], "failed": []});
-        let out = nest_layflat(&laid, &SHEET, true, true);
+        let out = nest_flat(&laid, &SHEET, true, true);
         assert_eq!(out["count"], 2);
         assert_eq!(out["sheets"][0]["material"], "Oak");
         assert_eq!(out["sheets"][0]["parts"].as_array().unwrap().len(), 2);
@@ -757,11 +757,11 @@ mod tests {
             {"name": "T2", "material": "MDF", "thickness": 18.0, "outline": tri, "grain": null, "no_turn": false}
         ], "failed": []});
         let sheet = Sheet { length: 1030.0, width: 620.0, margin: 0.0, spacing: 12.0 };
-        let out = nest_layflat(&laid, &sheet, true, true);
+        let out = nest_flat(&laid, &sheet, true, true);
         assert_eq!(out["count"], 1);
         assert_eq!(out["true_shape_groups"], 1);
         assert!((out["sheets"][0]["used"].as_f64().unwrap() - 600_000.0 / (1030.0 * 620.0)).abs() < 1e-3);
-        let off = nest_layflat(&laid, &sheet, true, false);
+        let off = nest_flat(&laid, &sheet, true, false);
         assert_eq!(off["count"], 2);
         assert_eq!(off["true_shape_groups"], 0);
     }

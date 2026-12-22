@@ -1,12 +1,12 @@
 {
   "schema": 1,
-  "id": "layflat-nest",
-  "name": "Layflat Nest",
+  "id": "cutwork",
+  "name": "Cutwork",
   "kind": "plugin",
-  "version": "0.7.2",
+  "version": "0.8.0",
   "licence": "MIT",
   "min_app_version": "0.65.0",
-  "summary": "Lays Woodwork cabinet panels flat, nests them on sheets in the model and writes G-code, or Biesse CIX with a worklist through the built-in CIX post.",
+  "summary": "Turns a cabinet design into cut sheets: flattens the boards, nests them and writes G-code or Biesse CIX, with nest sheets and labels.",
   "description": "README.md",
   "category": "productivity",
   "tags": [
@@ -32,11 +32,11 @@
   ],
   "files": [
     {
-      "asset": "layflat-nest-0.7.2.zip",
+      "asset": "cutwork-0.8.0.zip",
       "role": "package"
     },
     {
-      "path": "docs/images/cabinets-to-sheets.png",
+      "path": "docs/images/hero.jpg",
       "role": "image"
     },
     {
@@ -73,10 +73,6 @@
     },
     {
       "path": "docs/images/saw-pattern.png",
-      "role": "image"
-    },
-    {
-      "path": "docs/images/ribbon.png",
       "role": "image"
     }
   ]

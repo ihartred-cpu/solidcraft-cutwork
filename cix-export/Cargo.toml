@@ -1,19 +1,19 @@
 [package]
-name = "layflat-cix"
-version = "0.7.2"
+name = "cutwork-cix"
+version = "0.8.0"
 edition = "2021"
-description = "SolidCraft exporter plugin: the layflat-nest panels and sheets as Biesse CIX files"
+description = "SolidCraft exporter plugin: the cutwork panels and sheets as Biesse CIX files"
 publish = false
 
 # Its own package, not a workspace member: SolidCraft takes one kind of entry per plugin, so the
-# exporter ships beside the layflat-nest command plugin and reuses its code.
+# exporter ships beside the cutwork command plugin and reuses its code.
 
 [lib]
 crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [dependencies]
-layflat-nest = { path = "..", default-features = false }
+cutwork = { path = "..", default-features = false }
 serde_json = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

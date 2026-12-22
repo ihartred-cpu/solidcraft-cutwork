@@ -128,7 +128,7 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     check_spacing(spacing, post, tools, source)?;
     let out = match layout {
         "sheets" => crate::nest::entry(options, run)?,
-        "panels" => crate::execute("layflat", options, run)?,
+        "panels" => crate::execute("flatten", options, run)?,
         other => return Err(format!("unknown layout `{other}`: sheets or panels")),
     };
     let panels = out["panels"].as_array().cloned().unwrap_or_default();
@@ -262,7 +262,7 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
             push(&mut files, &stem, text);
         }
     }
-    // what each panel's own lay-flat said, once, whatever the layout
+    // what each panel's own flattening said, once, whatever the layout
     for panel in &panels {
         let k = &panel["kerf"];
         if k.is_object() {

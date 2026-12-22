@@ -1,13 +1,13 @@
 {
-  "id": "layflat-cix",
-  "name": "Layflat CIX",
-  "version": "0.7.2",
+  "id": "cutwork-cix",
+  "name": "Cutwork CIX",
+  "version": "0.8.0",
   "description": "Exports the panels, laid flat and nested on sheets, as Biesse CIX files.",
   "capabilities": [
     "formats@0.2"
   ],
   "runtime": {
-    "module": "layflat-cix.wasm",
+    "module": "cutwork-cix.wasm",
     "commands": [
       "inspect.measure",
       "model.mesh",
@@ -71,7 +71,7 @@
             "match": {
               "type": "string",
               "title": "Name contains",
-              "description": "Only panels whose name contains this text. Empty lays every panel flat.",
+              "description": "Only panels whose name contains this text. Empty uses every panel.",
               "default": "",
               "x-solidcraft-section": "Parts"
             },
@@ -403,7 +403,7 @@
     "limits": {
       "fuel": 20000000000,
       "memory_mib": 128,
-      "deadline_ms": 120000
+      "deadline_ms": 30000
     }
   }
 }

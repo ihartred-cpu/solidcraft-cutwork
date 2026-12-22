@@ -205,7 +205,7 @@ mod tests {
     #[test]
     fn no_mesh_is_asked_that_the_app_would_refuse() {
         let mut asked = Vec::new();
-        let out = execute("layflat", &json!({"tolerance": 0.05}), &mut design(&mut asked)).unwrap();
+        let out = execute("flatten", &json!({"tolerance": 0.05}), &mut design(&mut asked)).unwrap();
         assert!(asked.iter().all(|a| a.2), "a mesh past the limit was asked: {asked:?}");
         assert_eq!(out["count"], 3, "{out}");
         let of = |name: &str| asked.iter().filter(|a| a.0 == name).map(|a| a.1).collect::<Vec<_>>();
@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(panel("Large")["size"], json!([600.0, 300.0]));
         // asked at 5 mm, a free-form body is meshed once
         let mut again = Vec::new();
-        execute("layflat", &json!({"tolerance": 5.0, "match": "Large"}), &mut design(&mut again)).unwrap();
+        execute("flatten", &json!({"tolerance": 5.0, "match": "Large"}), &mut design(&mut again)).unwrap();
         assert_eq!(again, [("Large".to_string(), 5.0, true)]);
     }
 
@@ -240,7 +240,7 @@ mod tests {
             }
             _ => Ok(json!({"components": []})),
         };
-        let out = execute("layflat", &json!({}), &mut run).unwrap();
+        let out = execute("flatten", &json!({}), &mut run).unwrap();
         assert_eq!(meshed, ["Lid"]);
         assert_eq!(out["failed"][0]["name"], "Scan");
         assert!(out["failed"][0]["reason"].as_str().unwrap().contains("Reduce Mesh"), "{out}");
@@ -260,8 +260,8 @@ mod tests {
                 _ => Ok(json!({"components": []})),
             }
         };
-        let e = execute("layflat", &json!({}), &mut fake("bspline_surface")).unwrap_err();
+        let e = execute("flatten", &json!({}), &mut fake("bspline_surface")).unwrap_err();
         assert!(e.contains("narrow it with Name contains"), "{e}");
-        assert_eq!(execute("layflat", &json!({}), &mut fake("plane")).unwrap()["count"], 130);
+        assert_eq!(execute("flatten", &json!({}), &mut fake("plane")).unwrap()["count"], 130);
     }
 }

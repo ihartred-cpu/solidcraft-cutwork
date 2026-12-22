@@ -1,4 +1,4 @@
-//! What layflat knows of the Woodwork plugin's body names, in one place: which of its bodies
+//! What Cutwork knows of the Woodwork plugin's body names, in one place: which of its bodies
 //! are not boards for the router, and a board's banded edges and grain axis by its part name.
 //! A Woodwork body is named `<cabinet> <part>`; these rules read the name only.
 //!

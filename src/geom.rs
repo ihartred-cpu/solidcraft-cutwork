@@ -886,7 +886,7 @@ fn floor_ops(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<Strin
             } else {
                     let c = at(ring);
                     warnings.push(format!(
-                        "the cut {} deep near ({}, {}) goes round a raised part of a shape layflat cannot clear: not cut",
+                        "the cut {} deep near ({}, {}) goes round a raised part of a shape Cutwork cannot clear: not cut",
                         round3(*d), c[0], c[1]
                     ));
             }
@@ -898,7 +898,7 @@ fn floor_ops(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<Strin
                 .collect();
             match floors::rectangles(&rings, &islands, &deeper) {
                 Some(list) => out.extend(list.into_iter().map(|[x0, y0, x1, y1]| pocket(vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]], d))),
-                None => warnings.push(format!("the cuts {} deep have too many corners for layflat to clear: NOT CUT", round3(d))),
+                None => warnings.push(format!("the cuts {} deep have too many corners for Cutwork to clear: NOT CUT", round3(d))),
             }
         }
     }
@@ -1886,11 +1886,11 @@ pub(crate) mod tests {
         assert!(laid.warnings[0].contains("in the edge") && laid.warnings[0].contains("600 x 10 mm"), "{:?}", laid.warnings);
     }
 
-    /// Every mesh (`*.json`) in the folder LAYFLAT_MESHES names, read and printed.
+    /// Every mesh (`*.json`) in the folder FLATTEN_MESHES names, read and printed.
     #[test]
     #[ignore]
     fn read_a_folder_of_meshes() {
-        let dir = std::env::var("LAYFLAT_MESHES").expect("LAYFLAT_MESHES");
+        let dir = std::env::var("FLATTEN_MESHES").expect("FLATTEN_MESHES");
         let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
         files.sort();
         for f in files.iter().filter(|f| f.extension().is_some_and(|e| e == "json")) {

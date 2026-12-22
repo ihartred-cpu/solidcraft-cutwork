@@ -233,7 +233,7 @@ td.i { width: 0.45in; padding: 0; }
 ";
 
 /// The nest sheets: one page per sheet of `nest`'s output `out`, its program name from `programs`
-/// (one per sheet, in order). `panels` are layflat's laid panels.
+/// (one per sheet, in order). `panels` are flatten's laid panels.
 pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts) -> String {
     let u = o.units;
     let sheets: Vec<&Value> = out["sheets"].as_array().into_iter().flatten().collect();

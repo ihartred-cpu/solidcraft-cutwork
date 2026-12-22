@@ -1,4 +1,4 @@
-//! The review before machine files are written. What layflat and nest found is sorted three
+//! The review before machine files are written. What flatten and nest found is sorted three
 //! ways: critical problems (a part that did not fit, a slot the router cannot cut) stop the files
 //! being written, whatever is ticked; warnings (a part that could not be laid flat, a cut left
 //! out, a slot that will not seat) are written only once the review code is entered, and that code
@@ -10,7 +10,7 @@ fn texts(v: &Value) -> impl Iterator<Item = String> + '_ {
     v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(String::from))
 }
 
-/// The review of a `nest` (or `layflat`) result: `{critical, warnings, notes, code}`.
+/// The review of a `nest` (or `flatten`) result: `{critical, warnings, notes, code}`.
 pub fn review(out: &Value) -> Value {
     let mut critical: Vec<String> = texts(&out["checks"]["critical"]).collect();
     let mut warnings: Vec<String> = Vec::new();
