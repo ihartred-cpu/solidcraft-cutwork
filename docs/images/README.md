@@ -10,6 +10,8 @@ Screenshots for the main README. Each is a PNG at about 1600 px wide or less.
 | `labels.png` | Six labels from `labels.html` for the demo cabinets |
 | `saw-pattern.png` | Page 1 of `nest_sheets.html` in beam saw mode (`cut_by` `saw`) for a test base cabinet |
 | `gcode-toolpath.png` | Sheet 1 of the same cabinet's G-code (`post` `gcode`), drawn from the `.nc` file's moves |
+| `kerf-bend.png` | A rounded corner panel, and the same panel flat with its kerfs, modelled from the sizes the plugin gave (model render) |
+| `kerf-sheet.png` | A test sheet with four kerfed parts and two shelves (`post` `gcode`, 4 mm router), drawn from the `.nc` file's moves |
 | `ribbon.png` | The Layflat dropdown open on the ribbon |
 | `nest-in-model.png` | Older shot of sheets below the model, no longer used by the README |
 

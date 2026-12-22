@@ -10,6 +10,8 @@ It is built around cabinets made with the [Woodwork](https://workshop.solidcraft
 >
 > **G-code:** new and not yet cut on a machine. Air-cut the first program (Z0 set well above the stock) and look at it in a G-code viewer before you cut.
 >
+> **Kerf bending:** new, off by default, and not yet cut or bent for real. Bend a scrap of the same board first (see [Kerf bending](#kerf-bending)).
+>
 > **Biesse CIX post:** has cut parts on a Biesse Rover since 0.2.1. Outlines and bores are proven on that machine; grooves, V cuts and stepped passes are not yet (see [Known limitations](#known-limitations)). Open each new kind of job in your Biesse simulation (bSuite / bSolid) first, and set the tool names to your own tool table. CIX files from 0.2.0 and earlier mirror the layout and cut outlines on the inside of the parts: don't run them.
 
 ![The Layflat dropdown on the ribbon](docs/images/ribbon.png)
@@ -211,7 +213,15 @@ Section body and SlabLabs do different jobs. Section body splits a body along li
 
 A bent part (a bowed door or drawer front, a rounded corner panel with flat legs) is left out by default, because it is made on a form or bought. Turn on **Kerf bent parts** and it is laid flat instead, with cuts (kerfs) across the inside of its bend so the shop can bend it to shape. **This has not been cut on a machine or bent yet: cut and bend a scrap of the same board, with the same settings, before a real part.**
 
-- **Which way up.** The kerfs go in the inside of the bend, so that face is always up. Its outside face stays whole. **Face up** and **Faces up** don't apply to these parts.
+![A rounded corner panel standing up, 18 mm thick with two flat legs, and beside it the same panel as a flat board with thirteen kerfs across the middle, where it bends](docs/images/kerf-bend.png)
+
+*Right: the part as designed. Left: the same part as it is cut, inside face up, modelled here from the plugin's own sizes: thirteen kerfs, 4 mm wide and 15 mm deep in an 18 mm board, only where it bends.*
+
+![A cutting program drawn from its moves: one MDF sheet with two corner panels and two bowed doors, their kerfs in orange running edge to edge, two plain shelves, and every outline in blue](docs/images/kerf-sheet.png)
+
+*Kerfed parts nest with the flat ones. This is a test sheet drawn from its G-code: kerfs in orange, cut first, then the outlines in blue. Nothing shown here has been cut or bent yet.*
+
+- **Which way up.** The kerfs go in the inside of the bend, so that face is always up. Its outside face stays whole. The printed nest sheet draws the kerfs on the part and marks it *kerf bend, inside up*. **Face up** and **Faces up** don't apply to these parts.
 - **Size.** The flat length is the length of the outside face. Woodwork's cut list gives a bent part's length at the middle of its thickness, which is shorter (4 mm shorter on a 600 mm door, 19 mm thick, bent to a 1500 mm radius).
 - **How many.** The inside of a bend is shorter than the outside, and the kerfs take up the difference as they close. The farthest apart they can be is kerf width × radius ÷ thickness. **Most kerf spacing** puts them closer than that for a smoother bend. Flat legs get none.
 

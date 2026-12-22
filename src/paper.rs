@@ -337,12 +337,29 @@ fn layout_svg(size: P2, parts: &[(nest::Placement, Option<&Value>)], extra: &str
             let _ = write!(s, "{:.1},{:.1} ", p[0], p[1]);
         }
         let _ = write!(s, "\" fill=\"#fff\" stroke=\"#000\" stroke-width=\"{stroke:.2}\"/>");
+        // the cuts across a bent part's inside face, each down its middle
+        let kerfed = panel.is_some_and(|p| p["kerf"].is_object());
+        if kerfed {
+            for op in panel.into_iter().flat_map(|p| p["ops"].as_array().into_iter().flatten()).filter(|o| o["kind"] == "pocket") {
+                let Some((a, b, _)) = crate::cix::narrow_groove(&crate::cix::pts(&op["outline"])) else { continue };
+                let (a, b) = (flip(nest::to_sheet(pl, a)), flip(nest::to_sheet(pl, b)));
+                let _ = write!(
+                    s,
+                    "<line class=\"kerf\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#666\" stroke-width=\"{stroke:.2}\"/>",
+                    a[0], a[1], b[0], b[1]
+                );
+            }
+        }
         let c = flip([pl.x + pl.length / 2.0, pl.y + pl.width / 2.0]);
         let fs = (pl.length.min(pl.width) * 0.45).clamp(sh / 60.0, sh / 12.0);
         let _ = write!(
             s,
-            "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{fs:.1}\" font-weight=\"bold\" text-anchor=\"middle\" dominant-baseline=\"central\">{}</text>",
-            c[0], c[1], k + 1
+            "<text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{fs:.1}\" font-weight=\"bold\" text-anchor=\"middle\" dominant-baseline=\"central\"{}>{}</text>",
+            c[0],
+            c[1],
+            // the number stays readable over the kerfs
+            if kerfed { format!(" stroke=\"#fff\" stroke-width=\"{:.1}\" paint-order=\"stroke\"", fs * 0.3) } else { String::new() },
+            k + 1
         );
     }
     s.push_str(extra);

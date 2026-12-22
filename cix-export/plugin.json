@@ -1,7 +1,7 @@
 {
   "id": "layflat-cix",
   "name": "Layflat CIX",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Exports the panels, laid flat and nested on sheets, as Biesse CIX files.",
   "capabilities": [
     "formats@0.2"

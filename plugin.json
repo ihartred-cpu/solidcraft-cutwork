@@ -1,7 +1,7 @@
 {
   "id": "layflat-nest",
   "name": "Layflat Nest",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Lays panels flat and nests them on sheets, for G-code or, with the built-in post, Biesse CIX.",
   "capabilities": [
     "commands@0.2"

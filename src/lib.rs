@@ -843,6 +843,7 @@ mod tests {
         assert!(report.contains("KERF BEND  Front: 24 kerfs 4 wide, 16 deep (3 left), 25 apart"), "{report}");
         assert!(report.contains("scrap") && !report.contains("grain runs along") && !report.contains("BENT PART"), "{report}");
         assert!(file(&files, "labels.html").contains("Kerf bend R"));
+        assert_eq!(file(&files, "nest_sheets.html").matches("class=\"kerf\"").count(), 24, "each kerf is drawn on its sheet");
         // routed with a 4 mm router, in G-code with the only router that wide
         let files = bent_job("MDF", json!({"kerf_bend": true, "groove_tools": "R4:4"})).unwrap();
         assert!(file(&files, ".cix").matches("\"R4\"").count() >= 24);

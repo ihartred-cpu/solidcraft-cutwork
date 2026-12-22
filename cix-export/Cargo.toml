@@ -1,6 +1,6 @@
 [package]
 name = "layflat-cix"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "SolidCraft exporter plugin: the layflat-nest panels and sheets as Biesse CIX files"
 publish = false
