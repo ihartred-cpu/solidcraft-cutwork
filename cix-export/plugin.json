@@ -1,7 +1,7 @@
 {
   "id": "cutwork-cix",
   "name": "Cutwork CIX",
-  "version": "0.8.0",
+  "version": "0.9.2",
   "description": "Exports the panels, laid flat and nested on sheets, as Biesse CIX files.",
   "capabilities": [
     "formats@0.2"
@@ -210,6 +210,93 @@
                 "eq": true
               }
             },
+            "miterfold": {
+              "x-solidcraft-section": "Miterfolds",
+              "x-solidcraft-section-open": false,
+              "type": "boolean",
+              "title": "Fold mitered boards",
+              "default": false,
+              "description": "Lay boards that meet at a miter (a waterfall end, a boxed post) flat as one piece with fold lines, inside face up, when they are the same material and thickness and the piece fits the sheet. Otherwise they stay separate mitered parts, and the report says why. Off: every board is its own part."
+            },
+            "miterfold_cut": {
+              "type": "string",
+              "title": "Fold lines",
+              "enum": [
+                "mark",
+                "v-bit",
+                "folding-head",
+                "saw-and-folding-head"
+              ],
+              "default": "mark",
+              "description": "mark: the lines are drawn and dimensioned on the nest sheet, and a Biesse CIX carries them as geometry with no cut, for the shop to program. v-bit: a Biesse CIX cuts each fold with the V tool named under Tools, whose angle must match the fold. folding-head: a Biesse CIX cuts each fold with the folding head named under Tools (unproven: not cut on a machine yet). saw-and-folding-head: a tilted saw cuts both sides of the V first, then the folding head finishes it in one pass (unproven too). Plain G-code never cuts them.",
+              "x-solidcraft-visible-when": {
+                "field": "miterfold",
+                "eq": true
+              }
+            },
+            "miterfold_left": {
+              "type": "number",
+              "title": "Material left under folds",
+              "default": 0.1,
+              "minimum": 0,
+              "maximum": 3,
+              "description": "The skin left uncut at the bottom of each fold line, in mm, which the piece folds on. The folding head has its own figure.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "in": [
+                      "mark",
+                      "v-bit"
+                    ]
+                  }
+                ]
+              }
+            },
+            "miterfold_head_left": {
+              "type": "number",
+              "title": "Folding head stops above bottom",
+              "default": 0.2,
+              "minimum": 0,
+              "maximum": 3,
+              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.2 is a placeholder, not a tested value: find it on a scrap of the same board.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "eq": "folding-head"
+                  }
+                ]
+              }
+            },
+            "miterfold_saw_left": {
+              "type": "number",
+              "title": "Folding head stops above bottom",
+              "default": 0.1,
+              "minimum": 0,
+              "maximum": 3,
+              "description": "How far above the bottom of the board the folding head is told to stop after the saw, in mm. 0.1 is from a shop's own program: check it on a scrap of the same board. The saw stops 1.4 mm higher.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "eq": "saw-and-folding-head"
+                  }
+                ]
+              }
+            },
             "router_tool": {
               "type": "string",
               "title": "Router tool",
@@ -253,6 +340,191 @@
               "default": 0.3,
               "minimum": 0,
               "maximum": 3
+            },
+            "fold_tool": {
+              "type": "string",
+              "title": "Folding head",
+              "description": "The folding head's name in the machine's tool table (TNM), for miterfolds. Empty cuts no folds with it.",
+              "default": "",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "in": [
+                      "folding-head",
+                      "saw-and-folding-head"
+                    ]
+                  }
+                ]
+              }
+            },
+            "fold_dia": {
+              "type": "number",
+              "title": "Folding head diameter",
+              "description": "In mm, for how far its cut runs out past the end of a fold (checked against neighbouring parts).",
+              "default": 181.8,
+              "minimum": 50,
+              "maximum": 500,
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "in": [
+                      "folding-head",
+                      "saw-and-folding-head"
+                    ]
+                  }
+                ]
+              }
+            },
+            "fold_width": {
+              "type": "number",
+              "title": "Folding head width",
+              "description": "Across its V, in mm (TTK). It cuts half this deep at most.",
+              "default": 61,
+              "minimum": 5,
+              "maximum": 200,
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "in": [
+                      "folding-head",
+                      "saw-and-folding-head"
+                    ]
+                  }
+                ]
+              }
+            },
+            "fold_rpm": {
+              "type": "number",
+              "title": "Folding head speed",
+              "description": "In rpm. Never more than the head is rated for.",
+              "default": 4000,
+              "minimum": 500,
+              "maximum": 10000,
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "eq": "folding-head"
+                  }
+                ]
+              }
+            },
+            "fold_feed": {
+              "type": "number",
+              "title": "Folding head feed",
+              "description": "Working feed, in mm/min.",
+              "default": 4000,
+              "minimum": 100,
+              "maximum": 20000,
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "eq": "folding-head"
+                  }
+                ]
+              }
+            },
+            "fold_passes": {
+              "type": "integer",
+              "title": "Folding head passes",
+              "description": "How many passes each fold is cut in (VTR).",
+              "default": 4,
+              "minimum": 1,
+              "maximum": 30,
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "eq": "folding-head"
+                  }
+                ]
+              }
+            },
+            "fold_saw_tool": {
+              "type": "string",
+              "title": "Folding saw",
+              "description": "The big saw blade's name in the machine's tool table (TNM), for miterfolds. The machine must be able to tilt it 45 degrees. Speeds and feeds come from the tool table. Empty cuts no folds with it.",
+              "default": "",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "eq": "saw-and-folding-head"
+                  }
+                ]
+              }
+            },
+            "fold_saw_dia": {
+              "type": "number",
+              "title": "Folding saw diameter",
+              "description": "In mm, for how far its cut runs out past the end of a fold (checked against neighbouring parts).",
+              "default": 300,
+              "minimum": 50,
+              "maximum": 500,
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "eq": "saw-and-folding-head"
+                  }
+                ]
+              }
+            },
+            "fold_saw_kerf": {
+              "type": "number",
+              "title": "Folding saw kerf",
+              "description": "The blade's cut width, in mm.",
+              "default": 3.2,
+              "minimum": 0.5,
+              "maximum": 10,
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "eq": "saw-and-folding-head"
+                  }
+                ]
+              }
             },
             "saw_tool": {
               "type": "string",

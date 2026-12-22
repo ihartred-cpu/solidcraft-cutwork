@@ -727,7 +727,7 @@ fn ops_of(p: &Prep, warnings: &mut Vec<String>) -> Vec<Op> {
         face_ops(p, &tris, m, frame(m), dot(a, m), m.map(|c| -c), "edge", centroid, &mut out);
     }
     floor_ops(p, centroid, &mut out, warnings);
-    bevels(p, centroid, &mut out, warnings);
+    bevels(p, &mut out, warnings);
     countersinks(p, &mut out, warnings);
     joined(p, &mut out);
     // a hole through the board shows on both faces: it counts once
@@ -1109,7 +1109,7 @@ fn in_bore(o: &Op, c: P3) -> bool {
 /// Each is a `bevel` op on the face where it reaches furthest out (the long face, which a V-bit
 /// needs underneath): its `outline` is that face's edge line (two points) then the other face's
 /// edge line, in the same order. A slanted face that does not reach both faces is flagged.
-fn bevels(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<String>) {
+fn bevels(p: &Prep, out: &mut Vec<Op>, warnings: &mut Vec<String>) {
     let t = p.thickness;
     let mut groups: BTreeMap<([i64; 3], i64), Vec<[usize; 3]>> = BTreeMap::new();
     for &tr in &p.tris {
@@ -1127,7 +1127,6 @@ fn bevels(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<String>)
         let key = (m.map(|x| (x * 1000.0).round() as i64), (dot(a, m) * 100.0).round() as i64);
         groups.entry(key).or_default().push(tr);
     }
-    let mid = [p.size[0] / 2.0, p.size[1] / 2.0];
     for tris in groups.into_values() {
         let idx: BTreeSet<usize> = tris.iter().flatten().copied().collect();
         let q: Vec<P3> = idx.iter().map(|&i| p.panel(p.pts[i])).collect();
@@ -1162,18 +1161,16 @@ fn bevels(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<String>)
         }
         let line = |pts: &[P3], s: (f64, usize, usize)| [pts[s.1], pts[s.2]];
         let (lt, lb) = (line(&top, st), line(&bottom, sb));
-        let far = |l: [P3; 2]| {
-            let c = [(l[0][0] + l[1][0]) / 2.0 - mid[0], (l[0][1] + l[1][1]) / 2.0 - mid[1]];
-            c[0].hypot(c[1])
-        };
-        // the long face's line is the one further from the middle of the board
-        let (face, long, short) = if far(lt) >= far(lb) { ("ref", lt, lb) } else { ("back", lb, lt) };
+        // The slanted face looks away from the board and from its long face: toward the back when the
+        // reference face is the long one. (Not which line is further from the middle of the board: at
+        // the inner edge of an L that is the short one.)
+        let Some((a, b, c)) = corners(&p.pts, tris[0]) else { continue };
+        let m = unit(cross(sub(b, a), sub(c, a)));
+        let (face, long, short) = if p.dir(m)[2] > 0.0 { ("ref", lt, lb) } else { ("back", lb, lt) };
         // the short line in the same order as the long one
         let d = |a: P3, b: P3| (a[0] - b[0]).hypot(a[1] - b[1]);
         let short = if d(long[0], short[0]) <= d(long[0], short[1]) { short } else { [short[1], short[0]] };
-        let Some((a, b, c)) = corners(&p.pts, tris[0]) else { continue };
-        let m = unit(cross(sub(b, a), sub(c, a)));
-        let w = if dot(m, centroid) - dot(a, m) > 0.0 { m } else { m.map(|x| -x) };
+        let w = m.map(|x| -x);
         let outline: Vec<P3> = [long[0], long[1], short[1], short[0]].into_iter().map(round3_p3).collect();
         out.push(Op {
             kind: "bevel",
@@ -1241,6 +1238,9 @@ pub fn faces_used(laid: &Laid) -> (usize, usize) {
     (on("ref"), on("back"))
 }
 
+/// What `auto_flip` says of every mitred board.
+pub const MITRE_DOWN: &str = "mitred end(s): the long (show) face is laid down for the V-bit";
+
 /// Whether `auto` turns the board over: the face most cuts open on goes up. When both faces
 /// are cut and only one has a pocket (a groove), that face goes up instead, since a groove is
 /// the larger cut and the one that has to sit true; the warning says what is left underneath.
@@ -1252,7 +1252,7 @@ pub fn auto_flip(laid: &Laid) -> (bool, Option<String>) {
     let (long_ref, long_back) = (bevel_on("ref"), bevel_on("back"));
     if long_ref + long_back > 0 {
         let flipped = long_ref >= long_back;
-        let mut note = String::from("mitred end(s): the long (show) face is laid down for the V-bit");
+        let mut note = String::from(MITRE_DOWN);
         if long_ref > 0 && long_back > 0 {
             note.push_str(&format!(
                 "; {} mitre(s) slope the other way and cannot be V-cut from this side",
@@ -1692,6 +1692,29 @@ pub(crate) mod tests {
         flip(&mut laid);
         assert_eq!(laid.ops[0].face, "back");
         assert!(laid.ops[0].outline[..2].iter().all(|q| near(q[2], t)));
+    }
+
+    #[test]
+    fn a_mitre_at_the_inner_edge_of_an_l_has_the_same_long_face() {
+        // an L whose inner edge (y 40, from x 100) is mitred like its outer one (y 0): nearer the
+        // middle of the board, its long line is still the one on the show face (z 0)
+        let t = 19.0;
+        let long = [[0.0, 0.0], [600.0, 0.0], [600.0, 60.0], [100.0, 60.0], [100.0, 200.0], [0.0, 200.0]];
+        let short = [[0.0, t], [600.0, t], [600.0, 60.0 - t], [100.0, 60.0 - t], [100.0, 200.0], [0.0, 200.0]];
+        let pos: Vec<P3> = long.iter().map(|q| [q[0], q[1], 0.0]).chain(short.iter().map(|q| [q[0], q[1], t])).collect();
+        let mut tri: Vec<[usize; 3]> = Vec::new();
+        for [a, b, c] in [[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 5]] {
+            tri.extend([[a, c, b], [a + 6, b + 6, c + 6]]);
+        }
+        for i in 0..6 {
+            let j = (i + 1) % 6;
+            tri.extend([[i, j, j + 6], [i, j + 6, i + 6]]);
+        }
+        let laid = lay(&json!({"positions": pos, "triangles": tri})).unwrap();
+        let bevels: Vec<&Op> = laid.ops.iter().filter(|o| o.kind == "bevel").collect();
+        assert_eq!(bevels.len(), 2);
+        assert!(bevels.iter().all(|b| b.face == "ref"), "{bevels:?}");
+        assert_eq!(auto_flip(&laid), (true, Some(MITRE_DOWN.to_string())));
     }
 
     #[test]

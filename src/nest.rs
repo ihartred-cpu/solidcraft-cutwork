@@ -510,7 +510,12 @@ pub fn sheet_of(params: &Value) -> Result<Sheet, String> {
 /// largest part (`grow`). Every nest carries its `review` (`review::review`).
 pub fn entry(params: &Value, run: crate::Run) -> Result<Value, String> {
     let asked = sheet_of(params)?;
-    let laid = crate::flatten(params, run)?;
+    // a miterfold must know the sheet it is to fit, given or not
+    let mut known = params.clone();
+    if known.is_object() {
+        (known["sheet_length"], known["sheet_width"]) = (json!(asked.length), json!(asked.width));
+    }
+    let laid = crate::flatten(&known, run)?;
     let rotate = params["rotate"].as_bool().unwrap_or(true);
     let automatic = match params["sheet_sizing"].as_str().unwrap_or("fixed") {
         "fixed" | "" => false,

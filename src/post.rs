@@ -50,6 +50,9 @@ impl Post for NoPost {
     }
 }
 
+/// What a line about work by hand in the middle of a program opens with: it goes on the nest sheet too.
+pub const BY_HAND: &str = "LOOSE STRIPS:";
+
 /// The posts the form offers, default first.
 pub const IDS: &[&str] = &["gcode", "biesse-cix", "none"];
 
@@ -126,7 +129,7 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     // the gap nest keeps between parts; a panel per program nests nothing, the saw's kerf is no router
     let spacing = if layout == "sheets" && saw.is_none() { Some(crate::nest::sheet_of(options)?.spacing) } else { None };
     check_spacing(spacing, post, tools, source)?;
-    let out = match layout {
+    let mut out = match layout {
         "sheets" => crate::nest::entry(options, run)?,
         "panels" => crate::execute("flatten", options, run)?,
         other => return Err(format!("unknown layout `{other}`: sheets or panels")),
@@ -194,6 +197,7 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     };
     if layout == "sheets" {
         let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
+        let mut by_hand: Vec<Option<String>> = Vec::new();
         for sheet in out["sheets"].as_array().into_iter().flatten() {
             let material = sheet["material"].as_str().unwrap_or("");
             let lead = if saw.is_some() { "Saw" } else { "Sheet" };
@@ -234,7 +238,13 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
             programs.push(stem.clone());
             let _ = writeln!(report, "{}  {} parts: {}", file_name(&stem), names.len(), names.join(", "));
             note(&mut report, &skipped);
+            by_hand.push(skipped.into_iter().find(|s| s.starts_with(BY_HAND)));
             push(&mut files, &stem, text);
+        }
+        for (k, line) in by_hand.into_iter().enumerate() {
+            if let Some(line) = line {
+                out["sheets"][k]["by_hand"] = line.into();
+            }
         }
         if saw.is_some() {
             files.push(("saw_cuts.csv".into(), crate::paper::saw_cuts_csv(&out, &programs).into_bytes()));
@@ -272,6 +282,19 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
                 "KERF BEND  {}: {} kerfs {} wide, {} deep ({} left), {} apart, in the inside face; bend to radius {} (outside) through {} degrees",
                 panel["name"].as_str().unwrap_or("?"), k["count"], n("width"), n("depth"), n("left"), n("pitch"), n("radius"), n("angle")
             );
+        }
+        let f = &panel["fold"];
+        if f.is_object() {
+            let list = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+            let _ = writeln!(report, "MITERFOLD  {}: one piece of {}", panel["name"].as_str().unwrap_or("?"), list(&f["boards"]));
+            for l in f["folds"].as_array().into_iter().flatten() {
+                let n = |v: &Value| num_short(v.as_f64().unwrap_or(0.0));
+                let _ = writeln!(
+                    report, "    {} from ({}, {}) to ({}, {}) on the piece, folds {} degrees, V {} deep leaves {}",
+                    l["label"].as_str().unwrap_or(""), n(&l["from"][0]), n(&l["from"][1]), n(&l["to"][0]), n(&l["to"][1]),
+                    n(&l["angle"]), n(&l["depth"]), n(&f["left"])
+                );
+            }
         }
         let w = warnings_of(panel);
         if !w.is_empty() {

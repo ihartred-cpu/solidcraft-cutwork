@@ -45,10 +45,14 @@ pub fn part_move(panel: &Value, pl: &nest::Placement, corner: [f64; 2], thicknes
     let f = &panel["frame"];
     let (x, y, up) = (p3(&f["x"])?, p3(&f["y"])?, p3(&f["up"])?);
     let (x0, y0, top) = (f["low"][0].as_f64()?, f["low"][1].as_f64()?, f["top"].as_f64()?);
-    // S: a mesh point p to the sheet, as rows (direction, constant)
-    let o = nest::to_sheet(pl, [0.0, 0.0]);
-    let ex = nest::to_sheet(pl, [1.0, 0.0]);
-    let ey = nest::to_sheet(pl, [0.0, 1.0]);
+    // S: a mesh point p to the sheet, as rows (direction, constant). A miterfold's board first goes
+    // to its place on the blank (`turn`, `at`).
+    let (c, s) = (panel["turn"][0].as_f64().unwrap_or(1.0), panel["turn"][1].as_f64().unwrap_or(0.0));
+    let (ax, ay) = (panel["at"][0].as_f64().unwrap_or(0.0), panel["at"][1].as_f64().unwrap_or(0.0));
+    let onto = |p: [f64; 2]| nest::to_sheet(pl, [p[0] * c - p[1] * s + ax, p[0] * s + p[1] * c + ay]);
+    let o = onto([0.0, 0.0]);
+    let ex = onto([1.0, 0.0]);
+    let ey = onto([0.0, 1.0]);
     let a = [[ex[0] - o[0], ey[0] - o[0]], [ex[1] - o[1], ey[1] - o[1]]];
     let srow = |i: usize, off: f64| -> [f64; 4] {
         let d = [0, 1, 2].map(|k| a[i][0] * x[k] + a[i][1] * y[k]);
@@ -105,7 +109,17 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
     let sheets = out["sheets"].as_array().cloned().unwrap_or_default();
     let index_of = |k: usize, sheet: &Value| sheet["index"].as_u64().unwrap_or(k as u64 + 1);
     let part_ids = |sheet: &Value| -> Vec<String> {
-        (sheet["parts"].as_array().into_iter().flatten()).filter_map(cix::placement).map(|pl| pl.id).collect()
+        // a miterfold is copied board by board
+        (sheet["parts"].as_array().into_iter().flatten())
+            .filter_map(cix::placement)
+            .flat_map(|pl| {
+                let boards: Vec<String> = (panels.iter().filter(|p| p["name"] == pl.id.as_str()))
+                    .flat_map(|p| p["members"].as_array().into_iter().flatten())
+                    .filter_map(|m| m["name"].as_str().map(String::from))
+                    .collect();
+                if boards.is_empty() { vec![pl.id] } else { boards }
+            })
+            .collect()
     };
     // the copies each sheet makes, to tell which sheets an earlier run of this nest drew
     let wanted: Vec<Vec<String>> = (sheets.iter().enumerate())
@@ -137,7 +151,12 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
     let (length, width) = (out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0));
     let gap = params["gap"].as_f64().unwrap_or(300.0).max(0.0);
     // below the model, its left side lined up with the model's
-    let names: Vec<&Value> = panels.iter().map(|p| &p["name"]).collect();
+    let names: Vec<&Value> = (panels.iter())
+        .flat_map(|p| match p["members"].as_array() {
+            Some(m) => m.iter().map(|m| &m["name"]).collect(),
+            None => vec![&p["name"]],
+        })
+        .collect();
     let boxes = run("inspect.measure", json!({"bodies": names}))?;
     let (mut lo_x, mut lo_y) = (f64::MAX, f64::MAX);
     for b in boxes["bodies"].as_array().into_iter().flatten() {
@@ -174,6 +193,22 @@ pub fn entry(params: &Value, run: Run) -> Result<Value, String> {
             let copy = copy_name(index, &pl.id);
             if panel["kerf"].is_object() {
                 warnings.push(format!("{}: bent part with kerfs: its place on the sheet is kept, but a flat copy cannot be drawn", pl.id));
+                continue;
+            }
+            if let Some(boards) = panel["members"].as_array() {
+                for b in boards {
+                    let id = b["name"].as_str().unwrap_or("?");
+                    let Some(m) = part_move(b, &pl, corner_of(k), t) else {
+                        warnings.push(format!("{id}: it could not be laid flat without mirroring it: not copied"));
+                        continue;
+                    };
+                    let copy = copy_name(index, id);
+                    let body = b["definition"].as_str().unwrap_or(id);
+                    match run("solid.move", json!({"bodies": [body], "copy": true, "matrix": m, "tolerance": 1e-6, "body_name": copy})) {
+                        Ok(_) => copies.push(copy),
+                        Err(e) => warnings.push(format!("{id}: not copied: {e}")),
+                    }
+                }
                 continue;
             }
             let Some(m) = part_move(panel, &pl, corner_of(k), t) else {

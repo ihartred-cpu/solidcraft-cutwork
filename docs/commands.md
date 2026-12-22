@@ -29,13 +29,14 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`, ..
 - `true_shape`, default on: also nest groups with shaped parts by their outlines. Off nests every part by its box.
 - `cut_by` (**Cut sheets by**), default `router`: `saw` lays the sheets out as rip-cut patterns for a beam saw instead (see [Beam saw](beam-saw.md)), with `kerf`, `saw_levels` and `first_cut`.
 - `kerf_bend` (**Kerf bent parts**), default off, on **Flatten panels** too: lay bent parts flat with kerfs to bend them by (see [Kerf bending](kerf-bending.md)).
+- `miterfold` (**Fold mitered boards**), default off, on **Flatten panels** too: lay boards that meet at a miter flat as one piece with fold lines, when it fits the sheet (see [Miterfolds](miterfolds.md)).
 
 **Nest parts onto sheets in the model** (`nest-model`): the nest inputs, plus
 - `gap`, default 300: the distance between the model and the first sheet, and between sheets.
 
 The command refuses to run while an earlier nest is still in the design: delete the `NEST` bodies and sketches first. One run can send at most 256 app commands; each sheet takes 4 and each part 1.
 
-**Write machine files** (`cix`): the nest inputs, plus the fields below. The form groups them into sections (Output, Parts, Sheet, Cutting, Kerf bending, Tools, Pecking and passes, G-code, Paperwork, Details); the less used ones start closed, and fields that don't apply to the chosen post or cut are hidden.
+**Write machine files** (`cix`): the nest inputs, plus the fields below. The form groups them into sections (Output, Parts, Sheet, Cutting, Kerf bending, Miterfolds, Tools, Pecking and passes, G-code, Paperwork, Details); the less used ones start closed, and fields that don't apply to the chosen post or cut are hidden.
 
 *Output*
 - `post`, default `gcode`: what the files are for. `gcode` writes plain G-code for your router (see [G-code](gcode.md)); `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist (see [Biesse CIX](biesse-cix.md)); `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way.
@@ -87,7 +88,7 @@ The plugin tries to fail safe rather than cut something wrong:
 - A rabbet or shoulder narrower than the main router is cut with the router hanging over the part's edge, by no more than the part spacing.
 - A cut it can't read (a groove or slot in an edge, a biscuit slot, a moulded edge), and a groove or rabbet left on the underside, is a warning in the review.
 - Countersinks are not routed. The hole under one is drilled and the countersink is listed in the report.
-- Mitred ends get a V-bit pass, before the outlines, only when a V tool is named and the cut would not reach a neighbouring part. Otherwise the end is routed square and listed.
+- Mitred ends get a V-bit pass after the outlines, so the V-bit only takes the bevel off an edge the router has already cut. It runs up to 25.4 mm (1 in) past each corner, or less where it would cut a neighbouring part or the part itself (listed in `report.txt`). Leave about 45 mm beyond a mitre's ends on a 19 mm board for the full run. Without a V tool named, or where the cut would reach a neighbouring part even with no run, the end is routed square and listed.
 - With the Biesse CIX post and a saw blade named, a straight top-face groove that runs edge to edge is sawn (a `GEO` line and a `CUT_GEO` per pass, passes side by side when it is wider than the kerf). Stopped grooves, grooves narrower than the kerf or wider than four kerfs, cuts deeper than 0.35 of the blade, and cuts whose run-out would reach a neighbouring part are routed, and the reason is listed. Not yet cut on a machine: check saw cuts in bSolid first.
 - Anything it can't place or can't write is listed in `report.txt`.
 
@@ -121,6 +122,8 @@ It is an `edit` command only because SolidCraft does not let read-only commands 
   "grooves":  [{"name": "R6", "dia": 6.35}],
   "v_bit":    {"name": "V90", "angle": 90, "below": 0.3},
   "saw":      {"name": "SAW", "kerf": 4.0, "dia": 120},
+  "folding_head": {"name": "FOLD", "dia": 181.8, "width": 61, "rpm": 4000, "feed": 4000, "passes": 4},
+  "folding_saw": {"name": "SAW300", "dia": 300, "kerf": 3.2},
   "bore_map": [{"model": 7, "machine": 8}],
   "steps":    {"pass_depth": 6, "peck_depth": 10},
   "onion_skin": {"thickness": 0.5, "on": "both", "under_area": 0, "cleanup": true, "cleanup_feed": 50}

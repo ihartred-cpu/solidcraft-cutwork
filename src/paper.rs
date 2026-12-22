@@ -227,6 +227,9 @@ td.i { width: 0.45in; padding: 0; }
 .cols { columns: 2; column-gap: 12px; }
 .cols table { break-inside: auto; }
 .warn { margin-top: 6px; font-size: 8pt; }
+.byhand { margin: 6px 0; padding: 4px 8px; border: 3px solid #000; font-size: 9pt; font-weight: bold; break-inside: avoid; }
+.foldbox { margin-top: 8px; font-size: 8pt; break-inside: avoid; }
+.folds { width: 100%; max-height: 4.6in; display: block; }
 .cuts { font-size: 8pt; margin: 2px 0 6px; }
 .cuts ol { margin: 2px 0 0; padding-left: 0; list-style: none; columns: 2; column-gap: 12px; }
 .cuts li { break-inside: avoid; }
@@ -274,6 +277,9 @@ pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts)
             "Sheet <b>{}</b> of {}<br><b>{}</b> · {} thick<br>Sheet {} × {} · {} parts · {:.0}% used</div></div>\n",
             i + 1, sheets.len(), esc(material), len(t, u), len(size[0], u), len(size[1], u), parts.len(), used * 100.0
         );
+        if let Some(line) = sheet["by_hand"].as_str() {
+            let _ = writeln!(h, "<div class=\"byhand\">{}.</div>", esc(line));
+        }
         h.push_str(&layout_svg(size, &parts, &cuts_svg(size, &cuts)));
         if sawn {
             h.push_str(&cut_sequence(sheet, &cuts, u));
@@ -291,13 +297,19 @@ pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts)
                 k + 1,
                 part_icon(panel, 42.0, 30.0),
                 esc(&part),
-                if panel["kerf"].is_object() { " <i>(kerf bend, inside up)</i>" } else if panel["flipped"] == true { " <i>(face down)</i>" } else { "" },
+                if panel["fold"].is_object() { " <i>(inside up)</i>" } else if panel["kerf"].is_object() { " <i>(kerf bend, inside up)</i>" } else if panel["flipped"] == true { " <i>(face down)</i>" } else { "" },
                 esc(&cabinet),
                 size_text(panel, u),
                 banding_text(panel)
             );
         }
-        h.push_str("</table></div>\n</section>\n");
+        h.push_str("</table></div>\n");
+        for (k, (_, panel)) in parts.iter().enumerate() {
+            if let Some(panel) = panel.filter(|p| p["fold"].is_object()) {
+                h.push_str(&fold_drawing(k + 1, panel, u));
+            }
+        }
+        h.push_str("</section>\n");
     }
     let unplaced: Vec<&Value> = out["unplaced"].as_array().into_iter().flatten().collect();
     if !unplaced.is_empty() {
@@ -350,6 +362,17 @@ fn layout_svg(size: P2, parts: &[(nest::Placement, Option<&Value>)], extra: &str
                 );
             }
         }
+        for op in panel.into_iter().flat_map(|p| p["ops"].as_array().into_iter().flatten()).filter(|o| o["kind"] == "fold") {
+            let q = crate::cix::pts(&op["outline"]);
+            let [a, b] = q[..] else { continue };
+            let (a, b) = (flip(nest::to_sheet(pl, a)), flip(nest::to_sheet(pl, b)));
+            let _ = write!(
+                s,
+                "<line class=\"fold\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#06c\" stroke-width=\"{:.2}\" stroke-dasharray=\"{:.1} {:.1}\"/>",
+                a[0], a[1], b[0], b[1], stroke * 1.6, stroke * 9.0, stroke * 5.0
+            );
+        }
+        let kerfed = kerfed || panel.is_some_and(|p| p["fold"].is_object());
         let c = flip([pl.x + pl.length / 2.0, pl.y + pl.width / 2.0]);
         let fs = (pl.length.min(pl.width) * 0.45).clamp(sh / 60.0, sh / 12.0);
         let _ = write!(
@@ -371,6 +394,110 @@ fn layout_svg(size: P2, parts: &[(nest::Placement, Option<&Value>)], extra: &str
          <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{:.1}\" fill=\"#c00\" text-anchor=\"end\">0,0</text></svg>\n",
         sh - m, stroke * 4.0, -stroke * 6.0, sh, sh / 40.0
     );
+    s
+}
+
+/// A miterfold drawn by itself, inside face up, for the operator: its outline, each fold line dashed
+/// and named, and dimensions from edge to fold to edge, then the outline's own corners. Under it,
+/// the boards it is made of.
+fn fold_drawing(number: usize, panel: &Value, u: Units) -> String {
+    let outline = crate::cix::pts(&panel["outline"]);
+    let size = [panel["size"][0].as_f64().unwrap_or(0.0), panel["size"][1].as_f64().unwrap_or(0.0)];
+    let folds: Vec<(&str, [P2; 2], f64)> = (panel["fold"]["folds"].as_array().into_iter().flatten())
+        .filter_map(|f| {
+            let q = |v: &Value| Some([v[0].as_f64()?, v[1].as_f64()?]);
+            Some((f["label"].as_str()?, [q(&f["from"])?, q(&f["to"])?], f["angle"].as_f64()?))
+        })
+        .collect();
+    let mut h = format!("<div class=\"foldbox\"><b>#{number} {}</b> · miterfold, inside face up", esc(panel["name"].as_str().unwrap_or("?")));
+    // both units: the fold is programmed in mm whatever the shop measures in
+    let dim = |v: f64| if u == Units::Inch { format!("{} ({})", len(v, u), len(v, Units::Mm)) } else { len(v, u) };
+    let big = size[0].max(size[1] * 2.6).max(1.0);
+    let fs = big / 62.0;
+    let stroke = big / 900.0;
+    let flip = |p: P2| [p[0], size[1] - p[1]];
+    // room for two rows of dimensions on each side
+    let (px, py) = (fs * 13.0, fs * 4.5);
+    let _ = write!(
+        h, "<svg class=\"folds\" viewBox=\"{:.1} {:.1} {:.1} {:.1}\" preserveAspectRatio=\"xMidYMid meet\"><polygon points=\"",
+        -px, -py, size[0] + 2.0 * px, size[1] + 2.0 * py
+    );
+    for p in &outline {
+        let p = flip(*p);
+        let _ = write!(h, "{:.1},{:.1} ", p[0], p[1]);
+    }
+    let _ = write!(h, "\" fill=\"#fff\" stroke=\"#000\" stroke-width=\"{:.2}\"/>", stroke * 1.6);
+    for (label, s, angle) in &folds {
+        let (a, b) = (flip(s[0]), flip(s[1]));
+        let _ = write!(
+            h,
+            "<line class=\"fold\" x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#06c\" stroke-width=\"{:.2}\" stroke-dasharray=\"{:.1} {:.1}\"/>\
+             <text x=\"{:.1}\" y=\"{:.1}\" font-size=\"{fs:.1}\" fill=\"#06c\" font-weight=\"bold\">{} · {}°</text>",
+            a[0], a[1], b[0], b[1], stroke * 1.8, stroke * 12.0, stroke * 6.0,
+            a[0] + (b[0] - a[0]) * 0.08 + fs * 0.4, a[1] + (b[1] - a[1]) * 0.08 - fs * 0.35, esc(label), len(*angle, Units::Mm)
+        );
+    }
+    let level = |s: &[P2; 2], k: usize| (s[0][k] - s[1][k]).abs() < 0.05;
+    let stops = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() < 0.05);
+        v
+    };
+    // folds across y are dimensioned down the left, folds across x along the bottom
+    for k in [1usize, 0] {
+        let at: Vec<f64> = folds.iter().filter(|f| level(&f.1, k)).map(|f| f.1[0][k]).collect();
+        if !at.is_empty() {
+            h.push_str(&dimensions(&stops(at.into_iter().chain([0.0, size[k]]).collect()), k, size, fs, stroke, false, &dim));
+        }
+        // the outline's corners on the other two sides, unless it is a plain rectangle or curved
+        let corners = stops(outline.iter().map(|p| p[k]).collect());
+        if (3..=9).contains(&corners.len()) {
+            h.push_str(&dimensions(&corners, k, size, fs, stroke, true, &dim));
+        }
+    }
+    h.push_str("</svg><div>Boards: ");
+    let boards: Vec<String> = (panel["members"].as_array().into_iter().flatten())
+        .map(|m| {
+            let band = if sides(m).is_empty() { String::new() } else { format!(", band {}", banding_text(m)) };
+            let s = [m["size"][0].as_f64().unwrap_or(0.0), m["size"][1].as_f64().unwrap_or(0.0)];
+            format!("{} ({} × {}{band})", esc(m["name"].as_str().unwrap_or("?")), len(s[0], u), len(s[1], u))
+        })
+        .collect();
+    let _ = writeln!(h, "{}</div></div>", boards.join("; "));
+    h
+}
+
+/// A chain of dimensions between `stops` along x (`k` 0) or y (`k` 1), beside the part: at its left
+/// and bottom, or with `far` at its right and top.
+fn dimensions(stops: &[f64], k: usize, size: P2, fs: f64, stroke: f64, far: bool, dim: &dyn Fn(f64) -> String) -> String {
+    let off = match (far, k) {
+        (true, 1) => size[0] + fs * 1.2,
+        (true, _) => -fs * 1.6,
+        (false, 1) => -fs * 1.2,
+        (false, _) => size[1] + fs * 1.6,
+    };
+    let at = |v: f64| if k == 1 { [off, size[1] - v] } else { [v, off] };
+    let mut s = String::new();
+    let line = |s: &mut String, a: P2, b: P2| {
+        let _ = write!(s, "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#000\" stroke-width=\"{stroke:.2}\"/>", a[0], a[1], b[0], b[1]);
+    };
+    let tick = fs * 0.45;
+    for v in stops {
+        let p = at(*v);
+        let (a, b) = if k == 1 { ([p[0] - tick, p[1]], [p[0] + tick, p[1]]) } else { ([p[0], p[1] - tick], [p[0], p[1] + tick]) };
+        line(&mut s, a, b);
+    }
+    for w in stops.windows(2) {
+        let (a, b) = (at(w[0]), at(w[1]));
+        line(&mut s, a, b);
+        let (x, y, anchor) = match (k, far) {
+            (1, false) => (a[0] - fs * 0.6, (a[1] + b[1]) / 2.0 + fs * 0.35, "end"),
+            (1, true) => (a[0] + fs * 0.6, (a[1] + b[1]) / 2.0 + fs * 0.35, "start"),
+            (_, false) => ((a[0] + b[0]) / 2.0, a[1] + fs * 1.4, "middle"),
+            _ => ((a[0] + b[0]) / 2.0, a[1] - fs * 0.6, "middle"),
+        };
+        let _ = write!(s, "<text x=\"{x:.1}\" y=\"{y:.1}\" font-size=\"{fs:.1}\" text-anchor=\"{anchor}\">{}</text>", esc(&dim(w[1] - w[0])));
+    }
     s
 }
 
@@ -600,6 +727,10 @@ pub fn labels(items: &[Label], panels: &[Value], o: &Opts) -> String {
             banding_text(panel),
             match panel["kerf"]["radius"].as_f64() {
                 Some(r) => format!("<br><span class=\"face\">Kerf bend R {}</span>", len(r, o.units)),
+                None if panel["fold"].is_object() => format!(
+                    "<br><span class=\"face\">Miterfold, {} folds</span>",
+                    panel["fold"]["folds"].as_array().map_or(0, Vec::len)
+                ),
                 None if panel["flipped"] == true => "<br><span class=\"face\">Face down</span>".into(),
                 None => String::new(),
             }

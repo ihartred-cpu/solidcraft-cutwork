@@ -5,7 +5,7 @@
 **Biesse CIX post.** The format is matched to programs that cut parts on a Biesse Rover, and 0.2.1's files have cut outlines and bores on it (see [CIX conventions](building.md#output-fields)). Still to prove:
 
 - **Grooves** (cut as centreline passes), **V cuts** and **stepped passes and pecks** (`VTR`) have not been cut on a machine yet.
-- **Open runs beside a V cut** (an outline broken by a mitred end) plunge straight to depth instead of ramping, because turning back along a compensated run would cut into the part.
+- **V cuts come after the outlines**, so parts are already loose from the sheet (held by vacuum alone) unless an onion skin holds them. Only straight mitred edges are V-cut; a curved one is not.
 - **Parts turned 180° or 270°** on the sheet (only true-shape nesting does this) have not been checked in the CIX output.
 - **Edge bores and underside cuts are not written at all.** They are listed in `report.txt` and must be done another way.
 - **Countersinks** are not cut, only the hole under them.

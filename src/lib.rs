@@ -3,6 +3,7 @@
 
 pub mod cix;
 mod floors;
+mod fold;
 mod geom;
 mod kerf;
 mod mesh;
@@ -470,6 +471,9 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
         .or_else(|| params["spacing"].as_f64().filter(|d| *d > 0.0))
         .unwrap_or(12.7);
     let dogbones = params["dogbones"].as_str().unwrap_or("slablabs");
+    let sheet = if params["sheet_length"].is_number() || params["sheet_width"].is_number() { Some(nest::sheet_of(params)?) } else { None };
+    let folding = fold::Settings::from_params(params, sheet, router)?;
+    let mut stands: Vec<Option<fold::Stand>> = Vec::new();
     let (mut critical, mut checks_warn) = (Vec::<String>::new(), Vec::<String>::new());
     let mut slab_parts = 0;
     let mut kerf_parts = 0;
@@ -670,6 +674,7 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
                     }
                     kerf_parts += 1;
                 }
+                stands.push(folding.as_ref().and_then(|_| fold::stand(mesh, &l, placings.get(&body.definition), own_box(name))));
                 done.push(json!({
                     "name": name, "definition": body.definition, "material": material(name), "thickness": l.flat.thickness,
                     "size": l.flat.size, "outline": l.flat.outline, "holes": l.flat.holes,
@@ -688,7 +693,17 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
             Err(reason) => failed.push(json!({"name": name, "reason": reason})),
         }
     }
-    let mut message = format!("{} panels laid flat, {} failed", done.len(), failed.len());
+    let laid_count = done.len();
+    let mut fold_notes = Vec::new();
+    let mut blanks = 0;
+    if let Some(set) = &folding {
+        let joined = fold::join(done, &stands, set);
+        (done, fold_notes, blanks) = (joined.panels, joined.notes, joined.blanks);
+    }
+    let mut message = format!("{} panels laid flat, {} failed", laid_count, failed.len());
+    if blanks > 0 {
+        message.push_str(&format!(", {} of them folded into {blanks} miterfolds", laid_count + blanks - done.len()));
+    }
     if kerf_parts > 0 {
         message.push_str(&format!(", {kerf_parts} of them bent parts with kerfs"));
     }
@@ -715,6 +730,7 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
              cut and bend a scrap of the same board with these settings before a real part"
         ));
     }
+    notes.extend(fold_notes);
     Ok(json!({"count": done.len(), "panels": done, "failed": failed, "bent": bent, "left_out": left_out,
               "notes": notes, "checks": {"critical": critical, "warnings": checks_warn}, "message": message}))
 }

@@ -24,9 +24,12 @@ It works best with [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woo
 plugin, because Woodwork names each part and Cutwork reads the grain and edge banding from those names. Any other
 flat board of even thickness works too.
 
+It also cuts parts from [SlabLabs](https://github.com/GcodeGearHead/SlabLabs), a plugin that slices a solid into
+flat, interlocking parts. [How to use the two together](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/slablabs.md).
+
 > **Before you cut:** the Biesse CIX has cut outlines and holes on a real Rover. The G-code, grooves, V cuts, saw
-> cuts and kerf bending have **not** been run on a machine yet. Check every new kind of job in a viewer or bSolid, and
-> air-cut it first.
+> cuts, miterfolds and kerf bending have **not** been run on a machine yet, and the skin a folding head leaves
+> is a placeholder. Check every new kind of job in a viewer or bSolid, and air-cut it first.
 > [What it can't do yet](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/limits.md)
 
 ## Install
@@ -75,10 +78,10 @@ Sheets start at 4 × 8 ft. Part spacing must be at least your router's diameter.
 - [Biesse CIX](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/biesse-cix.md): tool names, worklists and
   what has been proven on a machine.
 - [Beam saw](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/beam-saw.md): rip patterns and cut lists.
+- [Miterfolds](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/miterfolds.md): boards that meet at a
+  miter cut as one piece and folded, when it fits the sheet.
 - [Kerf bending](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/kerf-bending.md): settings, and why to try a
   scrap first.
-- [SlabLabs slices](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/slablabs.md): cutting interlocking parts
-  on a router.
 - [What it can't do yet](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/limits.md)
 - [Working on the code](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/building.md): building it, and the
   output fields for scripts.

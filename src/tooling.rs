@@ -44,6 +44,10 @@ pub struct Tooling {
     pub saw_kerf: f64,
     /// The blade's diameter, mm: how far its cut runs out past a groove's end at the top face.
     pub saw_dia: f64,
+    /// The folding head for miterfolds.
+    pub fold: FoldHead,
+    /// The big saw that takes most of a miterfold out ahead of the folding head.
+    pub fold_saw: FoldSaw,
     /// Bore diameters drilled with another bit: (in the model, on the machine), mm.
     pub bore_map: Vec<(f64, f64)>,
     /// How deep each router pass goes, mm; 0 leaves it to the post (Biesse CIX: the full depth in
@@ -54,6 +58,47 @@ pub struct Tooling {
     pub peck_depth: f64,
     /// A thin skin left under through cuts to hold parts down: see `OnionSkin`.
     pub onion: OnionSkin,
+}
+
+/// A folding head: a wide V-rimmed cutter that runs with its axis lying flat, as a saw does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoldHead {
+    /// Its name in the machine's tool table; empty cuts no folds with it.
+    pub tool: String,
+    /// Its diameter, mm: how far its cut runs out past the end of a fold.
+    pub dia: f64,
+    /// Its width across the V, mm: half of it is as deep as it cuts.
+    pub width: f64,
+    pub rpm: f64,
+    /// Working feed, mm/min.
+    pub feed: f64,
+    /// Passes a fold is cut in.
+    pub passes: u32,
+}
+
+impl Default for FoldHead {
+    /// The head in the CIX file this was written from.
+    fn default() -> Self {
+        FoldHead { tool: String::new(), dia: 181.8, width: 61.0, rpm: 4000.0, feed: 4000.0, passes: 4 }
+    }
+}
+
+/// A big saw blade the machine tilts to 45°, for the sides of a miterfold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FoldSaw {
+    /// Its name in the machine's tool table; empty cuts no folds with it.
+    pub tool: String,
+    /// Its diameter, mm: how far its cut runs out past the end of a fold.
+    pub dia: f64,
+    /// Its cut width, mm.
+    pub kerf: f64,
+}
+
+impl Default for FoldSaw {
+    /// The blade in the program this was written from.
+    fn default() -> Self {
+        FoldSaw { tool: String::new(), dia: 300.0, kerf: 3.2 }
+    }
 }
 
 /// Which through cuts an onion skin is left under.
@@ -168,6 +213,8 @@ impl Default for Tooling {
             saw_tool: String::new(),
             saw_kerf: 4.0,
             saw_dia: 120.0,
+            fold: FoldHead::default(),
+            fold_saw: FoldSaw::default(),
             bore_map: Vec::new(),
             pass_depth: 0.0,
             peck_depth: 0.0,
@@ -222,6 +269,19 @@ impl Tooling {
             saw_tool: text("saw_tool"),
             saw_kerf: options["saw_kerf"].as_f64().filter(|k| *k > 0.0).unwrap_or(4.0),
             saw_dia: options["saw_dia"].as_f64().filter(|d| *d > 0.0).unwrap_or(120.0),
+            fold: {
+                let d = FoldHead::default();
+                let num = |k: &str, or: f64| options[k].as_f64().filter(|v| *v > 0.0).unwrap_or(or);
+                FoldHead {
+                    tool: text("fold_tool"), dia: num("fold_dia", d.dia), width: num("fold_width", d.width),
+                    rpm: num("fold_rpm", d.rpm), feed: num("fold_feed", d.feed), passes: num("fold_passes", d.passes as f64).round().max(1.0) as u32,
+                }
+            },
+            fold_saw: {
+                let d = FoldSaw::default();
+                let num = |k: &str, or: f64| options[k].as_f64().filter(|v| *v > 0.0).unwrap_or(or);
+                FoldSaw { tool: text("fold_saw_tool"), dia: num("fold_saw_dia", d.dia), kerf: num("fold_saw_kerf", d.kerf) }
+            },
             bore_map: parse_bore_map(&text("bore_map"))?,
             pass_depth: step(options, "pass_depth", "Router depth per pass")?,
             peck_depth: step(options, "peck_depth", "Drill peck depth")?,
@@ -295,6 +355,27 @@ impl Tooling {
                 t.saw_dia = positive(&sw["dia"], "saw dia")?;
             }
         }
+        let fh = &v["folding_head"];
+        if !fh.is_null() {
+            t.fold.tool = name(fh, "folding_head")?;
+            for (key, slot) in [("dia", &mut t.fold.dia), ("width", &mut t.fold.width), ("rpm", &mut t.fold.rpm), ("feed", &mut t.fold.feed)] {
+                if !fh[key].is_null() {
+                    *slot = positive(&fh[key], &format!("folding_head {key}"))?;
+                }
+            }
+            if !fh["passes"].is_null() {
+                t.fold.passes = positive(&fh["passes"], "folding_head passes")?.round().max(1.0) as u32;
+            }
+        }
+        let fs = &v["folding_saw"];
+        if !fs.is_null() {
+            t.fold_saw.tool = name(fs, "folding_saw")?;
+            for (key, slot) in [("dia", &mut t.fold_saw.dia), ("kerf", &mut t.fold_saw.kerf)] {
+                if !fs[key].is_null() {
+                    *slot = positive(&fs[key], &format!("folding_saw {key}"))?;
+                }
+            }
+        }
         let st = &v["steps"];
         if !st.is_null() {
             if !st.is_object() {
@@ -347,6 +428,9 @@ impl Tooling {
             "grooves": self.groove_tools.iter().map(|(n, d)| json!({"name": n, "dia": d})).collect::<Vec<_>>(),
             "v_bit": {"name": self.v_tool, "angle": self.v_angle, "below": self.v_extra},
             "saw": {"name": self.saw_tool, "kerf": self.saw_kerf, "dia": self.saw_dia},
+            "folding_head": {"name": self.fold.tool, "dia": self.fold.dia, "width": self.fold.width, "rpm": self.fold.rpm,
+                             "feed": self.fold.feed, "passes": self.fold.passes},
+            "folding_saw": {"name": self.fold_saw.tool, "dia": self.fold_saw.dia, "kerf": self.fold_saw.kerf},
             "bore_map": self.bore_map.iter().map(|(m, b)| json!({"model": m, "machine": b})).collect::<Vec<_>>(),
             "steps": {"pass_depth": self.pass_depth, "peck_depth": self.peck_depth},
             "onion_skin": {
@@ -373,6 +457,14 @@ impl Tooling {
         }
         if !self.saw_tool.is_empty() {
             s.push_str(&format!("  saw {} kerf {} Ø{}\n", self.saw_tool, self.saw_kerf, self.saw_dia));
+        }
+        if !self.fold.tool.is_empty() {
+            let f = &self.fold;
+            s.push_str(&format!("  folding head {} Ø{}, {} wide, {} rpm, feed {}, {} passes\n", f.tool, f.dia, f.width, f.rpm, f.feed, f.passes));
+        }
+        if !self.fold_saw.tool.is_empty() {
+            let f = &self.fold_saw;
+            s.push_str(&format!("  folding saw {} Ø{}, kerf {} (after it the folding head makes one pass, at the tool table's speeds)\n", f.tool, f.dia, f.kerf));
         }
         for (m, b) in &self.bore_map {
             s.push_str(&format!("  bore Ø{m} drilled Ø{b}\n"));
@@ -468,6 +560,8 @@ mod tests {
             saw_tool: "SAW4".into(),
             saw_kerf: 4.0,
             saw_dia: 120.0,
+            fold: FoldHead { tool: "FOLD".into(), dia: 180.0, width: 60.0, rpm: 3500.0, feed: 3000.0, passes: 6 },
+            fold_saw: FoldSaw { tool: "BIGSAW".into(), dia: 250.0, kerf: 3.0 },
             bore_map: vec![(7.0, 8.0)],
             pass_depth: 6.0,
             peck_depth: 10.0,

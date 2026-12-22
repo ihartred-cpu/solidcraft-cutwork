@@ -857,6 +857,10 @@ impl Plan {
                     }
                 }
                 "pocket" if on_top => self.pocket(name, op, place, t, tools, o, panel),
+                "fold" => self.skipped.push(format!(
+                    "{name}: fold line {} at {} is not cut by this post: program it by hand, {} deep",
+                    op["label"].as_str().unwrap_or(""), at(&op["center"]), num_short(op["depth"].as_f64().unwrap_or(0.0))
+                )),
                 "bevel" => self.skipped.push(format!("{name}: mitre at {} is not V-cut by this post: that end is cut square", at(&op["center"]))),
                 _ => {
                     let what = match kind {
