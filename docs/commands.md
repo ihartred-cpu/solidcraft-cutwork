@@ -49,6 +49,7 @@ The command refuses to run while an earlier nest is still in the design: delete 
 - `router_tool`, default empty: the main router's name in your machine's tool table (CIX `TNM`). Empty leaves it out.
 - `groove_tools`, default empty: smaller routers for grooves, as `NAME:DIA` (for example `T6:6.35`), comma separated. A groove narrower than the main router and every named one is left out and listed as `NOT CUT`.
 - `v_tool`, `v_angle` (90), `v_extra` (0.3): the V-bit for mitred ends, its included angle, and how far its tip goes below the board. Empty `v_tool` writes no V cuts.
+- `carve_faces` (**Faces to V-carve**), with `v_dia`, `carve_depth`, `carve_feed` and `carve_motion`: see [V-carving](v-carving.md). `carve_faces` is on the Flatten and Nest forms too.
 - `saw_tool`, `saw_kerf` (4), `saw_dia` (120): a saw blade for edge-to-edge grooves (Biesse CIX post only). Empty routes every groove.
 - `bore_map`, default empty: bore diameters drilled with another bit, as `MODEL=MACHINE` (for example `7=8` drills 7 mm holes with an 8 mm bit). Empty drills every hole as drawn.
 - `tooling_file`, `use_tooling_file`, `save_tooling`: keep your tools in a file in the output folder (see [Tooling file](#tooling-file)).
@@ -87,8 +88,13 @@ The plugin tries to fail safe rather than cut something wrong:
 - A groove narrower than the main router is cut with a smaller named router, in side-by-side passes. A groove narrower than every named router is left out as `NOT CUT`, and the review shows it before any file is written. A groove is never cut wider than drawn.
 - A rabbet or shoulder narrower than the main router is cut with the router hanging over the part's edge, by no more than the part spacing.
 - A cut it can't read (a groove or slot in an edge, a biscuit slot, a moulded edge), and a groove or rabbet left on the underside, is a warning in the review.
+- A pocket with a raised shape in it (the letters of a sign, a boss, the counter of an engraved `0`) is cleared
+  round the shape with your smallest named router, whose edge never crosses it. Gaps narrower than that router are
+  left standing. A raised-letter sign's screw holes are drilled from the face that is up, and the margin outside its
+  border is cleared as one pocket, without nubs at the corners.
+- A shallow cut too fine for any flat tool is engraved with the V-bit (see [V-carving](v-carving.md#fine-numbers-and-lines-engraving)).
 - Countersinks are not routed. The hole under one is drilled and the countersink is listed in the report.
-- Mitred ends get a V-bit pass after the outlines, so the V-bit only takes the bevel off an edge the router has already cut. It runs up to 25.4 mm (1 in) past each corner, or less where it would cut a neighbouring part or the part itself (listed in `report.txt`). Leave about 45 mm beyond a mitre's ends on a 19 mm board for the full run. Without a V tool named, or where the cut would reach a neighbouring part even with no run, the end is routed square and listed.
+- Mitred ends get a V-bit pass before any outline is cut, while the sheet still holds every part. The V-bit cuts through solid board there, so its feed must suit a full-depth V. It runs up to 25.4 mm (1 in) past each corner, or less where it would cut a neighbouring part or the part itself (listed in `report.txt`). Leave about 45 mm beyond a mitre's ends on a 19 mm board for the full run. Without a V tool named, or where the cut would reach a neighbouring part even with no run, the end is routed square and listed.
 - With the Biesse CIX post and a saw blade named, a straight top-face groove that runs edge to edge is sawn (a `GEO` line and a `CUT_GEO` per pass, passes side by side when it is wider than the kerf). Stopped grooves, grooves narrower than the kerf or wider than four kerfs, cuts deeper than 0.35 of the blade, and cuts whose run-out would reach a neighbouring part are routed, and the reason is listed. Not yet cut on a machine: check saw cuts in bSolid first.
 - Anything it can't place or can't write is listed in `report.txt`.
 

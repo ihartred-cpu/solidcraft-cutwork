@@ -701,6 +701,21 @@ impl<'a> Prog<'a> {
     }
 
     /// A drilled hole, pecked `step` at a time, clearing above the top between pecks.
+    fn trace(&mut self, run: &[crate::carve::P3], feed: f64) {
+        if run.len() < 2 {
+            return;
+        }
+        self.rapid([run[0][0], run[0][1]]);
+        self.plunge(-run[0][2]);
+        for q in &run[1..] {
+            let f = self.f(feed);
+            let (x, y, z) = (self.n(q[0]), self.n(q[1]), self.n(self.z0 - q[2]));
+            self.line(&format!("G1 X{x} Y{y} Z{z}{f}"));
+            self.z = Some(-q[2]);
+        }
+        self.retract();
+    }
+
     fn peck(&mut self, at: P2, depth: f64, step: f64) {
         self.rapid(at);
         for z in levels(depth, step) {
@@ -809,6 +824,8 @@ struct Plan {
     cleanup: Vec<(Path, f64, bool)>,
     skipped: Vec<String>,
     mapped: Vec<(f64, f64)>,
+    /// V-bit runs: (x, y, depth)
+    carved: Vec<Vec<crate::carve::P3>>,
 }
 
 /// Where a part's points go: as they are (a panel program), or onto a sheet.
@@ -876,6 +893,38 @@ impl Plan {
                     self.skipped.push(format!("{name}: {what} at {} on {face} not written", at(&op["center"])));
                 }
             }
+        }
+        if !tools.v_tool.is_empty() && !panel["kerf"].is_object() {
+            let mut cuts = 0;
+            for op in panel["ops"].as_array().into_iter().flatten() {
+                let Some((region, depth)) = crate::carve::engraving(op, tools.router_dia) else { continue };
+                let cutters = crate::carve::Cutters { max_depth: depth, ..tools.cutters(o.stepover) };
+                self.carved.extend(crate::carve::plan(&[region], t, &cutters).strokes.iter().map(|s| {
+                    s.iter().map(|p| { let q = place.map([p[0], p[1]]); [q[0], q[1], p[2]] }).collect::<Vec<_>>()
+                }));
+                cuts += 1;
+            }
+            if cuts > 0 {
+                self.skipped.push(format!(
+                    "ENGRAVE  {name}: {cuts} fine cuts with the V-bit (not yet run on a machine: check it first)"
+                ));
+            }
+        }
+        let regions = crate::carve::of_panel(panel);
+        if !regions.is_empty() {
+            let carve = crate::carve::plan(&regions, t, &tools.cutters(o.stepover));
+            let map = |run: &Vec<P2>| run.iter().map(|&p| place.map(p)).collect::<Vec<P2>>();
+            if !carve.clear.is_empty() {
+                self.pockets.push((carve.clear.iter().map(map).collect(), None, carve.floor));
+            }
+            self.grooves.extend(carve.walls.iter().map(|w| (map(w), carve.floor)));
+            self.skipped.push(format!(
+                "V-CARVE  {name}: {} V-bit runs, up to {} deep (not yet run on a machine: check it first)",
+                carve.strokes.len(), num_short(carve.deepest())
+            ));
+            self.carved.extend(carve.strokes.iter().map(|s| {
+                s.iter().map(|p| { let q = place.map([p[0], p[1]]); [q[0], q[1], p[2]] }).collect()
+            }));
         }
         for hole in panel["holes"].as_array().into_iter().flatten() {
             let h = ccw(pts(hole).into_iter().map(|p| place.map(p)).collect());
@@ -950,6 +999,16 @@ impl Plan {
     #[allow(clippy::too_many_arguments)]
     fn pocket(&mut self, name: &str, op: &Value, place: Place, t: f64, tools: &Tooling, o: &Opts, panel: &Value) {
         let d = tools.router_dia;
+        // fine shallow work goes to the V-bit, with the carving
+        if !panel["kerf"].is_object() && crate::carve::engraving(op, d).is_some() {
+            if !tools.v_tool.is_empty() {
+                return;
+            }
+            let hint = "Fine shallow cuts (numbers, lines) can be engraved: name the V-bit in V tool".to_string();
+            if !self.skipped.contains(&hint) {
+                self.skipped.push(hint);
+            }
+        }
         let mouth = ccw(pts(&op["outline"]));
         if mouth.len() < 3 {
             return;
@@ -958,6 +1017,26 @@ impl Plan {
         let depth = if through { t + o.cut_below } else { op["depth"].as_f64().unwrap_or(0.0) };
         let kerfs = panel["kerf"].is_object();
         let at = if kerfs { crate::cix::KERFS.to_string() } else { fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0]))) };
+        let islands: Vec<Vec<P2>> = (op["islands"].as_array().into_iter().flatten())
+            .map(|r| pts(r).into_iter().map(|p| place.map(p)).collect())
+            .collect();
+        if !islands.is_empty() && !through {
+            let size = pt(&panel["size"]);
+            let poly: Vec<P2> = crate::pocket::over_edges(&mouth, size, d / 2.0).into_iter().map(|p| place.map(p)).collect();
+            let runs = crate::pocket::runs(&poly, &islands, d / 2.0, d * o.stepover, o.climb);
+            if runs.is_empty() {
+                self.skipped.push(format!("NOT CUT  {name}: pocket at {at} is narrower than the Ø{} router", num_short(d)));
+                return;
+            }
+            if crate::pocket::pinched(&poly, &islands, d) {
+                self.skipped.push(format!(
+                    "{name}: pocket at {at}: gaps narrower than the Ø{} router are left standing round its raised parts",
+                    num_short(d)
+                ));
+            }
+            self.pockets.push((runs, None, depth));
+            return;
+        }
         if let Some((a, b, width)) = narrow_groove(&mouth) {
             let (size, edge) = (pt(&panel["size"]), pts(&panel["outline"]));
             // a rabbet or a shoulder: the router hangs over the panel's edge
@@ -1067,11 +1146,15 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
         let _ = write!(tools_line, "T{} Ø{} mm drill, ", k + 2, num_short(*s));
     }
     let _ = write!(tools_line, "T1 {router}");
+    let v_number = sizes.len() + 2;
+    let v_bit = format!("T{v_number} {}{}° V-bit", if tools.v_tool.is_empty() { String::new() } else { format!("{} ", tools.v_tool) }, num_short(tools.v_angle));
+    if !plan.carved.is_empty() {
+        let _ = write!(tools_line, ", {v_bit}");
+    }
     p.comment(&format!("Tools in order: {tools_line}"));
     p.line(&format!("G90 G94 G17 {}", if o.inch { "G20" } else { "G21" }));
     p.retract();
     let pass = pass_step(tools, o);
-    let has_router_work = !(plan.circles.is_empty() && plan.grooves.is_empty() && plan.pockets.is_empty() && plan.cutouts.is_empty() && plan.outlines.is_empty());
     let mut first = true;
     for (k, s) in sizes.iter().enumerate() {
         let what = format!("T{} Ø{} mm drill", k + 2, num_short(*s));
@@ -1088,13 +1171,18 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
             }
         }
     }
-    if has_router_work {
-        if first {
-            p.comment(&format!("Start with T1 {router} loaded, Z0 set"));
+    let inside = !(plan.circles.is_empty() && plan.grooves.is_empty() && plan.pockets.is_empty());
+    let outside = !(plan.cutouts.is_empty() && plan.outlines.is_empty());
+    let load = |p: &mut Prog, first: &mut bool, number: usize, what: &str| {
+        if std::mem::take(first) {
+            p.comment(&format!("Start with {what} loaded, Z0 set"));
             p.spindle_on();
         } else {
-            p.tool_change(1, &format!("T1 {router}"));
+            p.tool_change(number, what);
         }
+    };
+    if inside {
+        load(&mut p, &mut first, 1, &format!("T1 {router}"));
         for (c, dia, depth) in &plan.circles {
             p.circle(*c, *dia, r, d * o.stepover, &levels(*depth, pass));
         }
@@ -1111,6 +1199,17 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
                 let tabbed: Vec<(Seg, bool)> = w.segs.iter().map(|&s| (s, false)).collect();
                 p.closed(w, &tabbed, &levels(*depth, pass), None);
             }
+        }
+    }
+    if !plan.carved.is_empty() {
+        load(&mut p, &mut first, v_number, &v_bit);
+        for run in &plan.carved {
+            p.trace(run, tools.carve_feed);
+        }
+    }
+    if outside {
+        if !inside || !plan.carved.is_empty() {
+            load(&mut p, &mut first, 1, &format!("T1 {router}"));
         }
         let tab_z = (o.tabs > 0 && o.tab_height > 0.0).then_some(-t + o.tab_height);
         // a cut-out's waste is held by up to two tabs too, so it is not thrown

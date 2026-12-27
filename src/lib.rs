@@ -1,6 +1,7 @@
 //! Cutwork: lays woodwork panels flat and nests them on sheets. The modules are plain Rust
 //! over app commands, so `cargo test` covers them; only `guest` touches the wasm bindings.
 
+mod carve;
 pub mod cix;
 mod floors;
 mod fold;
@@ -14,6 +15,7 @@ mod slablabs;
 mod slots;
 pub mod saw;
 pub mod paper;
+pub mod pocket;
 pub mod gcode;
 pub mod post;
 mod role;
@@ -135,8 +137,12 @@ fn cut(op: &geom::Op) -> Value {
         json!({"kind": op.kind, "face": op.face, "center": op.center, "diameter": op.diameter,
                "depth": op.depth, "through": op.through, "axis": op.axis})
     } else {
-        json!({"kind": op.kind, "face": op.face, "center": op.center, "outline": op.outline,
-               "depth": op.depth, "through": op.through, "axis": op.axis})
+        let mut out = json!({"kind": op.kind, "face": op.face, "center": op.center, "outline": op.outline,
+               "depth": op.depth, "through": op.through, "axis": op.axis});
+        if !op.islands.is_empty() {
+            out["islands"] = json!(op.islands);
+        }
+        out
     }
 }
 
@@ -331,16 +337,19 @@ fn turn_of(placings: Option<&Vec<Place>>, mesh: &Value, own: Option<([f64; 3], [
     }
 }
 
-/// The faces picked to lie up (`up_faces`, selection references `{type: face, body, index}`),
-/// as each picked body's face normal, read with `model.faces` (by its definition). A pick that
-/// is not a flat face, or names a body twice, says why instead. Only bodies in `keep` are
-/// looked at.
-fn up_picks(params: &Value, keep: &[Named], run: Run) -> Result<HashMap<String, Result<[f64; 3], String>>, String> {
+/// The faces picked in `field` (`up_faces` or `carve_faces`, selection references
+/// `{type: face, body, index}`), as each picked body's face normal, read with `model.faces` (by
+/// its definition). A pick that is not a flat face, or names a body twice for `up_faces` (several
+/// carve picks on one body count once), says why instead. Only bodies in `keep` are looked at.
+fn face_picks(params: &Value, field: &str, keep: &[Named], run: Run) -> Result<HashMap<String, Result<[f64; 3], String>>, String> {
     let mut out: HashMap<String, Result<[f64; 3], String>> = HashMap::new();
-    for pick in params["up_faces"].as_array().into_iter().flatten() {
+    for pick in params[field].as_array().into_iter().flatten() {
         let Some(body) = pick["body"].as_str() else { continue };
         let Some(named) = keep.iter().find(|k| k.name == body) else { continue };
         if out.contains_key(body) {
+            if field == "carve_faces" {
+                continue;
+            }
             out.insert(body.to_string(), Err("more than one face was picked to lie up".into()));
             continue;
         }
@@ -365,6 +374,40 @@ fn up_picks(params: &Value, keep: &[Named], run: Run) -> Result<HashMap<String, 
         out.insert(body.to_string(), normal);
     }
     Ok(out)
+}
+
+/// The blind recesses in the face lying up, taken over from the cuts already read there, so
+/// that a letter is carved and not also routed, cleared or cut through.
+fn carve_recesses(l: &mut geom::Laid) -> Vec<carve::Region> {
+    let beneath = |p: [f64; 2]| l.faces[1].iter().any(|t| floors::inside(p, t));
+    let regions: Vec<carve::Region> =
+        carve::regions(&l.faces[0]).into_iter().filter(|r| r.sample().is_some_and(beneath)).collect();
+    if regions.is_empty() {
+        return regions;
+    }
+    let of = |p: [f64; 2]| {
+        regions.iter().any(|r| {
+            r.holds(p) || std::iter::once(&r.outer).chain(&r.holes).any(|g| floors::to_ring(p, g) < 0.05)
+        })
+    };
+    l.ops.retain(|o| {
+        let cut = o.face == "ref" && !o.through && matches!(o.kind, "pocket" | "bore" | "countersink");
+        let taken = if o.outline.is_empty() {
+            of([o.center[0], o.center[1]])
+        } else {
+            o.outline.iter().all(|q| of([q[0], q[1]]))
+        };
+        !(cut && taken)
+    });
+    // a C or an L read as a hole through the board is a mouth here
+    l.flat.holes.retain(|h| {
+        !regions.iter().any(|r| {
+            (floors::area2(h).abs() - floors::area2(&r.outer).abs()).abs() < 0.01 * floors::area2(&r.outer).abs()
+                && h.iter().all(|q| floors::to_ring(*q, &r.outer) < 0.05)
+        })
+    });
+    l.warnings.retain(|w| !w.contains("goes round a raised part"));
+    regions
 }
 
 /// Whether a board is turned over so the picked face lies up: `normal` is the face's outward
@@ -433,11 +476,16 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
     });
     // one run may send 256 commands: the lists, a mesh per body (the placings of one body share
     // it; a free-form body's coarse one too) and a face list per picked body
-    let picked_bodies = (params["up_faces"].as_array().into_iter().flatten())
-        .filter_map(|p| p["body"].as_str())
-        .filter(|b| keep.iter().any(|k| k.name == *b))
-        .collect::<std::collections::HashSet<_>>()
-        .len();
+    let picked_bodies: usize = ["up_faces", "carve_faces"]
+        .iter()
+        .map(|field| {
+            (params[*field].as_array().into_iter().flatten())
+                .filter_map(|p| p["body"].as_str())
+                .filter(|b| keep.iter().any(|k| k.name == *b))
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+        })
+        .sum();
     // the boxes of every panel, not only the picked: a cabinet's back and side say which way
     // its width and its front run
     let every = panel_names("", run)?;
@@ -516,7 +564,8 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
     };
     let own_box = |name: &str| boxes.iter().find(|(_, n)| n.name == name).map(|(b, _)| (b.lo, b.hi));
     let placings = body_placings(&list);
-    let picks = up_picks(params, &keep, run)?;
+    let picks = face_picks(params, "up_faces", &keep, run)?;
+    let carves = face_picks(params, "carve_faces", &keep, run)?;
     let material = |name: &str| {
         (measured["bodies"].as_array().into_iter().flatten())
             .find(|b| b["name"] == name)
@@ -608,6 +657,27 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
                         None
                     }
                 };
+                // the normal of the face to carve, and which way up that puts the board
+                let carve = match carves.get(name) {
+                    None => None,
+                    Some(_) if is_kerfed => {
+                        checks_warn.push(format!("{name}: NOT CARVED, a kerf-bent part cannot be V-carved"));
+                        None
+                    }
+                    Some(Ok(normal)) => {
+                        let named = turn_of(placings.get(&body.definition), mesh, own_box(&body.definition));
+                        let flip = flip_for_pick(l.up, *normal, named.known());
+                        if flip.is_none() {
+                            checks_warn.push(format!("{name}: NOT CARVED, the face picked to V-carve is an edge"));
+                        }
+                        flip
+                    }
+                    Some(Err(why)) => {
+                        checks_warn.push(format!("{name}: NOT CARVED, {why}"));
+                        None
+                    }
+                };
+                let picked = picked.or(carve);
                 let flipped = match (picked, face_up) {
                     (Some(flip), _) => flip,
                     _ if is_kerfed => false,
@@ -623,6 +693,17 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
                     geom::flip(&mut l);
                 }
                 let under = if flipped { top } else { back };
+                let mut regions = Vec::new();
+                if let Some(flip) = carve {
+                    if flip != flipped {
+                        checks_warn.push(format!("{name}: NOT CARVED, the face picked to V-carve is not the one picked to lie up"));
+                    } else {
+                        regions = carve_recesses(&mut l);
+                        if regions.is_empty() {
+                            checks_warn.push(format!("{name}: NOT CARVED, no blind recess in the face picked to V-carve"));
+                        }
+                    }
+                }
                 // a groove, rabbet or shoulder left underneath is a joint that will not go together
                 let below = l.ops.iter().filter(|o| o.face == "back" && o.kind == "pocket").count();
                 if below > 0 {
@@ -682,6 +763,7 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
                     "grain": grain.0, "no_turn": grain.1, "banding": banding,
                     "ops": l.ops.iter().map(cut).collect::<Vec<_>>(), "warnings": l.warnings,
                     "slots": slot_json, "slablabs": sliced, "kerf": kerf_json,
+                    "carve": regions.iter().map(carve::Region::to_json).collect::<Vec<_>>(),
                     // a bent body cannot be moved to lie flat, so Nest in model makes no copy of it
                     "frame": if is_kerfed { Value::Null } else { model::frame(mesh, &l) },
                     // where solid.move copies it from (its definition's first placing), so Nest
@@ -1835,4 +1917,81 @@ mod guest {
     }
 
     export!(Cutwork);
+}
+
+#[cfg(test)]
+mod carve_e2e {
+    use super::*;
+
+    /// A 200 x 100 x 18 sign: a square O, a C, a fine line 0.6 wide and 0.5 deep, and a hole right through.
+    fn sign(command: &str, _: Value) -> Result<Value, String> {
+        let b = |x: f64, y: f64, x0: f64, y0: f64, x1: f64, y1: f64| x > x0 && x < x1 && y > y0 && y < y1;
+        Ok(match command {
+            "inspect.measure" => json!({"bodies": [{"name": "Sign", "material": "MDF"}]}),
+            "model.faces" => json!({"faces": [{"index": 1, "surface_type": "plane", "plane_normal": [0, 0, 1]}]}),
+            "component.list" => json!({"components": []}),
+            _ => geom::tests::blocks(
+                &[0.0, 20.0, 28.0, 52.0, 60.0, 80.0, 88.0, 110.0, 130.0, 160.0, 160.6, 180.0, 200.0],
+                &[0.0, 20.0, 28.0, 62.0, 70.0, 80.0, 90.0, 100.0],
+                &[0.0, 15.0, 17.5, 18.0],
+                move |x, y, z| {
+                    let o = b(x, y, 20.0, 20.0, 60.0, 70.0) && !b(x, y, 28.0, 28.0, 52.0, 62.0);
+                    let c = b(x, y, 80.0, 20.0, 110.0, 70.0) && !b(x, y, 88.0, 28.0, 110.0, 62.0);
+                    let line = b(x, y, 160.0, 20.0, 160.6, 70.0);
+                    let through = b(x, y, 130.0, 80.0, 160.0, 90.0);
+                    !(through || ((o || c) && z > 15.0) || (line && z > 17.5))
+                },
+            ),
+        })
+    }
+
+    #[test]
+    fn a_carved_face_is_carved_and_nothing_on_it_is_routed_or_cut_through() {
+        let pick = json!([{"type": "face", "body": "Sign", "index": 1}]);
+        let params = json!({"match": "", "carve_faces": pick, "v_tool": "V90", "router_tool": "R", "review": "critical_only"});
+        let out = execute("flatten", &params, &mut sign).unwrap();
+        let panel = &out["panels"][0];
+        assert_eq!(panel["carve"].as_array().unwrap().len(), 3, "{panel}");
+        assert!(panel["ops"].as_array().unwrap().iter().all(|o| o["through"] == true), "{panel}");
+        assert_eq!(panel["holes"].as_array().unwrap().len(), 1);
+        let mut inner: Vec<usize> = panel["carve"].as_array().unwrap().iter().map(|r| r["holes"].as_array().unwrap().len()).collect();
+        inner.sort();
+        assert_eq!(inner, [0, 0, 1]);
+        let tools = tooling::Tooling::from_options(&params).unwrap();
+        let nc = gcode::Opts::from_options(&params).unwrap();
+        let (text, notes) = gcode::panel_nc(panel, &tools, &nc);
+        assert!(text.contains("V-bit") && notes.iter().any(|n| n.starts_with("V-CARVE")), "{text}\n{notes:?}");
+        // the O's strokes are 8 wide: 4 deep with a 90 degree bit
+        assert!(text.contains("Z-4 ") || text.contains("Z-4\n"), "{text}");
+        let (cix, _) = cix::panel_cix(panel, &tools);
+        assert!(cix.contains("TNM,VALUE=\"V90\""), "{cix}");
+        assert!(!cix.contains("NAME=ISO"));
+        let iso = tooling::Tooling { carve_iso: true, ..tools.clone() };
+        let (cix, _) = cix::panel_cix(panel, &iso);
+        assert!(cix.contains("VALUE=\"G179\"") && cix.contains("G01 X"), "{cix}");
+        let none = tooling::Tooling { v_tool: String::new(), ..tools };
+        assert!(cix::panel_cix(panel, &none).1.iter().any(|n| n.starts_with("NOT CUT")));
+    }
+
+    #[test]
+    fn a_fine_line_nobody_picked_is_engraved_when_a_v_tool_is_named() {
+        let params = json!({"match": "", "v_tool": "V90", "router_tool": "R", "review": "critical_only"});
+        let out = execute("flatten", &params, &mut sign).unwrap();
+        let panel = &out["panels"][0];
+        let tools = tooling::Tooling::from_options(&params).unwrap();
+        let nc = gcode::Opts::from_options(&params).unwrap();
+        let (text, notes) = gcode::panel_nc(panel, &tools, &nc);
+        assert!(notes.iter().any(|n| n.starts_with("ENGRAVE  Sign: 1 fine")), "{notes:?}");
+        // 0.6 wide with a 90 degree bit: 0.3 deep, so the line keeps its width
+        assert!(text.contains("V-bit") && (text.contains("Z-0.3 ") || text.contains("Z-0.3\n")), "{text}");
+        assert!(!notes.iter().any(|n| n.contains("0.6 wide") || n.contains("0.6000 wide")), "{notes:?}");
+        let (cix, notes) = cix::panel_cix(panel, &tools);
+        assert!(cix.contains("TNM,VALUE=\"V90\"") && notes.iter().any(|n| n.starts_with("ENGRAVE")), "{notes:?}");
+        assert!(!notes.iter().any(|n| n.contains("0.6 wide") || n.contains("0.6000 wide")), "{notes:?}");
+        let none = tooling::Tooling { v_tool: String::new(), ..tools };
+        for notes in [gcode::panel_nc(panel, &none, &nc).1, cix::panel_cix(panel, &none).1] {
+            assert!(notes.iter().any(|n| n.starts_with("NOT CUT") && (n.contains("0.6 wide") || n.contains("0.6000 wide"))), "{notes:?}");
+            assert!(notes.iter().any(|n| n.contains("name the V-bit in V tool")), "{notes:?}");
+        }
+    }
 }

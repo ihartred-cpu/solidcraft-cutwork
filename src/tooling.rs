@@ -38,6 +38,14 @@ pub struct Tooling {
     pub v_angle: f64,
     /// How far the V-bit's tip goes below the board, mm, so the mitre is cut clean through.
     pub v_extra: f64,
+    /// The V-bit's diameter, mm: with its angle, how deep it can carve.
+    pub v_dia: f64,
+    /// The deepest a V-carve goes, mm; 0 leaves it to the bit and the board.
+    pub carve_depth: f64,
+    /// The V-bit's cutting feed for carving, mm/min.
+    pub carve_feed: f64,
+    /// Biesse CIX: carve moves as ISO lines inside the CIX, not native ROUT paths.
+    pub carve_iso: bool,
     /// The saw blade for straight grooves that run edge to edge; empty routes every groove.
     pub saw_tool: String,
     /// The blade's kerf (cut width), mm.
@@ -209,6 +217,10 @@ impl Default for Tooling {
             groove_tools: Vec::new(),
             v_tool: String::new(),
             v_angle: 90.0,
+            v_dia: 12.7,
+            carve_depth: 0.0,
+            carve_feed: 2500.0,
+            carve_iso: false,
             v_extra: 0.3,
             saw_tool: String::new(),
             saw_kerf: 4.0,
@@ -256,6 +268,11 @@ pub fn parse_bore_map(s: &str) -> Result<Vec<(f64, f64)>, String> {
 }
 
 impl Tooling {
+    /// What V-carving is planned with; `stepover` is the router's, as a share of it.
+    pub(crate) fn cutters(&self, stepover: f64) -> crate::carve::Cutters {
+        crate::carve::Cutters { angle: self.v_angle, dia: self.v_dia, max_depth: self.carve_depth, router: self.router_dia, stepover }
+    }
+
     /// From the export form's tool fields.
     pub fn from_options(options: &Value) -> Result<Tooling, String> {
         let text = |k: &str| options[k].as_str().unwrap_or("").trim().to_string();
@@ -266,6 +283,10 @@ impl Tooling {
             v_tool: text("v_tool"),
             v_angle: options["v_angle"].as_f64().unwrap_or(90.0),
             v_extra: options["v_extra"].as_f64().unwrap_or(0.3).max(0.0),
+            v_dia: options["v_dia"].as_f64().filter(|d| *d > 0.0).unwrap_or(12.7),
+            carve_depth: step(options, "carve_depth", "V-carve depth limit")?,
+            carve_feed: options["carve_feed"].as_f64().filter(|f| *f > 0.0).unwrap_or(2500.0),
+            carve_iso: options["carve_motion"].as_str() == Some("iso"),
             saw_tool: text("saw_tool"),
             saw_kerf: options["saw_kerf"].as_f64().filter(|k| *k > 0.0).unwrap_or(4.0),
             saw_dia: options["saw_dia"].as_f64().filter(|d| *d > 0.0).unwrap_or(120.0),
@@ -340,6 +361,9 @@ impl Tooling {
             t.v_tool = name(vb, "v_bit")?;
             if !vb["angle"].is_null() {
                 t.v_angle = positive(&vb["angle"], "v_bit angle")?;
+            }
+            if !vb["dia"].is_null() {
+                t.v_dia = positive(&vb["dia"], "v_bit dia")?;
             }
             if !vb["below"].is_null() {
                 t.v_extra = vb["below"].as_f64().filter(|d| *d >= 0.0).ok_or("tooling file: v_bit below must be 0 or more")?;
@@ -426,7 +450,7 @@ impl Tooling {
         json!({
             "router": {"name": self.router_tool, "dia": self.router_dia},
             "grooves": self.groove_tools.iter().map(|(n, d)| json!({"name": n, "dia": d})).collect::<Vec<_>>(),
-            "v_bit": {"name": self.v_tool, "angle": self.v_angle, "below": self.v_extra},
+            "v_bit": {"name": self.v_tool, "angle": self.v_angle, "dia": self.v_dia, "below": self.v_extra},
             "saw": {"name": self.saw_tool, "kerf": self.saw_kerf, "dia": self.saw_dia},
             "folding_head": {"name": self.fold.tool, "dia": self.fold.dia, "width": self.fold.width, "rpm": self.fold.rpm,
                              "feed": self.fold.feed, "passes": self.fold.passes},
@@ -556,6 +580,10 @@ mod tests {
             groove_tools: vec![("R6".into(), 6.35)],
             v_tool: "V90".into(),
             v_angle: 90.0,
+            v_dia: 12.7,
+            carve_depth: 0.0,
+            carve_feed: 2500.0,
+            carve_iso: false,
             v_extra: 0.5,
             saw_tool: "SAW4".into(),
             saw_kerf: 4.0,

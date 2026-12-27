@@ -18,7 +18,7 @@ The nest sheet draws each fold line dashed, then draws the piece by itself with 
 | `miterfold_head_left` (**Folding head stops above bottom**) | 0.2 | The same for the folding head. A placeholder, not a tested value. |
 | `miterfold_saw_left` (**Folding head stops above bottom**) | 0.1 | The same for the folding head after the saw. From a shop's own program for 19 mm board. |
 
-With `v-bit`, a Biesse CIX cuts each fold with one V-bit pass on the line, after the outlines and the mitered edges. The bit's included angle must match the fold (90° for a square corner). It runs up to 25.4 mm past each end, less where it would cut a part. A fold it cannot cut is listed as `NOT CUT` and the review stops for it. The fold's `v_extra` is not used: the tip stops short of the bottom.
+With `v-bit`, a Biesse CIX cuts each fold with one V-bit pass on the line, before the mitered edges and the outlines, while the sheet is whole. The bit's included angle must match the fold (90° for a square corner). It runs up to 25.4 mm past each end, less where it would cut a part. A fold it cannot cut is listed as `NOT CUT` and the review stops for it. The fold's `v_extra` is not used: the tip stops short of the bottom.
 
 ## Folding head
 

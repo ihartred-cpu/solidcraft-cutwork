@@ -253,7 +253,15 @@ pub fn floors(all: &[Tri], up: bool, t: f64) -> (Vec<Floor>, Vec<Floor>) {
         let d = from(f.z);
         let b = span(&f.tris);
         // whether some of the body lies between this floor and the board's face
-        let hidden = all.iter().filter(|o| o.z.iter().any(|&z| from(z) < d - 0.01)).any(|o| {
+        // A curved wall meshed coarsely leans a little: its slivers, no wider than the mesh's
+        // tolerance, are not something lying over the floor.
+        let sliver = |o: &Tri| {
+            let [a, b, c] = o.p;
+            let twice = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+            let long = [(a, b), (b, c), (c, a)].iter().map(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1])).fold(0.0, f64::max);
+            !o.flat && twice < 0.8 * long
+        };
+        let hidden = all.iter().filter(|o| !sliver(o) && o.z.iter().any(|&z| from(z) < d - 0.01)).any(|o| {
             let c = span(&[o.p]);
             if c[0] > b[2] || c[1] > b[3] || c[2] < b[0] || c[3] < b[1] {
                 return false;

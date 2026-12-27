@@ -629,6 +629,11 @@ fn piece(blank: &Blank, folds: &[&Joint], edges: &[Edge], panels: &[Value], set:
             if let Some(o) = op["outline"].as_array() {
                 op["outline"] = json!(o.iter().map(place).collect::<Option<Vec<Value>>>()?);
             }
+            if let Some(rings) = op["islands"].as_array() {
+                let moved: Option<Vec<Vec<Value>>> =
+                    rings.iter().map(|r| r.as_array().into_iter().flatten().map(place).collect()).collect();
+                op["islands"] = json!(moved?);
+            }
             let a = p3(&op["axis"])?;
             let d = l.dir([a[0], a[1]]);
             op["axis"] = json!([round3(d[0]), round3(d[1]), a[2]]);
@@ -939,10 +944,12 @@ mod tests {
         assert!(report.contains("MITERFOLD  Post Front") && report.contains("program the fold, 18.9 deep"), "{report}");
         assert_eq!(sheet.matches("class=\"fold\"").count(), 6, "on the sheet and in its own drawing");
         assert!(sheet.contains("4&quot; (101.6)") && sheet.contains("3 1/2&quot; (88.9)"));
-        // cut with a 90 degree V-bit: the four mitred edges, then the three folds, 18.9 deep
+        // cut with a 90 degree V-bit: the three folds, 18.9 deep, then the four mitred edges, all
+        // before the outline
         let f = files(post(), json!({"miterfold_cut": "v-bit", "v_tool": "VBIT", "v_angle": 90})).unwrap();
         let (cix, report) = (file(&f, ".cix"), file(&f, "report.txt"));
         assert_eq!(cix.matches("\"VBIT\"").count(), 7, "{report}");
+        assert!(cix.rfind("\"VBIT\"").unwrap() < cix.find("CRC,VALUE=2").unwrap());
         assert!(!cix.contains("NAME=GEO") && !report.contains("NOT CUT"), "{report}");
         // the longest folds run an inch past both ends of the piece
         assert!(cix.contains("XE,VALUE=2289.6500") || cix.contains("X,VALUE=2289.6500"), "{cix}");

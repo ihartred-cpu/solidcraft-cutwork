@@ -12,6 +12,9 @@ a label for every part.
 
 - **Flattens the boards.** Finds each board in the design, lays it down, and reads its holes, grooves, rabbets,
   pockets and mitred ends from its shape.
+- **Cuts sign work.** Pick a face to V-carve its lettering in 3 axes (as `ROUT` paths or ISO lines on a
+  Biesse). Fine shallow numbers and lines are engraved with the V-bit on their own, and pockets are cleared round
+  raised letters. See [V-carving and engraving](docs/v-carving.md).
 - **Nests them on sheets.** Groups boards by material and thickness and keeps the grain running the right way.
   Curved and angled parts tuck into each other.
 - **Shows you the sheets.** Draws them beside the model, with a copy of every part where it will be cut.
@@ -28,7 +31,7 @@ It also cuts parts from [SlabLabs](https://github.com/GcodeGearHead/SlabLabs), a
 flat, interlocking parts. [How to use the two together](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/slablabs.md).
 
 > **Before you cut:** the Biesse CIX has cut outlines and holes on a real Rover. The G-code, grooves, V cuts, saw
-> cuts, miterfolds and kerf bending have **not** been run on a machine yet, and the skin a folding head leaves
+> cuts, miterfolds, kerf bending, V-carving and engraving have **not** been run on a machine yet, and the skin a folding head leaves
 > is a placeholder. Check every new kind of job in a viewer or bSolid, and air-cut it first.
 > [What it can't do yet](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/limits.md)
 
@@ -80,6 +83,8 @@ Sheets start at 4 × 8 ft. Part spacing must be at least your router's diameter.
 - [Beam saw](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/beam-saw.md): rip patterns and cut lists.
 - [Miterfolds](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/miterfolds.md): boards that meet at a
   miter cut as one piece and folded, when it fits the sheet.
+- [V-carving and engraving](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/v-carving.md): lettering,
+  logos and fine lines with a V-bit.
 - [Kerf bending](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/kerf-bending.md): settings, and why to try a
   scrap first.
 - [What it can't do yet](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/limits.md)

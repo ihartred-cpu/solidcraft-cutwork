@@ -5,7 +5,7 @@
 **Biesse CIX post.** The format is matched to programs that cut parts on a Biesse Rover, and 0.2.1's files have cut outlines and bores on it (see [CIX conventions](building.md#output-fields)). Still to prove:
 
 - **Grooves** (cut as centreline passes), **V cuts** and **stepped passes and pecks** (`VTR`) have not been cut on a machine yet.
-- **V cuts come after the outlines**, so parts are already loose from the sheet (held by vacuum alone) unless an onion skin holds them. Only straight mitred edges are V-cut; a curved one is not.
+- **V cuts come before the outlines**, while the sheet holds the parts. They go right through, so a part mitred on every side comes loose at its last V cut; `report.txt` lists it. Only straight mitred edges are V-cut; a curved one is not.
 - **Parts turned 180° or 270°** on the sheet (only true-shape nesting does this) have not been checked in the CIX output.
 - **Edge bores and underside cuts are not written at all.** They are listed in `report.txt` and must be done another way.
 - **Countersinks** are not cut, only the hole under them.
@@ -24,6 +24,9 @@
 - A cabinet pasted as an instance and turned another way from the first is told apart by where its boards lie. Where that can't be told, its front edges are left unbanded rather than banded on the wrong edge.
 - SolidCraft limits how big a mesh a plugin may read. Very detailed curved bodies (sculpted or textured tops) are meshed coarser than `tolerance` to fit, with a warning saying how coarse; an imported mesh body over the limit is listed as failed: use Reduce Mesh on it first.
 - Woodwork's settings (sheet size, router) can't be read by a plugin, so they are inputs here.
+
+**V-carving**
+- Not yet run on a machine or opened in bSolid, as native `ROUT` or as ISO lines. More in [V-carving](v-carving.md#limits).
 
 **Kerf bending**
 - Not yet cut or bent for real. The flat length is the outside face's; how much a board stretches or shrinks as it bends is found on a scrap.

@@ -1,0 +1,655 @@
+//! V-carving: a V-bit runs down the middle of each recess (the medial axis of its mouth), deeper
+//! where the recess is wider, so its cone touches both sides. Where that would go past the depth
+//! limit the floor is flat: the V-bit runs round it, and the router clears what it fits into.
+//! Coordinates are a panel's (mm); a stroke point is (x, y, depth under the top face).
+
+use crate::floors::{self, area2, inside, to_segment, P2};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+pub type P3 = [f64; 3];
+
+/// One recess mouth: its edge, and what stands up inside it (the inside of an O).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Region {
+    pub outer: Vec<P2>,
+    pub holes: Vec<Vec<P2>>,
+}
+
+impl Region {
+    fn rings(&self) -> impl Iterator<Item = &Vec<P2>> {
+        std::iter::once(&self.outer).chain(&self.holes)
+    }
+    pub fn holds(&self, p: P2) -> bool {
+        inside(p, &self.outer) && !self.holes.iter().any(|h| inside(p, h))
+    }
+    /// A point well inside, for asking what lies under the recess.
+    pub fn sample(&self) -> Option<P2> {
+        for ring in self.rings() {
+            let n = ring.len();
+            for i in 0..n {
+                let (a, b) = (ring[i], ring[(i + 1) % n]);
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let l = dx.hypot(dy);
+                if l < 0.05 {
+                    continue;
+                }
+                for side in [0.02, -0.02] {
+                    let p = [(a[0] + b[0]) / 2.0 - dy / l * side, (a[1] + b[1]) / 2.0 + dx / l * side];
+                    if self.holds(p) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+        None
+    }
+    pub fn to_json(&self) -> Value {
+        json!({"outer": self.outer, "holes": self.holes})
+    }
+    pub fn from_json(v: &Value) -> Option<Region> {
+        let outer = crate::cix::pts(&v["outer"]);
+        let holes = v["holes"].as_array().into_iter().flatten().map(crate::cix::pts).filter(|h| h.len() >= 3).collect();
+        (outer.len() >= 3).then_some(Region { outer, holes })
+    }
+}
+
+/// The recesses opening in a face, from the face's own triangles: each hole in it is a mouth, and
+/// each piece of the face standing inside a mouth is an island of the smallest mouth round it.
+pub fn regions(face: &[[P2; 3]]) -> Vec<Region> {
+    let rings = floors::boundary(face).unwrap_or_default();
+    let mut out: Vec<Region> = rings
+        .iter()
+        .filter(|r| area2(r) < -0.02)
+        .map(|r| Region { outer: r.iter().rev().copied().collect(), holes: Vec::new() })
+        .collect();
+    for island in rings.iter().filter(|r| area2(r) > 0.02) {
+        let around = (0..out.len())
+            .filter(|&i| area2(&out[i].outer) > area2(island) && inside(island[0], &out[i].outer))
+            .min_by(|&a, &b| area2(&out[a].outer).total_cmp(&area2(&out[b].outer)));
+        if let Some(i) = around {
+            out[i].holes.push(island.clone());
+        }
+    }
+    out
+}
+
+/// The bits and limits a carve is planned with.
+#[derive(Debug, Clone, Copy)]
+pub struct Cutters {
+    /// The V-bit's included angle, degrees, and its diameter.
+    pub angle: f64,
+    pub dia: f64,
+    /// The depth asked for at most; 0 leaves it to the bit and the board.
+    pub max_depth: f64,
+    /// The router that clears wide floors, and how far apart its runs are, as a share of it.
+    pub router: f64,
+    pub stepover: f64,
+}
+
+impl Cutters {
+    fn slope(&self) -> f64 {
+        (self.angle.clamp(10.0, 170.0).to_radians() / 2.0).tan()
+    }
+    /// The deepest the V-bit goes in a board `t` thick.
+    pub fn depth_limit(&self, t: f64) -> f64 {
+        let mut d = self.dia / 2.0 / self.slope();
+        if self.max_depth > 0.0 {
+            d = d.min(self.max_depth);
+        }
+        d.min((t - 1.0).max(0.1))
+    }
+}
+
+/// What carving one panel takes.
+#[derive(Debug, Default)]
+pub struct Plan {
+    /// The router's runs over flat floors (open), and once round each (closed), at `floor` deep.
+    pub clear: Vec<Vec<P2>>,
+    pub walls: Vec<Vec<P2>>,
+    pub floor: f64,
+    /// The V-bit's runs.
+    pub strokes: Vec<Vec<P3>>,
+}
+
+impl Plan {
+    pub fn deepest(&self) -> f64 {
+        self.strokes.iter().flatten().map(|p| p[2]).fold(0.0, f64::max)
+    }
+}
+
+/// How far apart the mouth is sampled, mm.
+const SAMPLE: f64 = 0.2;
+/// How far apart the V-bit's rings over a flat floor are, mm: ridges half that over tan(angle/2).
+const RING: f64 = 0.3;
+/// Branches toward a corner flatter than this (between the two nearest sides, degrees) are
+/// noise from the sampling and from curves drawn as short straight lines.
+const MIN_OBJECT_ANGLE: f64 = 40.0;
+/// How far a simplified stroke may stray, mm.
+const TOLERANCE: f64 = 0.03;
+
+/// The mouth's sides, bucketed, so the nearest one is found without trying them all.
+struct Sides {
+    cell: f64,
+    at: HashMap<(i64, i64), Vec<[P2; 2]>>,
+}
+
+impl Sides {
+    fn new(r: &Region, cell: f64) -> Sides {
+        let mut at: HashMap<(i64, i64), Vec<[P2; 2]>> = HashMap::new();
+        let c = |v: f64| (v / cell).floor() as i64;
+        for ring in r.rings() {
+            let n = ring.len();
+            for i in 0..n {
+                let (a, b) = (ring[i], ring[(i + 1) % n]);
+                // long sides are cut up so each piece sits in few buckets
+                let k = ((b[0] - a[0]).hypot(b[1] - a[1]) / cell).ceil().max(1.0) as usize;
+                for j in 0..k {
+                    let lerp = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    let (p, q) = (lerp(j as f64 / k as f64), lerp((j + 1) as f64 / k as f64));
+                    for x in c(p[0].min(q[0]))..=c(p[0].max(q[0])) {
+                        for y in c(p[1].min(q[1]))..=c(p[1].max(q[1])) {
+                            at.entry((x, y)).or_default().push([p, q]);
+                        }
+                    }
+                }
+            }
+        }
+        Sides { cell, at }
+    }
+
+    /// How far `p` is from the nearest side, up to `reach`.
+    fn near(&self, p: P2, reach: f64) -> f64 {
+        let c = |v: f64| (v / self.cell).floor() as i64;
+        let (x, y) = (c(p[0]), c(p[1]));
+        let mut best = reach;
+        let mut k = 0i64;
+        loop {
+            for dx in -k..=k {
+                for dy in -k..=k {
+                    if dx.abs() != k && dy.abs() != k {
+                        continue;
+                    }
+                    for s in self.at.get(&(x + dx, y + dy)).into_iter().flatten() {
+                        best = best.min(to_segment(p, s[0], s[1]));
+                    }
+                }
+            }
+            if best <= k as f64 * self.cell {
+                return best;
+            }
+            k += 1;
+        }
+    }
+}
+
+/// The medial axis of `r` as polylines of (x, y, distance to the mouth).
+fn axis(r: &Region, sides: &Sides) -> Vec<Vec<P3>> {
+    let perimeter: f64 = r.rings().map(|g| (0..g.len()).map(|i| (g[(i + 1) % g.len()][0] - g[i][0]).hypot(g[(i + 1) % g.len()][1] - g[i][1])).sum::<f64>()).sum();
+    let step = SAMPLE.max(perimeter / 200_000.0);
+    // samples round the mouth, each knowing its ring and place on it
+    let mut pts: Vec<delaunator::Point> = Vec::new();
+    let mut on: Vec<(usize, usize, usize)> = Vec::new();
+    for (g, ring) in r.rings().enumerate() {
+        let start = pts.len();
+        let n = ring.len();
+        for i in 0..n {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            let k = ((b[0] - a[0]).hypot(b[1] - a[1]) / step).ceil().max(1.0) as usize;
+            for j in 0..k {
+                let t = j as f64 / k as f64;
+                pts.push(delaunator::Point { x: a[0] + (b[0] - a[0]) * t, y: a[1] + (b[1] - a[1]) * t });
+            }
+        }
+        let count = pts.len() - start;
+        on.extend((0..count).map(|j| (g, j, count)));
+    }
+    let tri = delaunator::triangulate(&pts);
+    let centres: Vec<Option<(P2, f64)>> = tri
+        .triangles
+        .chunks(3)
+        .map(|t| {
+            let (a, b, c) = (&pts[t[0]], &pts[t[1]], &pts[t[2]]);
+            let (bx, by, cx, cy) = (b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y);
+            let d = 2.0 * (bx * cy - by * cx);
+            if d.abs() < 1e-12 {
+                return None;
+            }
+            let ux = (cy * (bx * bx + by * by) - by * (cx * cx + cy * cy)) / d;
+            let uy = (bx * (cx * cx + cy * cy) - cx * (bx * bx + by * by)) / d;
+            let p = [a.x + ux, a.y + uy];
+            r.holds(p).then(|| (p, ux.hypot(uy)))
+        })
+        .collect();
+    // centres closer than a hundredth are one node
+    let mut ids: BTreeMap<(i64, i64), usize> = BTreeMap::new();
+    let mut nodes: Vec<P3> = Vec::new();
+    let node: Vec<Option<usize>> = centres
+        .iter()
+        .map(|c| {
+            c.map(|(p, radius)| {
+                *ids.entry(((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64)).or_insert_with(|| {
+                    nodes.push([p[0], p[1], sides.near(p, radius + 1.0)]);
+                    nodes.len() - 1
+                })
+            })
+        })
+        .collect();
+    let floor = (MIN_OBJECT_ANGLE.to_radians() / 2.0).sin();
+    let mut next: Vec<Vec<usize>> = vec![Vec::new(); nodes.len()];
+    let mut seen: HashSet<(usize, usize)> = HashSet::new();
+    let mut lone: HashSet<usize> = HashSet::new();
+    for (e, &f) in tri.halfedges.iter().enumerate() {
+        if f == delaunator::EMPTY || f < e {
+            continue;
+        }
+        let (p, q) = (tri.triangles[e], tri.triangles[if e % 3 == 2 { e - 2 } else { e + 1 }]);
+        let ((g, i, n), (h, j, _)) = (on[p], on[q]);
+        if g == h && ((i + 1) % n == j || (j + 1) % n == i) {
+            continue;
+        }
+        let (Some(a), Some(b)) = (node[e / 3], node[f / 3]) else { continue };
+        let radius = centres[e / 3].unwrap().1.max(centres[f / 3].unwrap().1);
+        let chord = (pts[p].x - pts[q].x).hypot(pts[p].y - pts[q].y);
+        if chord / (2.0 * radius) < floor {
+            continue;
+        }
+        if a == b {
+            lone.insert(a);
+        } else if seen.insert((a.min(b), a.max(b))) {
+            next[a].push(b);
+            next[b].push(a);
+        }
+    }
+    // walk the graph into runs: from ends and forks first, then what is left are loops
+    let mut used: HashSet<(usize, usize)> = HashSet::new();
+    let mut runs = Vec::new();
+    let mut starts: Vec<usize> = (0..nodes.len()).filter(|&i| !next[i].is_empty() && next[i].len() != 2).collect();
+    starts.extend((0..nodes.len()).filter(|&i| next[i].len() == 2));
+    for s in starts {
+        for first in next[s].clone() {
+            if !used.insert((s.min(first), s.max(first))) {
+                continue;
+            }
+            let mut run = vec![nodes[s], nodes[first]];
+            let mut cur = first;
+            while next[cur].len() == 2 {
+                let Some(&n) = next[cur].iter().find(|&&n| !used.contains(&(cur.min(n), cur.max(n)))) else { break };
+                used.insert((cur.min(n), cur.max(n)));
+                run.push(nodes[n]);
+                cur = n;
+            }
+            runs.push(run);
+        }
+    }
+    // a round dot's centres all fall on one spot: a plunge there
+    runs.extend(lone.into_iter().filter(|&i| next[i].is_empty()).map(|i| vec![nodes[i]]));
+    runs
+}
+
+/// Douglas-Peucker in (x, y, depth).
+fn simplify(p: &[P3]) -> Vec<P3> {
+    if p.len() < 3 {
+        return p.to_vec();
+    }
+    let mut keep = vec![false; p.len()];
+    keep[0] = true;
+    keep[p.len() - 1] = true;
+    let mut todo = vec![(0, p.len() - 1)];
+    while let Some((i, j)) = todo.pop() {
+        let (a, b) = (p[i], p[j]);
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let l2: f64 = ab.iter().map(|v| v * v).sum();
+        let off = |q: P3| {
+            let aq = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
+            let k = if l2 == 0.0 { 0.0 } else { (aq.iter().zip(ab).map(|(x, y)| x * y).sum::<f64>() / l2).clamp(0.0, 1.0) };
+            (0..3).map(|n| (aq[n] - k * ab[n]).powi(2)).sum::<f64>().sqrt()
+        };
+        let worst = (i + 1..j).map(|k| (off(p[k]), k)).max_by(|x, y| x.0.total_cmp(&y.0));
+        if let Some((_, k)) = worst.filter(|w| w.0 > TOLERANCE) {
+            keep[k] = true;
+            todo.push((i, k));
+            todo.push((k, j));
+        }
+    }
+    p.iter().zip(keep).filter(|(_, k)| *k).map(|(q, _)| *q).collect()
+}
+
+/// Lines where `v` (a grid `w` wide) crosses `level`, as joined polylines in grid units.
+fn contour(v: &[f64], w: usize, h: usize, level: f64) -> Vec<Vec<P2>> {
+    // each crossing is named by the grid edge it is on, so neighbouring cells join exactly
+    let mut at: HashMap<usize, P2> = HashMap::new();
+    let mut link: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for y in 0..h - 1 {
+        for x in 0..w - 1 {
+            let c = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)];
+            let val = c.map(|(i, j)| v[j * w + i] - level);
+            let mut cross = Vec::new();
+            for k in 0..4 {
+                let (a, b) = (val[k], val[(k + 1) % 4]);
+                if (a >= 0.0) != (b >= 0.0) {
+                    let ((ax, ay), (bx, by)) = (c[k], c[(k + 1) % 4]);
+                    let key = (ay.min(by) * w + ax.min(bx)) * 2 + usize::from(ax == bx);
+                    let t = a / (a - b);
+                    at.insert(key, [ax as f64 + (bx as f64 - ax as f64) * t, ay as f64 + (by as f64 - ay as f64) * t]);
+                    cross.push(key);
+                }
+            }
+            for pair in cross.chunks(2) {
+                if let [a, b] = pair {
+                    link.entry(*a).or_default().push(*b);
+                    link.entry(*b).or_default().push(*a);
+                }
+            }
+        }
+    }
+    let mut runs = Vec::new();
+    let mut done: HashSet<usize> = HashSet::new();
+    let ends: Vec<usize> = link.iter().filter(|(_, n)| n.len() == 1).map(|(k, _)| *k).chain(link.keys().copied()).collect();
+    for s in ends {
+        if !done.insert(s) {
+            continue;
+        }
+        let mut run = vec![at[&s]];
+        let mut cur = s;
+        while let Some(&n) = link[&cur].iter().find(|n| !done.contains(n)) {
+            done.insert(n);
+            run.push(at[&n]);
+            cur = n;
+        }
+        if run.len() > 2 && link[&cur].contains(&s) {
+            run.push(at[&s]);
+        }
+        if run.len() > 1 {
+            runs.push(run);
+        }
+    }
+    runs
+}
+
+fn thin(p: &[P2]) -> Vec<P2> {
+    simplify(&p.iter().map(|q| [q[0], q[1], 0.0]).collect::<Vec<_>>()).iter().map(|q| [q[0], q[1]]).collect()
+}
+
+/// The flat floor of a recess wider than the V-bit reaches at `limit` deep (`reach` from the
+/// mouth): the router clears what it fits into, the V-bit rings the edge and the rest.
+fn floor(r: &Region, sides: &Sides, reach: f64, limit: f64, c: &Cutters, plan: &mut Plan) {
+    let lo = r.outer.iter().fold([f64::MAX, f64::MAX], |a, p| [a[0].min(p[0]), a[1].min(p[1])]);
+    let hi = r.outer.iter().fold([f64::MIN, f64::MIN], |a, p| [a[0].max(p[0]), a[1].max(p[1])]);
+    let cell = 0.25f64.max(((hi[0] - lo[0]) * (hi[1] - lo[1]) / 3_000_000.0).sqrt());
+    let w = ((hi[0] - lo[0]) / cell).ceil() as usize + 2;
+    let h = ((hi[1] - lo[1]) / cell).ceil() as usize + 2;
+    let place = |p: P2| [lo[0] + p[0] * cell, lo[1] + p[1] * cell];
+    // signed distance from the mouth: positive inside
+    let d: Vec<f64> = (0..w * h)
+        .map(|i| {
+            let p = place([(i % w) as f64, (i / w) as f64]);
+            let near = sides.near(p, 1e6);
+            if r.holds(p) { near } else { -near }
+        })
+        .collect();
+    let radius = c.router / 2.0;
+    // where the router's centre may go
+    let fits: Vec<bool> = d.iter().map(|v| *v >= reach + radius).collect();
+    let mut covered = vec![false; w * h];
+    if fits.iter().any(|f| *f) {
+        let k = (radius / cell).floor() as i64;
+        let disc: Vec<(i64, i64)> = (-k..=k).flat_map(|x| (-k..=k).map(move |y| (x, y))).filter(|(x, y)| ((x * x + y * y) as f64).sqrt() * cell <= radius - 0.5 * cell).collect();
+        // cells the router's centre really runs over: only these clear the floor round them
+        let mut run_on: Vec<usize> = Vec::new();
+        for run in contour(&d, w, h, reach + radius) {
+            run_on.extend(run.iter().map(|p| (p[1].round() as usize).min(h - 1) * w + (p[0].round() as usize).min(w - 1)));
+            plan.walls.push(thin(&run.iter().map(|&p| place(p)).collect::<Vec<_>>()));
+        }
+        let rows = ((c.router * c.stepover / cell).floor() as usize).max(1);
+        for y in (0..h).step_by(rows) {
+            let mut x = 0;
+            while x < w {
+                if !fits[y * w + x] {
+                    x += 1;
+                    continue;
+                }
+                let from = x;
+                while x + 1 < w && fits[y * w + x + 1] {
+                    x += 1;
+                }
+                if x > from {
+                    plan.clear.push(vec![place([from as f64, y as f64]), place([x as f64, y as f64])]);
+                    run_on.extend((from..=x).map(|i| y * w + i));
+                }
+                x += 1;
+            }
+        }
+        for i in run_on {
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            for (dx, dy) in &disc {
+                let (a, b) = (x + dx, y + dy);
+                if a >= 0 && b >= 0 && (a as usize) < w && (b as usize) < h {
+                    covered[b as usize * w + a as usize] = true;
+                }
+            }
+        }
+    }
+    let deepest = d.iter().copied().fold(0.0, f64::max);
+    let mut level = reach;
+    let mut first = true;
+    while level <= deepest {
+        for run in contour(&d, w, h, level) {
+            // what the router has not cleared, widened a little so a ring is not chopped into
+            // specks and the bit laps into the router's floor
+            let open: Vec<bool> = run
+                .iter()
+                .map(|p| {
+                    let (x, y) = ((p[0] as usize).min(w - 2), (p[1] as usize).min(h - 2));
+                    first || ![(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].iter().any(|&(x, y)| covered[y * w + x])
+                })
+                .collect();
+            let lap = (1.5 / cell).ceil() as usize;
+            let mut piece: Vec<P3> = Vec::new();
+            for (i, &p) in run.iter().enumerate() {
+                if open[i.saturating_sub(lap)..(i + lap + 1).min(run.len())].contains(&true) {
+                    let q = place(p);
+                    piece.push([q[0], q[1], limit]);
+                } else if !piece.is_empty() {
+                    plan.strokes.push(simplify(&std::mem::take(&mut piece)));
+                }
+            }
+            if !piece.is_empty() {
+                plan.strokes.push(simplify(&piece));
+            }
+        }
+        level += RING;
+        first = false;
+    }
+}
+
+/// Runs in an order that keeps the bit's travel short; runs that meet are joined.
+fn order(mut runs: Vec<Vec<P3>>) -> Vec<Vec<P3>> {
+    let mut out: Vec<Vec<P3>> = Vec::new();
+    let mut at = [0.0, 0.0];
+    let gap = |a: P2, b: P3| (a[0] - b[0]).hypot(a[1] - b[1]);
+    while !runs.is_empty() {
+        let mut best = (f64::MAX, 0, false);
+        for (i, r) in runs.iter().enumerate() {
+            for (d, back) in [(gap(at, r[0]), false), (gap(at, r[r.len() - 1]), true)] {
+                if d < best.0 {
+                    best = (d, i, back);
+                }
+            }
+        }
+        let mut run = runs.swap_remove(best.1);
+        if best.2 {
+            run.reverse();
+        }
+        at = [run[run.len() - 1][0], run[run.len() - 1][1]];
+        match out.last_mut() {
+            Some(last) if best.0 < 0.015 && (last[last.len() - 1][2] - run[0][2]).abs() < 0.02 => last.extend_from_slice(&run[1..]),
+            _ => out.push(run),
+        }
+    }
+    out
+}
+
+/// Everything it takes to carve `regions` in a board `t` thick.
+pub fn plan(regions: &[Region], t: f64, c: &Cutters) -> Plan {
+    let limit = c.depth_limit(t);
+    let slope = c.slope();
+    let reach = limit * slope;
+    let mut plan = Plan { floor: limit, ..Plan::default() };
+    for r in regions {
+        let sides = Sides::new(r, 2.0);
+        let mut wide = false;
+        let mut runs: Vec<Vec<P3>> = Vec::new();
+        for run in axis(r, &sides) {
+            // past the reach the floor is flat and cleared on its own
+            let mut piece: Vec<P3> = Vec::new();
+            for p in run {
+                if p[2] <= reach + 0.01 {
+                    piece.push([p[0], p[1], p[2].min(reach) / slope]);
+                } else {
+                    wide = true;
+                    if let Some(&last) = piece.last() {
+                        // carry the run up to the floor's edge
+                        let k = ((reach - last[2] * slope) / (p[2] - last[2] * slope)).clamp(0.0, 1.0);
+                        piece.push([last[0] + (p[0] - last[0]) * k, last[1] + (p[1] - last[1]) * k, limit]);
+                        runs.push(std::mem::take(&mut piece));
+                    }
+                }
+            }
+            if !piece.is_empty() {
+                runs.push(piece);
+            }
+        }
+        plan.strokes.extend(order(runs.iter().map(|r| simplify(r)).collect()));
+        if wide {
+            floor(r, &sides, reach, limit, c, &mut plan);
+        }
+    }
+    // a plunge is a hair of a run, so every post can write it as one
+    for s in &mut plan.strokes {
+        if s.len() == 1 {
+            s.push([s[0][0] + 0.05, s[0][1], s[0][2]]);
+        }
+    }
+    plan.strokes.retain(|s| s.iter().any(|p| p[2] > 0.03));
+    plan
+}
+
+/// The deepest cut taken to be an engraving: a number or a line, not a slot.
+pub const ENGRAVE_MAX: f64 = 1.5;
+
+/// A fine shallow cut in the top face that no flat tool gets into (`smallest` is the smallest one's
+/// diameter): its mouth and depth, to be engraved with the V-bit. The V-bit keeps the cut's width,
+/// so a line narrower than twice its depth comes out shallower.
+pub fn engraving(op: &Value, smallest: f64) -> Option<(Region, f64)> {
+    let depth = op["depth"].as_f64().unwrap_or(0.0);
+    if op["kind"] != "pocket" || op["face"] != "ref" || op["through"] == true || depth <= 0.0 || depth > ENGRAVE_MAX {
+        return None;
+    }
+    let region = Region::from_json(&json!({"outer": op["outline"], "holes": op["islands"]}))?;
+    let fits = !crate::pocket::runs(&region.outer, &region.holes, smallest / 2.0, smallest * 0.4, true).is_empty();
+    (!fits).then_some((region, depth))
+}
+
+/// The recesses a flattened panel says to carve.
+pub fn of_panel(panel: &Value) -> Vec<Region> {
+    panel["carve"].as_array().into_iter().flatten().filter_map(Region::from_json).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<P2> {
+        vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+    }
+
+    const BIT: Cutters = Cutters { angle: 90.0, dia: 12.7, max_depth: 0.0, router: 6.0, stepover: 0.4 };
+
+    #[test]
+    fn a_stroke_is_half_as_deep_as_it_is_wide_and_rises_into_its_corners() {
+        let r = Region { outer: rect(10.0, 10.0, 50.0, 14.0), holes: vec![] };
+        let p = plan(&[r], 18.0, &BIT);
+        assert!((p.deepest() - 2.0).abs() < 0.02, "{}", p.deepest());
+        assert!(p.clear.is_empty() && p.walls.is_empty());
+        let all: Vec<P3> = p.strokes.concat();
+        for c in [[10.0, 10.0], [50.0, 14.0]] {
+            assert!(all.iter().any(|q| (q[0] - c[0]).hypot(q[1] - c[1]) < 0.5 && q[2] < 0.4), "corner {c:?}");
+        }
+    }
+
+    #[test]
+    fn no_point_cuts_past_the_mouth_and_an_island_is_left_standing() {
+        let r = Region { outer: rect(0.0, 0.0, 30.0, 30.0), holes: vec![rect(8.0, 8.0, 22.0, 22.0)] };
+        let p = plan(std::slice::from_ref(&r), 18.0, &Cutters { angle: 60.0, ..BIT });
+        assert!(!p.strokes.is_empty());
+        for q in p.strokes.concat() {
+            let near = r.rings().map(|g| floors::to_ring([q[0], q[1]], g)).fold(f64::MAX, f64::min);
+            assert!(r.holds([q[0], q[1]]) || near < 0.05, "{q:?} leaves the recess");
+            assert!(q[2] * (30f64).to_radians().tan() <= near + 0.06, "{q:?} gouges: {near}");
+        }
+    }
+
+    #[test]
+    fn a_wide_floor_is_flat_at_the_limit_and_cleared_by_the_router() {
+        let r = Region { outer: rect(0.0, 0.0, 60.0, 40.0), holes: vec![] };
+        let p = plan(&[r], 18.0, &Cutters { max_depth: 3.0, ..BIT });
+        assert!((p.deepest() - 3.0).abs() < 1e-6);
+        assert!(!p.clear.is_empty() && !p.walls.is_empty());
+        // the router's edge stays off the V-cut walls
+        for q in p.clear.concat() {
+            assert!(q[0] > 5.6 && q[0] < 54.4 && q[1] > 5.6 && q[1] < 34.4, "{q:?}");
+        }
+        // too narrow for the router: the V-bit rings the whole floor
+        let thin = plan(&[Region { outer: rect(0.0, 0.0, 30.0, 9.0), holes: vec![] }], 18.0, &Cutters { max_depth: 3.0, ..BIT });
+        assert!(thin.clear.is_empty() && thin.strokes.len() > 1);
+    }
+
+    #[test]
+    fn a_round_dot_is_a_plunge() {
+        let dot: Vec<P2> = (0..32).map(|i| {
+            let a = i as f64 / 32.0 * std::f64::consts::TAU;
+            [5.0 + 2.0 * a.cos(), 5.0 + 2.0 * a.sin()]
+        }).collect();
+        let p = plan(&[Region { outer: dot, holes: vec![] }], 18.0, &BIT);
+        assert!((p.deepest() - 2.0).abs() < 0.05, "{:?}", p.strokes);
+    }
+
+    #[test]
+    fn a_faces_holes_are_mouths_and_the_pieces_inside_them_islands() {
+        // a 30 square face with a 20 square recess and a 6 square island in it, as triangles
+        let mut tris = Vec::new();
+        let mut quad = |x0: f64, y0: f64, x1: f64, y1: f64| {
+            tris.push([[x0, y0], [x1, y0], [x1, y1]]);
+            tris.push([[x0, y0], [x1, y1], [x0, y1]]);
+        };
+        quad(0.0, 0.0, 30.0, 5.0);
+        quad(0.0, 25.0, 30.0, 30.0);
+        quad(0.0, 5.0, 5.0, 25.0);
+        quad(25.0, 5.0, 30.0, 25.0);
+        quad(12.0, 12.0, 18.0, 18.0);
+        let r = regions(&tris);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].holes.len(), 1);
+        assert!(r[0].holds([8.0, 8.0]) && !r[0].holds([15.0, 15.0]) && !r[0].holds([2.0, 2.0]));
+        assert!(r[0].sample().is_some_and(|p| r[0].holds(p)));
+    }
+
+    #[test]
+    fn a_slanted_line_and_a_small_zero_are_engraved_and_a_slot_is_not() {
+        let op = |outline: &[P2], islands: Vec<Vec<P2>>, depth: f64| json!({"kind": "pocket", "face": "ref", "through": false, "depth": depth, "outline": outline, "islands": islands});
+        let line = [[61.6, 109.812], [61.3, 110.331], [83.816, 123.331], [84.116, 122.812]];
+        let oval = |rx: f64, ry: f64| -> Vec<P2> {
+            (0..24).map(|i| { let a = i as f64 / 24.0 * std::f64::consts::TAU; [125.0 + rx * a.cos(), 125.0 + ry * a.sin()] }).collect()
+        };
+        for (cut, deepest) in [(op(&line, vec![], 0.5), 0.3), (op(&oval(4.0, 7.0), vec![oval(2.0, 5.0)], 0.5), 0.5)] {
+            let (region, depth) = engraving(&cut, 12.7).expect("too fine for the router");
+            let p = plan(&[region], 6.0, &Cutters { max_depth: depth, router: 12.7, ..BIT });
+            assert!((p.deepest() - deepest).abs() < 0.03, "{}", p.deepest());
+            assert!(p.clear.is_empty() && p.walls.is_empty());
+        }
+        assert!(engraving(&op(&line, vec![], 6.0), 12.7).is_none(), "a deep slot keeps its square sides");
+        assert!(engraving(&op(&rect(0.0, 0.0, 40.0, 40.0), vec![], 0.5), 12.7).is_none(), "the router gets in");
+        assert!(engraving(&op(&line, vec![], 0.5), 0.5).is_none(), "a bit that fits cuts it");
+    }
+}

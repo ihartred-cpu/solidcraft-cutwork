@@ -37,6 +37,8 @@ pub struct Op {
     pub diameter: f64,
     /// A pocket's mouth, in panel coordinates.
     pub outline: Vec<P3>,
+    /// What stands up inside a pocket and must be left (panel coordinates, at the mouth).
+    pub islands: Vec<Vec<P3>>,
     pub depth: f64,
     /// It goes right through the board.
     pub through: bool,
@@ -55,6 +57,8 @@ pub struct Laid {
     pub up: P3,
     pub ops: Vec<Op>,
     pub warnings: Vec<String>,
+    /// The reference face's and the back's own triangles in panel x, y, counter-clockwise.
+    pub faces: [Vec<[P2; 3]>; 2],
 }
 
 pub(crate) fn sub(a: P3, b: P3) -> P3 {
@@ -677,6 +681,7 @@ fn face_ops(
                     center: round3_p3(p.panel(c3)),
                     diameter: round3(2.0 * r),
                     outline: Vec::new(),
+                    islands: Vec::new(),
                     depth: round3(deep),
                     through,
                     axis,
@@ -690,6 +695,7 @@ fn face_ops(
                     center: round3_p3(mean(&mouth)),
                     diameter: 0.0,
                     outline: mouth.into_iter().map(round3_p3).collect(),
+                    islands: Vec::new(),
                     depth: round3(deep),
                     through,
                     axis,
@@ -821,11 +827,50 @@ fn floor_ops(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<Strin
                 center: round3_p3(mean(&mouth)),
                 diameter: 0.0,
                 outline: mouth,
+                islands: Vec::new(),
                 depth: round3(d),
                 through: false,
                 axis,
             }
         };
+        // what stands up inside a floor, as against holes and deeper cuts in it
+        let raised = |d: f64, inner: &[Vec<P2>]| -> Vec<Vec<P2>> {
+            inner
+                .iter()
+                .filter(|r| {
+                    let faces = p.tris.iter().filter_map(|&tr| {
+                        let (a, b, c) = corners(&p.pts, tr)?;
+                        let h = [a, b, c].map(|q| p.panel(q));
+                        let shallow = h.iter().all(|q| (q[2] - mouth_z).abs() < d - 0.02);
+                        shallow.then(|| floors::middle(&h.map(|q| [q[0], q[1]])))
+                    });
+                    faces.into_iter().any(|m| inside(m, r))
+                })
+                .cloned()
+                .collect()
+        };
+        let lifted = |ring: &[P2]| -> Vec<P3> { ring.iter().map(|q| round3_p3([q[0], q[1], mouth_z])).collect() };
+        // A pocket read from the face knows only its mouth: without these it would be cleared
+        // straight through the letters of a sign. It goes to the smallest mouth round the floor.
+        for (d, ring, inner) in &shaped {
+            let islands = raised(*d, inner);
+            if islands.is_empty() {
+                continue;
+            }
+            let size = |o: &Op| area2(&o.outline.iter().map(|q| [q[0], q[1]]).collect::<Vec<P2>>()).abs();
+            let holder = (0..out.len())
+                .filter(|&i| {
+                    let o = &out[i];
+                    o.face == name && o.kind == "pocket" && !o.through && (o.depth - d).abs() < 0.05 && {
+                        let mouth: Vec<P2> = o.outline.iter().map(|q| [q[0], q[1]]).collect();
+                        ring.iter().all(|q| inside(*q, &mouth) || floors::to_ring(*q, &mouth) < 0.05)
+                    }
+                })
+                .min_by(|&a, &b| size(&out[a]).total_cmp(&size(&out[b])));
+            if let Some(i) = holder {
+                out[i].islands.extend(islands.iter().map(|r| lifted(r)));
+            }
+        }
         let known: Vec<usize> = (0..shaped.len())
             .filter(|&i| {
                 let (d, ring, _) = &shaped[i];
@@ -839,24 +884,16 @@ fn floor_ops(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<Strin
             if known.contains(&i) {
                 continue;
             }
-            // what stands up inside the floor, as against holes and deeper cuts in it
-            let islands: Vec<Vec<P2>> = (inner.iter())
-                .filter(|r| {
-                    let faces = p.tris.iter().filter_map(|&tr| {
-                        let (a, b, c) = corners(&p.pts, tr)?;
-                        let h = [a, b, c].map(|q| p.panel(q));
-                        let shallow = h.iter().all(|q| (q[2] - mouth_z).abs() < d - 0.02);
-                        shallow.then(|| floors::middle(&h.map(|q| [q[0], q[1]])))
-                    });
-                    faces.into_iter().any(|m| inside(m, r))
-                })
-                .cloned()
-                .collect();
+            let islands = raised(*d, inner);
             let at = |r: &[P2]| {
                 let n = r.len() as f64;
                 [round3(r.iter().map(|q| q[0]).sum::<f64>() / n), round3(r.iter().map(|q| q[1]).sum::<f64>() / n)]
             };
-            if floors::square_sided(ring) && islands.iter().all(|r| floors::square_sided(r)) {
+            let edge: Vec<P2> = p.outline.iter().map(|&q| p.xy(q)).collect();
+            let frames = !islands.is_empty()
+                && (area2(ring).abs() - area2(&edge).abs()).abs() < 0.001 * area2(&edge).abs()
+                && ring.iter().all(|q| floors::to_ring(*q, &edge) < 0.02);
+            if !frames && floors::square_sided(ring) && islands.iter().all(|r| floors::square_sided(r)) {
                 match together.iter_mut().find(|g| (g.0 - d).abs() < 0.02) {
                     Some(g) => {
                         g.1.push(ring.clone());
@@ -867,7 +904,6 @@ fn floor_ops(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<Strin
                 continue;
             }
             if islands.is_empty() {
-
                     let edge: Vec<P2> = p.outline.iter().map(|&q| p.xy(q)).collect();
                     let n = ring.len();
                     let open = (0..n).any(|i| {
@@ -882,14 +918,10 @@ fn floor_ops(p: &Prep, centroid: P3, out: &mut Vec<Op>, warnings: &mut Vec<Strin
                             round3(*d), c[0], c[1]
                         ));
                     }
-                    out.push(pocket(ring.clone(), *d));
-            } else {
-                    let c = at(ring);
-                    warnings.push(format!(
-                        "the cut {} deep near ({}, {}) goes round a raised part of a shape Cutwork cannot clear: not cut",
-                        round3(*d), c[0], c[1]
-                    ));
             }
+            let mut cut = pocket(ring.clone(), *d);
+            cut.islands = islands.iter().map(|r| lifted(r)).collect();
+            out.push(cut);
         }
         for (d, rings, islands) in together {
             let deeper: Vec<Vec<P2>> = (shaped.iter())
@@ -1178,6 +1210,7 @@ fn bevels(p: &Prep, out: &mut Vec<Op>, warnings: &mut Vec<String>) {
             center: round3_p3(mean(&outline)),
             diameter: 0.0,
             outline,
+            islands: Vec::new(),
             depth: round3(t),
             through: true,
             axis: round3_p3(p.dir(w)),
@@ -1214,27 +1247,78 @@ pub fn lay(mesh: &Value) -> Result<Laid, String> {
                 // the pocket's own mouth; a cut-out in the floor of a wider cut stays
                 !o.through && {
                     let mouth: Vec<P2> = o.outline.iter().map(|q| [q[0], q[1]]).collect();
-                    inside(c, &mouth) && (area2(&mouth).abs() - area2(h).abs()).abs() < 0.01 * area2(h).abs()
+                    (area2(&mouth).abs() - area2(h).abs()).abs() < 0.01 * area2(h).abs()
+                        && h.iter().all(|q| floors::to_ring(*q, &mouth) < 0.05)
                 }
             }
         });
-        !described && !(inside(c, h) && under.iter().any(|t| inside(c, t)))
+        // a point that is inside the ring, whatever its shape
+        let within = std::iter::once(c)
+            .chain((0..h.len()).flat_map(|i| {
+                let (a, b) = (h[i], h[(i + 1) % h.len()]);
+                let l = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-9);
+                let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                let n = [-(b[1] - a[1]) / l * 0.03, (b[0] - a[0]) / l * 0.03];
+                [[m[0] + n[0], m[1] + n[1]], [m[0] - n[0], m[1] - n[1]]]
+            }))
+            .find(|q| inside(*q, h));
+        !described && !within.is_some_and(|q| under.iter().any(|t| inside(q, t)))
     });
     unread(&p, &flat, &ops, &mut warnings);
+    let mut ops = ops;
+    guard(&p, &mut ops, &mut warnings);
     let (du, dv) = (p.dir(p.u), p.dir(p.v));
     let mix = |k: usize| {
         let c = [du[k], dv[k]];
         [0, 1, 2].map(|i| c[0] * p.u[i] + c[1] * p.v[i])
     };
     let (x_axis, y_axis) = (mix(0), mix(1));
-    Ok(Laid { flat, x_axis, y_axis, up: p.up, ops, warnings })
+    let face = |tris: &[[usize; 3]]| -> Vec<[P2; 3]> {
+        (tris.iter())
+            .filter_map(|&t| corners(&p.pts, t))
+            .map(|(a, b, c)| ccw3([a, b, c].map(|q| { let q = p.panel(q); [q[0], q[1]] })))
+            .collect()
+    };
+    let faces = [face(&p.front), face(&p.back)];
+    Ok(Laid { flat, x_axis, y_axis, up: p.up, ops, warnings, faces })
+}
+
+/// Never clear a pocket over something that still stands at the board's face: a blind pocket
+/// with face inside its mouth that none of its raised shapes accounts for is left out and said.
+fn guard(p: &Prep, ops: &mut Vec<Op>, warnings: &mut Vec<String>) {
+    let flat = |r: &[P3]| -> Vec<P2> { r.iter().map(|q| [q[0], q[1]]).collect() };
+    let faces: [Vec<P2>; 2] = [&p.front, &p.back].map(|list| {
+        list.iter()
+            .filter_map(|&t| corners(&p.pts, t))
+            .map(|(a, b, c)| floors::middle(&[a, b, c].map(|q| { let q = p.panel(q); [q[0], q[1]] })))
+            .collect()
+    });
+    ops.retain(|o| {
+        if o.kind != "pocket" || o.through || (o.face != "ref" && o.face != "back") {
+            return true;
+        }
+        let mouth = flat(&o.outline);
+        let islands: Vec<Vec<P2>> = o.islands.iter().map(|r| flat(r)).collect();
+        let lost = faces[usize::from(o.face == "back")]
+            .iter()
+            .any(|&m| inside(m, &mouth) && floors::to_ring(m, &mouth) > 0.05 && !islands.iter().any(|r| inside(m, r)));
+        if lost {
+            warnings.push(format!(
+                "the cut {} deep near ({}, {}) has a raised part Cutwork could not work out: not cut",
+                o.depth, o.center[0], o.center[1]
+            ));
+        }
+        !lost
+    });
 }
 
 /// How many cuts open on the reference face and how many on the back face (edge cuts are
 /// horizontal and never need the board turned over).
 pub fn faces_used(laid: &Laid) -> (usize, usize) {
     // countersinks and bevels do not count: they come with a hole, or decide the face themselves
-    let on = |f: &str| laid.ops.iter().filter(|o| o.face == f && o.kind != "countersink" && o.kind != "bevel").count();
+    let pocketed = laid.ops.iter().any(|o| o.kind == "pocket");
+    let either = |o: &Op| pocketed && o.kind == "bore" && o.through;
+    let on = |f: &str| laid.ops.iter().filter(|o| o.face == f && o.kind != "countersink" && o.kind != "bevel" && !either(o)).count();
     (on("ref"), on("back"))
 }
 
@@ -1293,9 +1377,17 @@ pub fn flip(laid: &mut Laid) {
         .iter()
         .map(|h| h.iter().rev().map(mp).collect())
         .collect();
+    // mirrored triangles wind the other way
+    laid.faces.swap(0, 1);
+    for t in laid.faces.iter_mut().flatten() {
+        *t = [t[0], t[2], t[1]].map(|q| [q[0], w - q[1]]);
+    }
     for op in &mut laid.ops {
         op.center = [op.center[0], my(op.center[1]), mz(op.center[2])];
         for q in &mut op.outline {
+            *q = [q[0], my(q[1]), mz(q[2])];
+        }
+        for q in op.islands.iter_mut().flatten() {
             *q = [q[0], my(q[1]), mz(q[2])];
         }
         op.axis = [op.axis[0] + 0.0, round3(-op.axis[1]) + 0.0, round3(-op.axis[2]) + 0.0];
@@ -1304,6 +1396,9 @@ pub fn flip(laid: &mut Laid) {
             "back" => "ref",
             other => other,
         };
+        if op.kind == "bore" && op.through && op.face == "back" {
+            (op.face, op.center[2], op.axis) = ("ref", 0.0, op.axis.map(|c| -c + 0.0));
+        }
     }
 }
 
@@ -1555,7 +1650,7 @@ pub(crate) mod tests {
     fn the_groove_side_goes_up_and_is_flagged() {
         let mut laid = lay(&prism(&[[0.0, 0.0, 600.0, 120.0]], 12.0)).unwrap();
         let op = |kind, face| Op {
-            kind, face, center: [0.0; 3], diameter: 0.0, outline: vec![], depth: 6.0,
+            kind, face, center: [0.0; 3], diameter: 0.0, outline: vec![], islands: vec![], depth: 6.0,
             through: false, axis: [0.0, 0.0, 1.0],
         };
         assert_eq!(auto_flip(&laid), (false, None));
@@ -1804,6 +1899,98 @@ pub(crate) mod tests {
             let from = b[1].min(600.075 - b[3]);
             assert!(near(from, 12.0) && near(b[3] - b[1], 6.35), "{b:?}");
         }
+    }
+
+    #[test]
+    fn a_raised_letter_in_a_recess_is_kept() {
+        // a sign: a raised border and a square "0" with its counter inside it
+        let xs = [0.0, 5.0, 10.0, 15.0, 20.0, 30.0, 35.0, 45.0, 50.0, 90.0, 95.0, 100.0];
+        let ys = [0.0, 5.0, 10.0, 20.0, 25.0, 35.0, 40.0, 50.0, 55.0, 60.0];
+        let within = |x: f64, y: f64, b: [f64; 4]| x > b[0] && y > b[1] && x < b[2] && y < b[3];
+        let raised = |x: f64, y: f64| {
+            (within(x, y, [5.0, 5.0, 95.0, 55.0]) && !within(x, y, [10.0, 10.0, 90.0, 50.0]))
+                || (within(x, y, [30.0, 20.0, 50.0, 40.0]) && !within(x, y, [35.0, 25.0, 45.0, 35.0]))
+        };
+        let mut m = blocks(&xs, &ys, &[0.0, 15.0, 19.0], |x, y, z| z < 15.0 || raised(x, y));
+        // one face underneath, as a CAD body has: the grid's points there would read as depth
+        let under = |t: &Value| (0..3).all(|k| m["positions"][t[k].as_u64().unwrap() as usize][2] == 0.0);
+        let mut tris: Vec<Value> = m["triangles"].as_array().unwrap().iter().filter(|t| !under(t)).cloned().collect();
+        let n = m["positions"].as_array().unwrap().len();
+        m["positions"].as_array_mut().unwrap().extend([json!([0, 0, 0]), json!([100, 0, 0]), json!([100, 60, 0]), json!([0, 60, 0])]);
+        tris.extend([json!([n, n + 2, n + 1]), json!([n, n + 3, n + 2])]);
+        // and no point is left that no triangle uses
+        let pos = m["positions"].as_array().unwrap();
+        let (mut used, mut at) = (Vec::new(), BTreeMap::new());
+        for t in &mut tris {
+            for k in 0..3 {
+                let i = t[k].as_u64().unwrap() as usize;
+                t[k] = json!(*at.entry(i).or_insert_with(|| {
+                    used.push(pos[i].clone());
+                    used.len() - 1
+                }));
+            }
+        }
+        let m = json!({"positions": used, "triangles": tris});
+        let mut laid = lay(&m).unwrap();
+        let (flipped, note) = auto_flip(&laid);
+        assert!(note.is_none(), "{note:?}");
+        assert!(flipped == (faces_used(&laid).0 == 0));
+        if flipped {
+            flip(&mut laid);
+        }
+        assert!(laid.warnings.is_empty(), "{:?}", laid.warnings);
+        let kept: Vec<_> = laid.ops.iter().filter(|o| !o.islands.is_empty()).collect();
+        // the recess inside the border, and the margin round it as one pocket, not four strips
+        assert_eq!(kept.len(), 2, "{:?}", laid.ops);
+        assert!(laid.ops.iter().filter(|o| o.kind == "pocket").count() == 3, "{:?}", laid.ops);
+        let across = |o: &Op| o.outline.iter().map(|q| q[0]).fold(f64::MIN, f64::max) - o.outline.iter().map(|q| q[0]).fold(f64::MAX, f64::min);
+        let kept: Vec<_> = kept.iter().copied().filter(|o| across(o) < 99.0).collect();
+        assert_eq!((kept[0].face, kept[0].islands.len()), ("ref", 1), "{:?}", kept[0]);
+        let flat = |r: &[P3]| -> Vec<P2> { r.iter().map(|q| [q[0], q[1]]).collect() };
+        let (mouth, island) = (flat(&kept[0].outline), flat(&kept[0].islands[0]));
+        assert!(near(area2(&mouth).abs(), 80.0 * 40.0) && near(area2(&island).abs(), 400.0));
+        // the counter is its own pocket, and nothing blind is left on the underside
+        assert!(laid.ops.iter().all(|o| o.face == "ref"), "{:?}", laid.ops);
+    }
+
+    #[test]
+    fn engraved_letters_keep_their_counters_and_never_go_through() {
+        // engraved 1 mm: a square "0" with its counter, and an L whose own middle is outside it
+        let xs = [0.0, 10.0, 15.0, 25.0, 30.0, 50.0, 53.0, 70.0, 100.0];
+        let ys = [0.0, 10.0, 13.0, 15.0, 25.0, 30.0, 60.0];
+        let within = |x: f64, y: f64, b: [f64; 4]| x > b[0] && y > b[1] && x < b[2] && y < b[3];
+        let cut = |x: f64, y: f64| {
+            (within(x, y, [10.0, 10.0, 30.0, 30.0]) && !within(x, y, [15.0, 15.0, 25.0, 25.0]))
+                || within(x, y, [50.0, 10.0, 53.0, 30.0])
+                || within(x, y, [50.0, 10.0, 70.0, 13.0])
+        };
+        let m = blocks(&xs, &ys, &[0.0, 18.0, 19.0], |x, y, z| z < 18.0 || !cut(x, y));
+        // one face underneath, as a CAD body has, and no point that no triangle uses
+        let pos = m["positions"].as_array().unwrap();
+        let under = |t: &Value| (0..3).all(|k| pos[t[k].as_u64().unwrap() as usize][2] == 0.0);
+        let mut tris: Vec<Value> = m["triangles"].as_array().unwrap().iter().filter(|t| !under(t)).cloned().collect();
+        let (mut used, mut at) = (Vec::new(), BTreeMap::new());
+        for t in &mut tris {
+            for k in 0..3 {
+                let i = t[k].as_u64().unwrap() as usize;
+                t[k] = json!(*at.entry(i).or_insert_with(|| {
+                    used.push(pos[i].clone());
+                    used.len() - 1
+                }));
+            }
+        }
+        let n = used.len();
+        used.extend([json!([0, 0, 0]), json!([100, 0, 0]), json!([100, 60, 0]), json!([0, 60, 0])]);
+        tris.extend([json!([n, n + 2, n + 1]), json!([n, n + 3, n + 2])]);
+        let mut laid = lay(&json!({"positions": used, "triangles": tris})).unwrap();
+        assert!(laid.flat.holes.is_empty(), "cut right through: {:?}", laid.flat.holes);
+        if auto_flip(&laid).0 {
+            flip(&mut laid);
+        }
+        assert!(laid.warnings.is_empty(), "{:?}", laid.warnings);
+        assert!(laid.ops.iter().all(|o| o.kind == "pocket" && !o.through && near(o.depth, 1.0)), "{:?}", laid.ops);
+        let ringed: Vec<usize> = laid.ops.iter().map(|o| o.islands.len()).filter(|&n| n > 0).collect();
+        assert_eq!((laid.ops.len(), ringed), (2, vec![1]), "{:?}", laid.ops);
     }
 
     #[test]

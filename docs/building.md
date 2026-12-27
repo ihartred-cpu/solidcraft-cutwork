@@ -22,6 +22,7 @@ src/nest.rs    nesting by boxes (MaxRects, best short side fit), grouping
 src/shape.rs   true-shape nesting (no-fit polygons)
 src/fold.rs    miterfolds: boards that meet at a miter as one blank with fold lines
 src/post.rs    posts: the job's files around the programs, and which post writes them
+src/carve.rs   V-carving: recess mouths, their middle lines, depths and flat floors
 src/tooling.rs the tools every post cuts with, and the tooling file
 src/gcode.rs   G-code post (tool offset paths, tabs, pockets, pecked drilling)
 src/cix.rs     Biesse CIX post
@@ -46,5 +47,5 @@ For scripting against the commands.
 - Bores are `BG`, with `DP` the depth into the panel. A through bore goes 0.1 mm below, with `THR=NO`.
 - Routing is `ROUT` with `AZ=90` and `TNM` naming the tool. Each path starts 12.7 mm above the top face (`DP=-12.7`), and each `LINE_EP`'s `ZE` is a change in depth.
 - A closed path ramps down at 1:2 onto the middle of its longest side, goes round, runs on one tool width past the middle and ramps back up. An open groove ramps in and back along its first segment, and ramps out back along its last. A through rout goes 0.127 mm below the panel.
-- V cuts (not yet cut on the machine) are open `ROUT`s on the line with `CRC=0`, after every outline on the sheet and before an onion skin's cleanup.
-- Outlines run counter-clockwise with `CRC=2` (tool on the right), cut-outs clockwise with `CRC=2`, and pockets counter-clockwise with `CRC=1`.
+- V cuts (not yet cut on the machine) are open `ROUT`s on the line with `CRC=0`, after every part's inside cuts and before the first outline: fold lines first, then mitred edges.
+- Outlines run counter-clockwise with `CRC=2` (tool on the right), cut-outs clockwise with `CRC=2`, and pockets counter-clockwise with `CRC=1`. A pocket with a raised shape in it is instead cleared by the smallest router, never closer than its radius to what is left standing.

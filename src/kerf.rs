@@ -389,6 +389,7 @@ impl Shape {
                 let mouth: Vec<P3> = [[c - h, w[0]], [c + h, w[0]], [c + h, w[1]], [c - h, w[1]]].map(place).iter().map(|q| [q[0], q[1], 0.0]).collect();
                 let mid = place([c, (w[0] + w[1]) / 2.0]);
                 ops.push(Op {
+                    islands: Vec::new(),
                     kind: "pocket", face: "ref", center: [mid[0], mid[1], 0.0], diameter: 0.0, outline: mouth,
                     depth, through: false, axis: [0.0, 0.0, 1.0],
                 });
@@ -407,6 +408,7 @@ impl Shape {
         Ok(Kerfed {
             // mirrored by `place`, so turned round to run counter-clockwise again
             laid: Laid {
+                faces: Default::default(),
                 flat: Flat { thickness: r3(t), size, outline: self.outline.iter().rev().map(|&q| place(q)).collect(), holes: Vec::new() },
                 x_axis, y_axis, up: self.up, ops, warnings,
             },
