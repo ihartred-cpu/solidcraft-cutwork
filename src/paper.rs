@@ -226,6 +226,7 @@ td.i { width: 0.45in; padding: 0; }
 .icon { width: 0.42in; height: 0.3in; display: block; }
 .cols { columns: 2; column-gap: 12px; }
 .cols table { break-inside: auto; }
+.time { margin-top: 4px; font-size: 10pt; font-weight: bold; }
 .warn { margin-top: 6px; font-size: 8pt; }
 .byhand { margin: 6px 0; padding: 4px 8px; border: 3px solid #000; font-size: 9pt; font-weight: bold; break-inside: avoid; }
 .foldbox { margin-top: 8px; font-size: 8pt; break-inside: avoid; }
@@ -277,6 +278,9 @@ pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts)
             "Sheet <b>{}</b> of {}<br><b>{}</b> · {} thick<br>Sheet {} × {} · {} parts · {:.0}% used</div></div>\n",
             i + 1, sheets.len(), esc(material), len(t, u), len(size[0], u), len(size[1], u), parts.len(), used * 100.0
         );
+        if let Some(time) = sheet["run_time"].as_str() {
+            let _ = writeln!(h, "<div class=\"time\">Cut time {}. Moves only, no tool changes or loading.</div>", esc(time));
+        }
         if let Some(line) = sheet["by_hand"].as_str() {
             let _ = writeln!(h, "<div class=\"byhand\">{}.</div>", esc(line));
         }

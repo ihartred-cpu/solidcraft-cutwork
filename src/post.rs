@@ -23,6 +23,11 @@ pub trait Post {
     fn panel(&self, panel: &Value, tools: &Tooling) -> Result<(String, Vec<String>), String>;
     /// One nested sheet as a program, and what it left out.
     fn sheet(&self, sheet: &Value, size: [f64; 2], panels: &[Value], tools: &Tooling) -> Result<(String, Vec<String>), String>;
+    /// Roughly how long `program` runs, seconds (`time`), and at what feed in words; `None` when
+    /// the post writes no programs.
+    fn run_time(&self, _program: &str, _tools: &Tooling, _options: &Value) -> Option<(f64, String)> {
+        None
+    }
     /// Files beside the programs, from (file name, program text) in order, named for `job`.
     fn job_files(&self, _programs: &[(String, String)], _params: &Value, _job: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
         Ok(Vec::new())
@@ -198,6 +203,7 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     if layout == "sheets" {
         let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
         let mut by_hand: Vec<Option<String>> = Vec::new();
+        let mut times: Vec<Option<(f64, String)>> = Vec::new();
         for sheet in out["sheets"].as_array().into_iter().flatten() {
             let material = sheet["material"].as_str().unwrap_or("");
             let lead = if saw.is_some() { "Saw" } else { "Sheet" };
@@ -238,12 +244,30 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
             programs.push(stem.clone());
             let _ = writeln!(report, "{}  {} parts: {}", file_name(&stem), names.len(), names.join(", "));
             note(&mut report, &skipped);
+            let time = post.run_time(&text, tools, options);
+            if let Some((seconds, _)) = &time {
+                let _ = writeln!(report, "    cut time about {}", crate::time::text(*seconds));
+            }
+            times.push(time);
             by_hand.push(skipped.into_iter().find(|s| s.starts_with(BY_HAND)));
             push(&mut files, &stem, text);
         }
         for (k, line) in by_hand.into_iter().enumerate() {
             if let Some(line) = line {
                 out["sheets"][k]["by_hand"] = line.into();
+            }
+        }
+        let total: f64 = times.iter().flatten().map(|t| t.0).sum();
+        if let Some((_, at)) = times.iter().flatten().next() {
+            let _ = writeln!(
+                report,
+                "Cut time about {} for all sheets, {at}. Moves only: acceleration, tool changes and loading are not counted.",
+                crate::time::text(total)
+            );
+        }
+        for (k, time) in times.into_iter().enumerate() {
+            if let Some((seconds, at)) = time {
+                out["sheets"][k]["run_time"] = format!("about {} {at}", crate::time::text(seconds)).into();
             }
         }
         if saw.is_some() {

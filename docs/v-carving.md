@@ -47,6 +47,25 @@ Air-cut the first job either way.
 - A recess that runs out of the board's edge is not carved.
 - Kerf-bent parts are not carved.
 
+## Raised-letter signs
+
+For lettering that stands up from a recessed background, such as a sign from
+[Sign Maker](https://workshop.solidcraft.io/plugin/mrgreen/sign-maker), you don't need **Faces to V-carve**:
+Cutwork pockets round the letters.
+
+1. **Join the text and border to the plate** so the sign is one body. Sign Maker leaves them as two; letters left
+   as their own body are not read correctly.
+2. **Match your stock.** The body's full thickness, plate plus letters, is the board you cut it from. Sign Maker is
+   made for 3D printing, so check its sizes.
+3. **Use a router small enough for the lettering.** On a Biesse, name it under **Groove routers**: pockets round
+   raised shapes are cleared with the smallest one. G-code has one router for the whole job, so set **Router
+   diameter** to the small one.
+4. Run **Write machine files** and check the paths before cutting. Gaps narrower than the router are left standing.
+
+Screw holes are drilled from the lettered face. Curves in the letters can come out slightly faceted. This has been
+checked on a test sign modelled like Sign Maker's, not on Sign Maker's own output, and **no sign has been cut on a
+machine**.
+
 ## Fine numbers and lines (engraving)
 
 With a V tool named, a shallow cut in the top face (1.5 mm deep or less) that no flat tool gets into

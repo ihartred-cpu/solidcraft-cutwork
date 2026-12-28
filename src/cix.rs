@@ -1516,6 +1516,12 @@ impl crate::post::Post for BiesseCix {
         Some("cix")
     }
 
+    fn run_time(&self, program: &str, tools: &Opts, options: &serde_json::Value) -> Option<(f64, String)> {
+        let feed = options["time_feed"].as_f64().filter(|f| *f > 0.0).unwrap_or(crate::time::CIX_FEED);
+        let seconds = crate::time::cix(program, feed, &tools.v_tool, tools.carve_feed);
+        Some((seconds, format!("at an assumed {} mm/min", num_short(feed))))
+    }
+
     fn notes(&self, tools: &Opts) -> String {
         let mut report = String::from("Biesse CIX export (cutwork-cix)\n\n");
         report.push_str(

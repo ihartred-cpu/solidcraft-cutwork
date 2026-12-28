@@ -22,6 +22,7 @@ mod role;
 mod section;
 mod shape;
 mod surfaces;
+pub mod time;
 pub mod tooling;
 mod woodwork;
 
@@ -981,6 +982,28 @@ mod tests {
             Ok(())
         })?;
         Ok(files)
+    }
+
+    #[test]
+    fn nest_sheets_and_report_give_a_cut_time() {
+        for (post, more, at) in [
+            ("gcode", json!({"router_dia": 6.35}), "at the program's feeds"),
+            ("biesse-cix", json!({"groove_tools": "T6:6.35", "time_feed": 8000}), "at an assumed 8000 mm/min"),
+        ] {
+            let mut params = json!({"post": post, "layout": "sheets", "paperwork": true});
+            params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            let files = edge_cuts_job(params.clone()).or_else(|e| {
+                // the review's warnings are passed with the code it names
+                let code = e.split("review_code").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_alphanumeric()).find(|w| !w.is_empty())).unwrap_or("").to_string();
+                params["review_code"] = code.into();
+                params["review"] = "critical_only".into();
+                edge_cuts_job(params.clone())
+            }).unwrap();
+            let text = |name: &str| files.iter().find(|f| f.0.ends_with(name)).unwrap().1.clone();
+            assert!(text("nest_sheets.html").contains("Cut time about "), "{post}");
+            assert!(text("nest_sheets.html").contains(at), "{post}");
+            assert!(text("report.txt").contains(&format!("for all sheets, {at}")), "{post}");
+        }
     }
 
     #[test]

@@ -14,7 +14,8 @@ a label for every part.
   pockets and mitred ends from its shape.
 - **Cuts sign work.** Pick a face to V-carve its lettering in 3 axes (as `ROUT` paths or ISO lines on a
   Biesse). Fine shallow numbers and lines are engraved with the V-bit on their own, and pockets are cleared round
-  raised letters. See [V-carving and engraving](docs/v-carving.md).
+  raised letters. See [V-carving and engraving](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/v-carving.md), and how to cut a
+  [raised-letter sign](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/v-carving.md#raised-letter-signs).
 - **Nests them on sheets.** Groups boards by material and thickness and keeps the grain running the right way.
   Curved and angled parts tuck into each other.
 - **Shows you the sheets.** Draws them beside the model, with a copy of every part where it will be cut.

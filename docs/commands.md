@@ -69,6 +69,9 @@ A skin no thinner than the board is ignored for that part, which is cut through 
 - `paperwork`, default on: also write `nest_sheets.html` and `labels.html`. Open them in a browser to print.
 - `units`, default `in`: units for the paperwork, `in` (to 1/32) or `mm`. The programs are always in mm, unless G-code is set to inch.
 - `label_width`, `label_height`, default 2 × 2 in.
+- `time_feed` (**Cut time feed**), default 10000 mm/min, `biesse-cix` only: the feed assumed for the cut time.
+
+Each nest sheet and `report.txt` give a rough **cut time**, sheet by sheet (`report.txt` also totals them). G-code is timed from the program's own feeds, with rapids at 5000 mm/min. A CIX carries no feeds, so it is timed at **Cut time feed**, with rapids at 40 m/min, bores plunged at 3 m/min and 1 s for each operation. Acceleration, tool changes and loading are not counted. Sheets cut on the beam saw get no time.
 
 ## Which bodies are cut
 

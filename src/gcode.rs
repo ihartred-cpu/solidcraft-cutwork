@@ -1360,6 +1360,10 @@ impl crate::post::Post for GCode {
         s
     }
 
+    fn run_time(&self, program: &str, _: &Tooling, _: &Value) -> Option<(f64, String)> {
+        Some((crate::time::gcode(program), "at the program's feeds".into()))
+    }
+
     fn panel(&self, panel: &Value, tools: &Tooling) -> Result<(String, Vec<String>), String> {
         Ok(panel_nc(panel, tools, &self.0))
     }
