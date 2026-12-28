@@ -6,6 +6,7 @@
 
 - **Grooves** (cut as centreline passes), **V cuts** and **stepped passes and pecks** (`VTR`) have not been cut on a machine yet.
 - **V cuts come before the outlines**, while the sheet holds the parts. They go right through, so a part mitred on every side comes loose at its last V cut; `report.txt` lists it. Only straight mitred edges are V-cut; a curved one is not.
+- **Sawn bevels** (the tilting saw) follow a shop's test program and have not been cut from a Cutwork file. An edge whose long face is up is not cut: turn the show face down.
 - **Parts turned 180° or 270°** on the sheet (only true-shape nesting does this) have not been checked in the CIX output.
 - **Edge bores and underside cuts are not written at all.** They are listed in `report.txt` and must be done another way.
 - **Countersinks** are not cut, only the hole under them.

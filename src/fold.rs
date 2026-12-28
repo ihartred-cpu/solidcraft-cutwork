@@ -27,7 +27,7 @@ const SAME: f64 = 0.05;
 pub struct Settings {
     /// What is left uncut under a fold line, mm.
     pub left: f64,
-    /// What cuts the folds: `v-bit`, `folding-head`, `saw-and-folding-head`, or `mark`, only drawn for the shop to program.
+    /// What cuts the folds: `v-bit`, `folding-head`, `saw-and-folding-head`, `saw`, or `mark`, only drawn for the shop to program.
     pub cut: &'static str,
     /// The sheet a blank must fit; `None` when nothing is nested.
     pub sheet: Option<Sheet>,
@@ -50,17 +50,18 @@ impl Settings {
             "v-bit" => "v-bit",
             "folding-head" => "folding-head",
             "saw-and-folding-head" => "saw-and-folding-head",
-            other => return Err(format!("unknown fold cut `{other}`: mark, v-bit, folding-head or saw-and-folding-head")),
+            "saw" => "saw",
+            other => return Err(format!("unknown fold cut `{other}`: mark, v-bit, folding-head, saw-and-folding-head or saw")),
         };
-        // the head has a figure for each way it cuts, from the program each is written from: the
-        // first is a placeholder there, the second is what the shop's own program leaves
-        let head = |key: &str, or: f64| {
+        // each way of cutting has its own figure: what the shop's own programs leave on 19 mm board
+        let own = |key: &str, or: f64, title: &str| {
             p[key].as_f64().filter(|l| (0.0..=3.0).contains(l)).or(p[key].is_null().then_some(or))
-                .ok_or("Folding head stops above bottom must be 0 to 3 mm")
+                .ok_or_else(|| format!("{title} stops above bottom must be 0 to 3 mm"))
         };
         let left = match cut {
-            "folding-head" => head("miterfold_head_left", 0.2)?,
-            "saw-and-folding-head" => head("miterfold_saw_left", 0.1)?,
+            "folding-head" => own("miterfold_head_left", 0.1, "Folding head")?,
+            "saw-and-folding-head" => own("miterfold_saw_left", 0.1, "Folding head")?,
+            "saw" => own("miterfold_saw_only_left", 0.2, "Tilting saw")?,
             _ => left,
         };
         Ok(Some(Settings { left, cut, sheet, router }))
@@ -966,25 +967,23 @@ mod tests {
         let head = json!({"miterfold_cut": "folding-head", "fold_tool": "FOLDING", "layout": "sheets"});
         let f = files(post(), head.clone()).unwrap();
         let (cix, report) = (file(&f, ".cix").replace('\r', ""), file(&f, "report.txt"));
-        // COL2_01N.cix: every parameter of its fold cuts but the names, in its order
-        let want = "LAY=\"Layer 0\" SIL=\"\" Z=0 DP=LPZ-0.2 TNM=\"FOLDING\" THR=NO RV=NO TTK=61 BTT=0.1 OVM=0 CRC=0 AZ=0 VTR=4 DVR=0 \
-                    BDR=NO PRV=1 NRV=0 DIN=0 DOU=0 OPT=NO TOS=YES RSP=4000 IOS=7500 WSP=4000 DSP=5000 SPI=\"\" SHP=16";
-        let cuts: Vec<String> = (cix.split("NAME=CUT_GEO").skip(1))
-            .map(|m| {
-                let own = m.split("END MACRO").next().unwrap();
-                let all = own.split("PARAM,NAME=").skip(1).map(|p| p.trim().replace(",VALUE=", "="));
-                all.filter(|p| !p.starts_with("ID=") && !p.starts_with("GID=")).collect::<Vec<_>>().join(" ")
-            })
-            .collect();
-        assert_eq!(cuts, vec![want; 3]);
+        // V FOLD Y OR5: four passes one way, 0.1 short of the bottom, at the tool table's speeds
+        let want = |more: [&str; 5]| format!(
+            "LAY=\"Layer 0\" SIL=\"\" Z=0 DP=LPZ-{} TH=0 THR=0 TTK=0 CRC=0 RV=0 CKA=2 AZ=0 OPT=1 RSP={} IOS=0 WSP={} DSP=0 OVM=0 DIN=0 DOU=0 \
+             TOS=1 VTR={} GIP=1 TNM=\"FOLDING\" SPI=\"\" BFC=0 SHT=0 SHP=16 SHD=0 BRC=0 BDR={} PRV=1 NRV=0 DVR=0 KDT=0 COPRES=0 RMD=0 BTT=0.1",
+            more[0], more[1], more[2], more[3], more[4]
+        );
+        assert_eq!(macros(&cix, "CUT_GEO"), vec![want(["0.1", "0", "0", "4", "0"]); 3]);
         // before the outline, the head's centre 50 past each end of a fold
         assert!(cix.rfind("NAME=CUT_GEO").unwrap() < cix.find("NAME=ROUT").unwrap());
         assert!(cix.contains("NAME=X,VALUE=-40.0000") && cix.contains("NAME=XE,VALUE=2314.2500"), "{cix}");
         assert!(report.contains("UNPROVEN") && !report.contains("NOT CUT"), "{report}");
-        // the skin is the form's
+        // V FOLD X OR9: six passes, there and back; the skin, speed and feed are the form's
         let mut more = head.clone();
-        more["miterfold_head_left"] = json!(0.35);
-        assert!(file(&files(post(), more).unwrap(), ".cix").contains("DP,VALUE=LPZ-0.35"));
+        for (k, v) in [("fold_passes", json!(6)), ("fold_two_way", json!(true)), ("miterfold_head_left", json!(0.35)), ("fold_rpm", json!(3800)), ("fold_feed", json!(6500))] {
+            more[k] = v;
+        }
+        assert_eq!(macros(file(&files(post(), more).unwrap(), ".cix"), "CUT_GEO"), vec![want(["0.35", "3800", "6500", "6", "1"]); 3]);
         // without a head named, or too deep for it, it stops for review
         let err = files(post(), json!({"miterfold_cut": "folding-head", "review": "acknowledge"})).unwrap_err();
         assert!(err.contains("no folding head is named"), "{err}");
@@ -1072,15 +1071,48 @@ mod tests {
         let f = files(post(), both.clone()).unwrap();
         let cix = file(&f, ".cix");
         let cuts = macros(cix, "CUT_GEO");
-        assert_eq!(cuts.iter().map(|c| c.contains("SAW300")).collect::<Vec<_>>(), [true, true, true, true, true, true, false, false, false]);
+        assert_eq!(cuts.iter().map(|c| c.contains("SAW300")).collect::<Vec<_>>(), [true, true, true, true, true, true, false, false, false, true, true, true, true][..cuts.len()]);
+        // the saw has the piece's mitred edges too, no V-bit being named
+        assert!(cuts.len() > 9 && cuts[9..].iter().all(|c| c.contains("SAW300") && c.contains(" DP=0 ")), "{cuts:?}");
         assert!(cix.rfind("NAME=CUT_GEO").unwrap() < cix.find("NAME=ROUT").unwrap());
         // no saw named, or one too small to reach, stops for review
-        for (key, v, says) in [("fold_saw_tool", json!(""), "no folding saw is named"), ("fold_saw_dia", json!(60), "more than the folding saw cuts")] {
+        for (key, v, says) in [("fold_saw_tool", json!(""), "no tilting saw is named"), ("fold_saw_dia", json!(60), "more than the tilting saw cuts")] {
             let mut more = both.clone();
             more[key] = v;
             let f = files(post(), more).unwrap();
             assert!(file(&f, "report.txt").contains(says) && !file(&f, ".cix").contains("CUT_GEO"), "{}", file(&f, "report.txt"));
         }
+    }
+
+    #[test]
+    fn the_saw_alone_cuts_as_the_shops_program_does() {
+        let alone = json!({"miterfold_cut": "saw", "fold_saw_tool": "SAW300"});
+        let (l, w, h) = (700.0, 1000.0, 300.0);
+        let boards = || vec![
+            Board::new("Top", [0.0, 0.0, h], X, Y, &[[0.0, 0.0], [l, 0.0], [l, w], [0.0, w]], &[1]),
+            Board::new("Leg", [l, 0.0, 0.0], Y, Z, &[[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]], &[2]),
+        ];
+        let f = files(boards(), alone.clone()).unwrap();
+        let (cix, report) = (file(&f, ".cix"), file(&f, "report.txt"));
+        // SAW V FOLD X OR9: two cuts 0.2 short of the bottom, 45 degrees, no folding head
+        let cuts = macros(cix, "CUT_GEO");
+        assert_eq!(cuts.len(), 2, "{report}");
+        for c in &cuts {
+            for p in [" DP=-0.2 ", " CRC=1 ", " AZ=45 ", " VTR=1 ", " SHP=12 ", "TNM=\"SAW300\""] {
+                assert!(c.contains(p), "{p}: {c}");
+            }
+        }
+        // both along one line, the fold itself at the bottom face, the first run back
+        let (s, e) = (macros(cix, "START_POINT"), macros(cix, "LINE_EP"));
+        assert!(s[0] == s[1] && e[0] == e[1] && e[0].contains("ZS=19.0000"), "{s:?} {e:?}");
+        assert_eq!(macros(cix, "GEO").iter().map(|g| g.contains("RV=YES")).collect::<Vec<_>>(), [true, false]);
+        assert!(report.contains("a strip 28.9 mm wide and 14.5 mm thick") && report.contains("UNPROVEN: the tilted saw") && !report.contains("NOT CUT"), "{report}");
+        let mut more = alone.clone();
+        more["miterfold_saw_only_left"] = json!(0.5);
+        assert!(macros(file(&files(boards(), more).unwrap(), ".cix"), "CUT_GEO")[0].contains(" DP=-0.5 "));
+        let mut more = alone;
+        more["fold_saw_tool"] = json!("");
+        assert!(file(&files(boards(), more).unwrap(), "report.txt").contains("no tilting saw is named"));
     }
 
     #[test]
@@ -1098,7 +1130,7 @@ mod tests {
         };
         // clear of the head alone, not of the saw
         let (cut, report) = with(56.0);
-        assert!(cut == 0 && report.contains("the folding saw would cut into the part") && report.contains("Part spacing of 83 mm"), "{report}");
+        assert!(cut == 0 && report.contains("the tilting saw would cut into the part") && report.contains("Part spacing of 83 mm"), "{report}");
         let (cut, report) = with(83.0);
         assert!(cut == 3 && !report.contains("NOT CUT") && report.contains("to keep off a part"), "{report}");
         let (cut, report) = with(140.0);
@@ -1182,7 +1214,8 @@ mod tests {
         let dir = std::env::var("FOLD_OUT").unwrap();
         for (sub, more) in [("mark", json!({})), ("vbit", json!({"miterfold_cut": "v-bit", "v_tool": "VBIT"})),
                             ("head", json!({"miterfold_cut": "folding-head", "fold_tool": "FOLDING", "v_tool": "VBIT"})),
-                            ("saw", json!({"miterfold_cut": "saw-and-folding-head", "fold_tool": "FOLDING", "fold_saw_tool": "SAW300", "v_tool": "VBIT"}))] {
+                            ("saw", json!({"miterfold_cut": "saw-and-folding-head", "fold_tool": "FOLDING", "fold_saw_tool": "SAW300", "v_tool": "VBIT"})),
+                            ("sawonly", json!({"miterfold_cut": "saw", "fold_saw_tool": "SAW300"}))] {
             std::fs::create_dir_all(format!("{dir}/{sub}")).unwrap();
             for (n, text) in files(post(), more).unwrap() {
                 std::fs::write(format!("{dir}/{sub}/{n}"), text).unwrap();

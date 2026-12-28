@@ -92,12 +92,13 @@ The plugin tries to fail safe rather than cut something wrong:
 - A rabbet or shoulder narrower than the main router is cut with the router hanging over the part's edge, by no more than the part spacing.
 - A cut it can't read (a groove or slot in an edge, a biscuit slot, a moulded edge), and a groove or rabbet left on the underside, is a warning in the review.
 - A pocket with a raised shape in it (the letters of a sign, a boss, the counter of an engraved `0`) is cleared
-  round the shape with your smallest named router, whose edge never crosses it. Gaps narrower than that router are
+  round the shape, and no router's edge ever crosses it. A Biesse CIX clears the open floor with the bigger routers
+  you name and finishes round the shapes with the smallest; G-code uses its one router. Gaps narrower than that router are
   left standing. A raised-letter sign's screw holes are drilled from the face that is up, and the margin outside its
   border is cleared as one pocket, without nubs at the corners.
 - A shallow cut too fine for any flat tool is engraved with the V-bit (see [V-carving](v-carving.md#fine-numbers-and-lines-engraving)).
 - Countersinks are not routed. The hole under one is drilled and the countersink is listed in the report.
-- Mitred ends get a V-bit pass before any outline is cut, while the sheet still holds every part. The V-bit cuts through solid board there, so its feed must suit a full-depth V. It runs up to 25.4 mm (1 in) past each corner, or less where it would cut a neighbouring part or the part itself (listed in `report.txt`). Leave about 45 mm beyond a mitre's ends on a 19 mm board for the full run. Without a V tool named, or where the cut would reach a neighbouring part even with no run, the end is routed square and listed.
+- Mitred ends get a V-bit pass before any outline is cut, while the sheet still holds every part. The V-bit cuts through solid board there, so its feed must suit a full-depth V. It runs up to 25.4 mm (1 in) past each corner, or less where it would cut a neighbouring part or the part itself (listed in `report.txt`). Leave about 45 mm beyond a mitre's ends on a 19 mm board for the full run. With the Biesse CIX post and a tilting saw named (`fold_saw_tool`), a bevel the V-bit's angle doesn't match, or every one when no V tool is named, is sawn instead at any angle up to 45°, running up to 50 mm past each corner (a `CUT_GEO` along its bottom edge; not yet cut on a machine). Without a tool for it, or where the cut would reach a neighbouring part even with no run, the end is routed square and listed.
 - With the Biesse CIX post and a saw blade named, a straight top-face groove that runs edge to edge is sawn (a `GEO` line and a `CUT_GEO` per pass, passes side by side when it is wider than the kerf). Stopped grooves, grooves narrower than the kerf or wider than four kerfs, cuts deeper than 0.35 of the blade, and cuts whose run-out would reach a neighbouring part are routed, and the reason is listed. Not yet cut on a machine: check saw cuts in bSolid first.
 - Anything it can't place or can't write is listed in `report.txt`.
 
@@ -131,7 +132,7 @@ It is an `edit` command only because SolidCraft does not let read-only commands 
   "grooves":  [{"name": "R6", "dia": 6.35}],
   "v_bit":    {"name": "V90", "angle": 90, "below": 0.3},
   "saw":      {"name": "SAW", "kerf": 4.0, "dia": 120},
-  "folding_head": {"name": "FOLD", "dia": 181.8, "width": 61, "rpm": 4000, "feed": 4000, "passes": 4},
+  "folding_head": {"name": "FOLD", "dia": 181.8, "width": 61, "rpm": 0, "feed": 0, "passes": 4, "two_way": false},
   "folding_saw": {"name": "SAW300", "dia": 300, "kerf": 3.2},
   "bore_map": [{"model": 7, "machine": 8}],
   "steps":    {"pass_depth": 6, "peck_depth": 10},

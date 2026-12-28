@@ -62,7 +62,10 @@ fn clear(a: P2, b: P2, mouth: &[P2], islands: &[Vec<P2>], r: f64) -> bool {
         && !islands.iter().any(|i| inside(a, i))
         && std::iter::once(mouth)
             .chain(islands.iter().map(Vec::as_slice))
-            .all(|ring| edges(ring).all(|(c, d)| seg_seg(a, b, c, d) >= r - EPS))
+            .all(|ring| edges(ring).all(|(c, d)| {
+                // most edges are nowhere near: told by their boxes alone
+                (0..2).any(|k| c[k].min(d[k]) - a[k].max(b[k]) >= r || a[k].min(b[k]) - c[k].max(d[k]) >= r) || seg_seg(a, b, c, d) >= r - EPS
+            }))
 }
 
 /// Takes `lo`..`hi` out of the free ranges.
@@ -275,6 +278,17 @@ pub fn over_edges(mouth: &[P2], size: Option<P2>, r: f64) -> Vec<P2> {
 /// open lines the router's centre follows. With `climb` the wall passes go counter-clockwise
 /// inside the pocket and clockwise round each raised shape.
 pub fn runs(mouth: &[P2], islands: &[Vec<P2>], r: f64, step: f64, climb: bool) -> Vec<Vec<P2>> {
+    let (m, i) = tidy(mouth, islands);
+    if m.len() < 3 {
+        return Vec::new();
+    }
+    let mut out = rows(&m, &i, r, step);
+    out.extend(walls(mouth, islands, r, climb));
+    out
+}
+
+/// The pocket's edge and its raised shapes, each counter-clockwise and without repeated points.
+fn tidy(mouth: &[P2], islands: &[Vec<P2>]) -> (Vec<P2>, Vec<Vec<P2>>) {
     let ccw = |p: &[P2]| {
         let mut p = p.to_vec();
         p.dedup_by(|a, b| dist(*a, *b) < 1e-6);
@@ -283,12 +297,16 @@ pub fn runs(mouth: &[P2], islands: &[Vec<P2>], r: f64, step: f64, climb: bool) -
         }
         p
     };
-    let mouth = ccw(mouth);
-    let islands: Vec<Vec<P2>> = islands.iter().map(|i| ccw(i)).filter(|i| i.len() > 2).collect();
+    (ccw(mouth), islands.iter().map(|i| ccw(i)).filter(|i| i.len() > 2).collect())
+}
+
+/// The passes of `runs` along the pocket's wall and round every raised shape.
+fn walls(mouth: &[P2], islands: &[Vec<P2>], r: f64, climb: bool) -> Vec<Vec<P2>> {
+    let (mouth, islands) = tidy(mouth, islands);
     if mouth.len() < 3 {
         return Vec::new();
     }
-    let mut out = rows(&mouth, &islands, r, step);
+    let mut out = Vec::new();
     for (k, ring) in std::iter::once(&mouth).chain(&islands).enumerate() {
         for mut piece in along(ring, k == 0, &mouth, &islands, r) {
             if (k == 0) != climb {
@@ -297,6 +315,114 @@ pub fn runs(mouth: &[P2], islands: &[Vec<P2>], r: f64, step: f64, climb: bool) -
             out.push(piece);
         }
     }
+    out
+}
+
+/// How far a bigger router stays off the walls, mm: the smallest one takes this last bit.
+const LEAVE: f64 = 0.2;
+
+/// The floor some runs have cut: a router of radius `r` along points close together.
+struct Cut {
+    r: f64,
+    at: std::collections::HashMap<(i64, i64), Vec<P2>>,
+}
+
+impl Cut {
+    fn key(&self, p: P2) -> (i64, i64) {
+        ((p[0] / self.r).floor() as i64, (p[1] / self.r).floor() as i64)
+    }
+    fn new(r: f64, runs: &[Vec<P2>]) -> Cut {
+        let mut cut = Cut { r, at: Default::default() };
+        for p in runs.iter().flat_map(|run| sampled(run, SAMPLE)) {
+            let k = cut.key(p);
+            cut.at.entry(k).or_default().push(p);
+        }
+        cut
+    }
+    fn holds(&self, p: P2) -> bool {
+        let (x, y) = self.key(p);
+        (x - 1..=x + 1).any(|i| (y - 1..=y + 1).any(|j| self.at.get(&(i, j)).is_some_and(|v| v.iter().any(|&q| dist(p, q) < self.r))))
+    }
+}
+
+/// The line `run` as points no more than `step` apart, its own corners among them.
+fn sampled(run: &[P2], step: f64) -> Vec<P2> {
+    let mut out: Vec<P2> = run.first().copied().into_iter().collect();
+    for w in run.windows(2) {
+        let n = (dist(w[0], w[1]) / step).ceil().max(1.0) as usize;
+        out.extend((1..=n).map(|k| {
+            let t = k as f64 / n as f64;
+            [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t]
+        }));
+    }
+    out
+}
+
+/// The stretches of `run` where a router of radius `r` still finds wood that `done` has not cut.
+fn still_needed(run: &[P2], r: f64, done: &[Cut]) -> Vec<Vec<P2>> {
+    let points = sampled(run, 2.0 * SAMPLE);
+    // the middle, and round it just inside the rim
+    let cut = |p: P2| {
+        let gone = |q: P2| done.iter().any(|c| c.holds(q));
+        gone(p) && (0..12).all(|k| {
+            let a = k as f64 * std::f64::consts::TAU / 12.0;
+            gone([p[0] + a.cos() * (r - 0.05), p[1] + a.sin() * (r - 0.05)])
+        })
+    };
+    let wanted: Vec<bool> = points.iter().map(|&p| !cut(p)).collect();
+    let n = points.len();
+    let keep: Vec<bool> = (0..n).map(|i| wanted[i.saturating_sub(1)..(i + 2).min(n)].iter().any(|&w| w)).collect();
+    let mut out: Vec<Vec<P2>> = Vec::new();
+    let mut piece: Vec<P2> = Vec::new();
+    for i in 0..n {
+        if keep[i] {
+            piece.push(points[i]);
+        }
+        if (!keep[i] || i + 1 == n) && !piece.is_empty() {
+            if piece.len() > 1 {
+                out.push(straightened(&piece));
+            }
+            piece.clear();
+        }
+    }
+    out
+}
+
+/// `runs` for several routers, `dias` largest first: each clears what the ones before it could not
+/// get into, and the smallest also goes along every wall. `mouth` gives the pocket's edge for a
+/// router, and rows are `share` of a router apart. Each entry is a router's place in `dias` and
+/// its runs; empty when not even the smallest gets in.
+pub fn staged(mouth: &dyn Fn(f64) -> Vec<P2>, islands: &[Vec<P2>], dias: &[f64], share: f64) -> Vec<(usize, Vec<Vec<P2>>)> {
+    let Some(&fine) = dias.last() else { return Vec::new() };
+    let last = runs(&mouth(fine), islands, fine / 2.0, fine * share, true);
+    if last.is_empty() {
+        return Vec::new();
+    }
+    let mut done: Vec<Cut> = Vec::new();
+    let mut out = Vec::new();
+    for (k, &d) in dias.iter().enumerate().take(dias.len() - 1) {
+        let mut own = runs(&mouth(d), islands, d / 2.0 + LEAVE, d * share, true);
+        if !done.is_empty() {
+            own = own.iter().flat_map(|run| still_needed(run, d / 2.0, &done)).collect();
+        }
+        // not worth loading for a scrap of floor
+        let long: f64 = own.iter().flat_map(|run| run.windows(2)).map(|w| dist(w[0], w[1])).sum();
+        if long < 20.0 * d {
+            continue;
+        }
+        done.push(Cut::new(d / 2.0, &own));
+        out.push((k, own));
+    }
+    if done.is_empty() {
+        return vec![(dias.len() - 1, last)];
+    }
+    // the wall passes all stay, and the rows only where neither they nor a bigger router cut
+    let walls = walls(&mouth(fine), islands, fine / 2.0, true);
+    let rows = &last[..last.len() - walls.len()];
+    done.push(Cut::new(fine / 2.0, &walls));
+    let mut own: Vec<Vec<P2>> = rows.iter().flat_map(|run| still_needed(run, fine / 2.0, &done)).collect();
+    own.extend(walls);
+    out.push((dias.len() - 1, own));
     out
 }
 
@@ -376,6 +502,39 @@ mod tests {
             y += 0.7;
         }
         assert!(!pinched(&mouth, &islands, 4.0));
+    }
+
+    #[test]
+    fn a_big_router_clears_and_the_small_one_finishes() {
+        let mouth = boxed(0.0, 0.0, 300.0, 200.0);
+        // two letters 8 apart, too near for the big router, wide enough for the small one
+        let islands = vec![boxed(100.0, 70.0, 140.0, 130.0), boxed(148.0, 70.0, 190.0, 130.0)];
+        let (big, small) = (12.7, 6.35);
+        let open = |_: f64| mouth.clone();
+        let out = staged(&open, &islands, &[big, small], 0.4);
+        assert_eq!(out.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1]);
+        for ring in islands.iter().chain([&mouth]) {
+            assert!(nearest(&out[0].1, ring) >= big / 2.0 + LEAVE - 0.02 && nearest(&out[1].1, ring) >= small / 2.0 - 0.02);
+        }
+        // together they clear what the small one alone does, and in far less of its own travel
+        let alone = runs(&mouth, &islands, small / 2.0, small * 0.4, true);
+        let mut y = 0.35;
+        while y < 200.0 {
+            let mut x = 0.35;
+            while x < 300.0 {
+                let p = [x, y];
+                if cut(&alone, p, small / 2.0 - 0.1) {
+                    assert!(cut(&out[0].1, p, big / 2.0) || cut(&out[1].1, p, small / 2.0), "floor left at {p:?}");
+                }
+                x += 1.3;
+            }
+            y += 1.3;
+        }
+        let long = |runs: &[Vec<P2>]| -> f64 { runs.iter().flat_map(|r| r.windows(2)).map(|w| dist(w[0], w[1])).sum() };
+        assert!(long(&out[1].1) < long(&alone) / 4.0, "{} of {}", long(&out[1].1), long(&alone));
+        // one router: as before; none that fits: nothing
+        assert_eq!(staged(&open, &islands, &[small], 0.4)[0].1, alone);
+        assert!(staged(&open, &islands, &[400.0], 0.4).is_empty());
     }
 
     #[test]

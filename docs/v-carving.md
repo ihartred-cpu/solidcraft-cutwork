@@ -58,7 +58,9 @@ Cutwork pockets round the letters.
 2. **Match your stock.** The body's full thickness, plate plus letters, is the board you cut it from. Sign Maker is
    made for 3D printing, so check its sizes.
 3. **Use a router small enough for the lettering.** On a Biesse, name it under **Groove routers**: pockets round
-   raised shapes are cleared with the smallest one. G-code has one router for the whole job, so set **Router
+   raised shapes are finished with the smallest one. The bigger routers you name, the main one too, go first and
+   clear the open floor, so the small one only goes round the shapes and where they don't fit. Set **Router depth
+   per pass** (2 mm suits a 1/8 in or 1/4 in bit) so nothing is cut full depth at once. G-code has one router for the whole job, so set **Router
    diameter** to the small one.
 4. Run **Write machine files** and check the paths before cutting. Gaps narrower than the router are left standing.
 

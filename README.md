@@ -32,8 +32,8 @@ It also cuts parts from [SlabLabs](https://github.com/GcodeGearHead/SlabLabs), a
 flat, interlocking parts. [How to use the two together](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/slablabs.md).
 
 > **Before you cut:** the Biesse CIX has cut outlines and holes on a real Rover. The G-code, grooves, V cuts, saw
-> cuts, miterfolds, kerf bending, V-carving and engraving have **not** been run on a machine yet, and the skin a folding head leaves
-> is a placeholder. Check every new kind of job in a viewer or bSolid, and air-cut it first.
+> cuts, miterfolds, kerf bending, V-carving and engraving have **not** been run on a machine yet, and the skin a fold is left
+> on is one shop's figure for 19 mm board. Check every new kind of job in a viewer or bSolid, and air-cut it first.
 > [What it can't do yet](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/limits.md)
 
 ## Install

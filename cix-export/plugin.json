@@ -225,10 +225,11 @@
                 "mark",
                 "v-bit",
                 "folding-head",
-                "saw-and-folding-head"
+                "saw-and-folding-head",
+                "saw"
               ],
               "default": "mark",
-              "description": "mark: the lines are drawn and dimensioned on the nest sheet, and a Biesse CIX carries them as geometry with no cut, for the shop to program. v-bit: a Biesse CIX cuts each fold with the V tool named under Tools, whose angle must match the fold. folding-head: a Biesse CIX cuts each fold with the folding head named under Tools (unproven: not cut on a machine yet). saw-and-folding-head: a tilted saw cuts both sides of the V first, then the folding head finishes it in one pass (unproven too). Plain G-code never cuts them.",
+              "description": "mark: the lines are drawn and dimensioned on the nest sheet, and a Biesse CIX carries them as geometry with no cut, for the shop to program. v-bit: a Biesse CIX cuts each fold with the V tool named under Tools, whose angle must match the fold. folding-head: a Biesse CIX cuts each fold with the folding head named under Tools (unproven: not cut on a machine yet). saw-and-folding-head: a tilted saw cuts both sides of the V first, then the folding head finishes it in one pass (unproven too). saw: the tilted saw alone, both cuts meeting at the fold line, for a shop without a folding head (unproven too). Plain G-code never cuts them.",
               "x-solidcraft-visible-when": {
                 "field": "miterfold",
                 "eq": true
@@ -260,10 +261,10 @@
             "miterfold_head_left": {
               "type": "number",
               "title": "Folding head stops above bottom",
-              "default": 0.2,
+              "default": 0.1,
               "minimum": 0,
               "maximum": 3,
-              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.2 is a placeholder, not a tested value: find it on a scrap of the same board.",
+              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.1 is what a shop's daily programs use on 19 mm board: check it on a scrap of the same board.",
               "x-solidcraft-visible-when": {
                 "all": [
                   {
@@ -297,6 +298,26 @@
                 ]
               }
             },
+            "miterfold_saw_only_left": {
+              "type": "number",
+              "title": "Tilting saw stops above bottom",
+              "default": 0.2,
+              "minimum": 0,
+              "maximum": 3,
+              "description": "How far above the bottom of the board the tilted saw is told to stop when it cuts the fold alone, in mm. 0.2 is what a shop's daily program uses on 19 mm board: check it on a scrap of the same board.",
+              "x-solidcraft-visible-when": {
+                "all": [
+                  {
+                    "field": "miterfold",
+                    "eq": true
+                  },
+                  {
+                    "field": "miterfold_cut",
+                    "eq": "saw"
+                  }
+                ]
+              }
+            },
             "router_tool": {
               "type": "string",
               "title": "Router tool",
@@ -316,7 +337,7 @@
             "groove_tools": {
               "type": "string",
               "title": "Groove routers",
-              "description": "Smaller routers for grooves narrower than the main router, as NAME:DIA in mm, comma separated. A groove is cut with the largest router not wider than it, in passes side by side; a groove narrower than every router is left out and listed in report.txt.",
+              "description": "Smaller routers for grooves narrower than the main router, as NAME:DIA in mm, comma separated. A groove is cut with the largest router not wider than it, in passes side by side; a groove narrower than every router is left out and listed in report.txt. A sign's background is cleared with the big routers first and the smallest last.",
               "default": ""
             },
             "v_tool": {
@@ -411,9 +432,9 @@
             "fold_rpm": {
               "type": "number",
               "title": "Folding head speed",
-              "description": "In rpm. Never more than the head is rated for.",
-              "default": 4000,
-              "minimum": 500,
+              "description": "In rpm. 0 uses the machine's tool table. Never more than the head is rated for.",
+              "default": 0,
+              "minimum": 0,
               "maximum": 10000,
               "x-solidcraft-visible-when": {
                 "all": [
@@ -431,9 +452,9 @@
             "fold_feed": {
               "type": "number",
               "title": "Folding head feed",
-              "description": "Working feed, in mm/min.",
-              "default": 4000,
-              "minimum": 100,
+              "description": "Working feed, in mm/min. 0 uses the machine's tool table.",
+              "default": 0,
+              "minimum": 0,
               "maximum": 20000,
               "x-solidcraft-visible-when": {
                 "all": [
@@ -468,11 +489,11 @@
                 ]
               }
             },
-            "fold_saw_tool": {
-              "type": "string",
-              "title": "Folding saw",
-              "description": "The big saw blade's name in the machine's tool table (TNM), for miterfolds. The machine must be able to tilt it 45 degrees. Speeds and feeds come from the tool table. Empty cuts no folds with it.",
-              "default": "",
+            "fold_two_way": {
+              "type": "boolean",
+              "title": "Folding head cuts both ways",
+              "description": "Cut the passes there and back instead of all one way (BDR). Quicker on long folds.",
+              "default": false,
               "x-solidcraft-visible-when": {
                 "all": [
                   {
@@ -481,50 +502,32 @@
                   },
                   {
                     "field": "miterfold_cut",
-                    "eq": "saw-and-folding-head"
+                    "eq": "folding-head"
                   }
                 ]
               }
+            },
+            "fold_saw_tool": {
+              "type": "string",
+              "title": "Tilting saw",
+              "description": "The big saw blade's name in the machine's tool table (TNM), for miterfolds and for beveled edges the V-bit's angle doesn't match. The machine must be able to tilt it (45 degrees for folds). Speeds and feeds come from the tool table. Empty cuts nothing with it (beveled edges: unproven, not cut on a machine yet).",
+              "default": ""
             },
             "fold_saw_dia": {
               "type": "number",
-              "title": "Folding saw diameter",
-              "description": "In mm, for how far its cut runs out past the end of a fold (checked against neighbouring parts).",
+              "title": "Tilting saw diameter",
+              "description": "In mm, for how far its cut runs out past the end of a fold or bevel (checked against neighbouring parts).",
               "default": 300,
               "minimum": 50,
-              "maximum": 500,
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "miterfold",
-                    "eq": true
-                  },
-                  {
-                    "field": "miterfold_cut",
-                    "eq": "saw-and-folding-head"
-                  }
-                ]
-              }
+              "maximum": 500
             },
             "fold_saw_kerf": {
               "type": "number",
-              "title": "Folding saw kerf",
+              "title": "Tilting saw kerf",
               "description": "The blade's cut width, in mm.",
               "default": 3.2,
               "minimum": 0.5,
-              "maximum": 10,
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "miterfold",
-                    "eq": true
-                  },
-                  {
-                    "field": "miterfold_cut",
-                    "eq": "saw-and-folding-head"
-                  }
-                ]
-              }
+              "maximum": 10
             },
             "saw_tool": {
               "type": "string",
