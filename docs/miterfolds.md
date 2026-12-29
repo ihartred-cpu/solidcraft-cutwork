@@ -15,16 +15,16 @@ The nest sheet draws each fold line dashed, then draws the piece by itself with 
 | `miterfold` (**Fold mitered boards**) | off | |
 | `miterfold_cut` (**Fold lines**) | `mark` | `mark`: the lines are only drawn. A Biesse CIX carries each as a `GEO` line with no cut on it, for the shop to program. `v-bit`: the V tool cuts them. `folding-head`: a folding head cuts them (unproven). `saw-and-folding-head`: a tilted saw first, then the folding head (unproven). |
 | `miterfold_left` (**Material left under folds**) | 0.1 | The skin the piece folds on, for `mark` and `v-bit`. |
-| `miterfold_head_left` (**Folding head stops above bottom**) | 0.2 | The same for the folding head. A placeholder, not a tested value. |
+| `miterfold_head_left` (**Folding head stops above bottom**) | 0.15 | The same for the folding head. From a shop's own cut program for 19 mm board. |
 | `miterfold_saw_left` (**Folding head stops above bottom**) | 0.1 | The same for the folding head after the saw. From a shop's own program for 19 mm board. |
 
 With `v-bit`, a Biesse CIX cuts each fold with one V-bit pass on the line, before the mitered edges and the outlines, while the sheet is whole. The bit's included angle must match the fold (90° for a square corner). It runs up to 25.4 mm past each end, less where it would cut a part. A fold it cannot cut is listed as `NOT CUT` and the review stops for it. The fold's `v_extra` is not used: the tip stops short of the bottom.
 
 ## Folding head
 
-> **Unproven.** The folding head's cuts copy the settings of a shop's own CIX program, but no cut like it, theirs or Cutwork's, has been confirmed on a machine. How much skin is left is a placeholder. Simulate it, then cut and fold a scrap of the same board, and set **Folding head stops above bottom** from that.
+> **Unproven.** The folding head's cuts copy the settings of a shop's own CIX program that is reported to cut well in 19 mm board, but no file written by Cutwork has been cut. Simulate it, then cut and fold a scrap of the same board, and set **Folding head stops above bottom** from that.
 
-With `folding-head`, a Biesse CIX cuts each fold as a `GEO` line and a `CUT_GEO` with the head named under **Tools** (`fold_tool`, and its `fold_dia`, `fold_width`, `fold_rpm`, `fold_feed` and `fold_passes`). The folds are cut first, while the sheet is whole and held. Only 90 degree folds, no deeper than half the head's width. The program also has `BTT=0.1`, copied as it was: what it does to the skin is not known. Mitered outer edges are still cut by the V tool. The program it copies only has folds along the sheet's length, so a fold running across the sheet is the least certain.
+With `folding-head`, a Biesse CIX cuts each fold as a `GEO` line and a `CUT_GEO` with the head named under **Tools** (`fold_tool`, and its `fold_dia`, `fold_width`, `fold_rpm`, `fold_feed` and `fold_passes`). The folds are cut after the holes, grooves and openings, and before the outlines release any part. Only 90 degree folds, no deeper than half the head's width. The program also has `BTT=0.1`, copied as it was: what it does to the skin is not known. Mitered outer edges are still cut by the V tool. The program it copies also has `BDR=YES`, whose meaning is not known either, and only has folds along the sheet's length, so a fold running across the sheet is the least certain.
 
 The head's cut runs out past the end of a fold, as a round blade's does: about 55 mm for a 181.8 mm head in 19 mm board. Its centre also runs up to 50 mm past the end, less where a part is near. If it would still cut into another part, or another board of the same piece, the fold is listed as `NOT CUT`, the review stops, and the report says what **Part spacing** clears it (56 mm there).
 
@@ -36,7 +36,7 @@ The head's cut runs out past the end of a fold, as a round blade's does: about 5
 
 With `saw-and-folding-head`, a Biesse CIX cuts each fold in three passes: a big saw tilted 45° down each side of the V, then one pass of the folding head down the middle. The saw stops 1.4 mm higher than the head and keeps about 0.3 mm off each finished face, so the head only cleans up. Name both tools under **Tools**: the head as above, and `fold_saw_tool` with its `fold_saw_dia` (300) and `fold_saw_kerf` (3.2). Feeds, speeds and the kerf the machine corrects for come from its own tool table, so `fold_rpm`, `fold_feed` and `fold_passes` are not used.
 
-The saw runs out further than the head: about 83 mm past the end of a fold for a 300 mm blade in 19 mm board, so that much **Part spacing** always clears it. Everything else is as for the folding head alone: 90 degree folds only, folds first, and `NOT CUT` where it would reach another part.
+The saw runs out further than the head: about 83 mm past the end of a fold for a 300 mm blade in 19 mm board, so that much **Part spacing** always clears it. Everything else is as for the folding head alone: 90 degree folds only, saw and head folds first in the program, and `NOT CUT` where it would reach another part.
 
 ## Room round the piece
 

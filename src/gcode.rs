@@ -46,6 +46,22 @@ pub enum DrillStop {
     Skip,
 }
 
+/// How the machine learns a new bit's length, for a program that changes bits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BitChange {
+    /// Not said: a program that needs a second bit is not written.
+    Unchosen,
+    /// Lengths already in the controller's tool table: `T n M6` then `G43 H n`.
+    Stored,
+    /// The machine measures each bit itself at `T n M6`.
+    Measures,
+    /// A program per bit (`NEXT_FILE` between them): the operator sets Z0 before each.
+    Rezero,
+}
+
+/// The line between the programs of one sheet when each bit gets its own.
+pub const NEXT_FILE: &str = "\u{c}\n";
+
 /// The G-code post's own settings, from the form's `gcode_*` fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Opts {
@@ -64,8 +80,17 @@ pub struct Opts {
     pub tab_length: f64,
     pub tab_height: f64,
     pub drills: DrillStop,
+    /// The work offset every program selects, 54 to 59.
+    pub work_offset: u8,
+    pub bit_change: BitChange,
+    /// The controller's tool table numbers, by tool (`router`, `vbit`, `drill5`, `groove6`):
+    /// what stored lengths go by.
+    pub tool_numbers: Vec<(String, u32)>,
     /// The nest's part spacing, to warn when it is narrower than the router.
     pub spacing: f64,
+    /// Name each kind of cut in a comment (`view::MARK`), for the cut path view. Never set
+    /// for a program that is written to a file.
+    pub marks: bool,
 }
 
 impl Default for Opts {
@@ -85,7 +110,11 @@ impl Default for Opts {
             tab_length: 10.0,
             tab_height: 3.0,
             drills: DrillStop::M6,
+            work_offset: 54,
+            bit_change: BitChange::Unchosen,
+            tool_numbers: Vec::new(),
             spacing: 12.7,
+            marks: false,
         }
     }
 }
@@ -112,6 +141,22 @@ impl Opts {
             let v = num(k, def, 0.0)?;
             if v > 0.0 { Ok(v) } else { Err(format!("`{k}` must be above 0")) }
         };
+        let drills = match pick("gcode_drills", "m6", &["m6", "m0", "skip"])?.as_str() {
+            "m0" => DrillStop::M0,
+            "skip" => DrillStop::Skip,
+            _ => DrillStop::M6,
+        };
+        let bit_change = match pick("gcode_bit_change", "choose", &["choose", "stored", "measures", "rezero"])?.as_str() {
+            "stored" => BitChange::Stored,
+            "measures" => BitChange::Measures,
+            "rezero" => BitChange::Rezero,
+            _ => BitChange::Unchosen,
+        };
+        if drills == DrillStop::M0 && matches!(bit_change, BitChange::Stored | BitChange::Measures) {
+            return Err("G-code drilling `m0` (no M6, for GRBL) only works with the bit change `rezero`: stored and measured lengths both need M6".into());
+        }
+        let tool_numbers = tool_numbers(o["gcode_tool_numbers"].as_str().unwrap_or(""))?;
+        let work_offset = pick("gcode_work_offset", "g54", &["g54", "g55", "g56", "g57", "g58", "g59"])?[1..].parse().unwrap_or(54);
         Ok(Opts {
             inch: pick("gcode_units", "mm", &["mm", "inch"])? == "inch",
             z_from_bed: pick("gcode_z_zero", "top", &["top", "bed"])? == "bed",
@@ -126,14 +171,35 @@ impl Opts {
             tabs: num("gcode_tabs", d.tabs as f64, 0.0)?.round() as usize,
             tab_length: positive("gcode_tab_length", d.tab_length)?,
             tab_height: num("gcode_tab_height", d.tab_height, 0.0)?,
-            drills: match pick("gcode_drills", "m6", &["m6", "m0", "skip"])?.as_str() {
-                "m0" => DrillStop::M0,
-                "skip" => DrillStop::Skip,
-                _ => DrillStop::M6,
-            },
+            drills,
+            work_offset,
+            bit_change,
+            tool_numbers,
             spacing: num("spacing", d.spacing, 0.0)?,
+            marks: false,
         })
     }
+}
+
+/// `router=1, drill5=2, vbit=3` as pairs.
+fn tool_numbers(text: &str) -> Result<Vec<(String, u32)>, String> {
+    let mut out: Vec<(String, u32)> = Vec::new();
+    for item in text.split([',', ';']).map(str::trim).filter(|i| !i.is_empty()) {
+        let bad = || format!("Tool table numbers: `{item}` is not like router=1, drill5=2, vbit=3 or groove6=4");
+        let (key, number) = item.split_once('=').ok_or_else(bad)?;
+        let key = key.trim().to_ascii_lowercase();
+        let number: u32 = number.trim().trim_start_matches(['T', 't', 'H', 'h']).parse().ok().filter(|n| *n > 0).ok_or_else(bad)?;
+        let key = match ["drill", "groove"].iter().find_map(|k| Some((*k, key.strip_prefix(k)?))) {
+            Some((kind, dia)) => format!("{kind}{}", num_short(dia.trim().parse::<f64>().map_err(|_| bad())?)),
+            None if key == "router" || key == "vbit" => key,
+            None => return Err(bad()),
+        };
+        if out.iter().any(|(k, n)| *k == key || *n == number) {
+            return Err(format!("Tool table numbers: `{item}` repeats a tool or a number"));
+        }
+        out.push((key, number));
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -601,6 +667,12 @@ impl<'a> Prog<'a> {
         self.line(&format!("({})", s.trim()));
     }
 
+    fn mark(&mut self, kind: &str) {
+        if self.o.marks {
+            self.comment(&format!("{}{kind}", crate::view::MARK));
+        }
+    }
+
     fn f(&mut self, feed: f64) -> String {
         if self.feed == Some(feed) {
             return String::new();
@@ -782,31 +854,77 @@ impl<'a> Prog<'a> {
         }
     }
 
-    /// The first tool, loaded by hand before the program runs. With `M6` changes it is called too:
-    /// some controllers and simulators refuse a move before any tool call.
-    fn first_tool(&mut self, number: usize, what: &str) {
-        self.comment(&format!("Start with {what} loaded, Z0 set"));
-        if self.o.drills == DrillStop::M6 {
-            self.line(&format!("M6 T{number}"));
+    /// What the operator is told to do about a bit's length.
+    fn length_note(&self, number: usize) -> String {
+        let z0 = if self.o.z_from_bed { "on the spoilboard" } else { "on top of the stock" };
+        let w = self.o.work_offset;
+        match self.o.bit_change {
+            BitChange::Stored => format!("length H{number} from the tool table, G{w} zero set to match"),
+            BitChange::Measures => "the machine measures it".into(),
+            _ => format!("set Z0 {z0} in G{w}"),
         }
+    }
+
+    /// `T n M6`, and the stored length with it.
+    fn call(&mut self, number: usize) {
+        self.line(&format!("T{number} M6"));
+        if self.o.bit_change == BitChange::Stored {
+            self.line(&format!("G43 H{number}"));
+        }
+    }
+
+    /// The first tool, loaded before the program runs. With `M6` changes it is called too: some
+    /// controllers and simulators refuse a move before any tool call. It is always called when
+    /// the controller has a length to look up or measure.
+    fn first_tool(&mut self, number: usize, what: &str) {
+        let note = self.length_note(number);
+        self.comment(&format!("Start with {what} loaded, {note}"));
+        let by_controller = matches!(self.o.bit_change, BitChange::Stored | BitChange::Measures);
+        if by_controller || self.o.drills == DrillStop::M6 {
+            self.call(number);
+            // the height is unknown after a call: lift before anything else
+            self.z = None;
+        }
+        self.retract();
         self.spindle_on();
     }
 
+    /// Only for stored and measured lengths: `Rezero` ends the program instead.
     fn tool_change(&mut self, number: usize, what: &str) {
         self.retract();
         self.line("M5");
-        match self.o.drills {
-            DrillStop::M0 => {
-                self.comment(&format!("Load {what}, set Z0, then resume"));
-                self.line("M0");
-            }
-            _ => {
-                self.comment(&format!("Load {what}, set Z0"));
-                self.line(&format!("M6 T{number}"));
-            }
-        }
+        let note = self.length_note(number);
+        self.comment(&format!("Load {what}, {note}"));
+        self.call(number);
+        self.z = None;
+        self.retract();
         self.feed = None;
         self.spindle_on();
+    }
+
+    /// The top of a program: modes, work offset and, unless a length has to be applied first,
+    /// the lift.
+    fn begin(&mut self) {
+        self.line(&format!("G90 G94 G17 {}", if self.o.inch { "G20" } else { "G21" }));
+        self.line(&format!("G{}", self.o.work_offset));
+        self.z = None;
+        self.feed = None;
+        if self.o.bit_change == BitChange::Stored {
+            // no move until this program's own length is in
+            self.line("G49");
+        } else {
+            self.retract();
+        }
+    }
+
+    fn end(&mut self) {
+        self.retract();
+        self.line("M5");
+        if self.o.bit_change == BitChange::Stored {
+            self.line("G49");
+        }
+        self.line("G0 X0 Y0");
+        self.line("M30");
     }
 }
 
@@ -1166,7 +1284,7 @@ fn passes_across(a: P2, b: P2, width: f64, d: f64, stepover: f64) -> Vec<(P2, P2
 }
 
 /// Writes a plan as a whole program: header, drills by size, router work, outlines last.
-fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) -> String {
+fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) -> Result<String, String> {
     let mut p = Prog::new(o, t);
     let d = tools.router_dia;
     let r = d / 2.0;
@@ -1178,70 +1296,109 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
         }
     }
     sizes.sort_by(f64::total_cmp);
-    p.comment(title);
-    p.comment(&format!(
-        "Stock {} x {} x {} {} - X0 Y0 its corner, Z0 {}",
-        p.n(size[0]), p.n(size[1]), p.n(t), if o.inch { "in" } else { "mm" },
-        if o.z_from_bed { "on the spoilboard" } else { "on top of the stock" }
-    ));
-    let mut tools_line = String::new();
-    for (k, s) in sizes.iter().enumerate() {
-        let _ = write!(tools_line, "T{} Ø{} mm drill, ", k + 2, num_short(*s));
-    }
-    let _ = write!(tools_line, "T1 {router}");
-    let v_number = sizes.len() + 2;
-    let v_bit = format!("T{v_number} {}{}° V-bit", if tools.v_tool.is_empty() { String::new() } else { format!("{} ", tools.v_tool) }, num_short(tools.v_angle));
-    if !plan.carved.is_empty() {
-        let _ = write!(tools_line, ", {v_bit}");
-    }
+    let inside = !(plan.circles.is_empty() && plan.grooves.is_empty() && plan.pockets.is_empty());
+    let outside = !(plan.cutouts.is_empty() && plan.outlines.is_empty());
     // groove routers have numbers of their own, the same in every program
     let mut bits: Vec<usize> = plan.narrow.iter().map(|g| g.0).collect();
     bits.sort_unstable();
     bits.dedup();
-    let groove_bit = |k: usize| {
+
+    // every tool this program needs: (key in the tool table, its T number, what it is)
+    let mut used: Vec<(String, usize, String)> = Vec::new();
+    for (k, s) in sizes.iter().enumerate() {
+        used.push((format!("drill{}", num_short(*s)), k + 2, format!("Ø{} mm drill", num_short(*s))));
+    }
+    if inside || outside {
+        used.push(("router".into(), 1, router.clone()));
+    }
+    if !plan.carved.is_empty() {
+        let name = if tools.v_tool.is_empty() { String::new() } else { format!("{} ", tools.v_tool) };
+        used.push(("vbit".into(), sizes.len() + 2, format!("{name}{}° V-bit", num_short(tools.v_angle))));
+    }
+    for &k in &bits {
         let (name, dia) = &tools.groove_tools[k];
         let name = if name.is_empty() { String::new() } else { format!("{name} ") };
-        format!("T{} {name}Ø{} mm groove router", GROOVE_T + k, num_short(*dia))
-    };
-    for &k in &bits {
-        let _ = write!(tools_line, ", {}", groove_bit(k));
+        used.push((format!("groove{}", num_short(*dia)), GROOVE_T + k, format!("{name}Ø{} mm groove router", num_short(*dia))));
     }
-    p.comment(&format!("Tools in order: {tools_line}"));
-    p.line(&format!("G90 G94 G17 {}", if o.inch { "G20" } else { "G21" }));
-    p.retract();
+    if used.len() > 1 && o.bit_change == BitChange::Unchosen {
+        let names: Vec<&str> = used.iter().map(|u| u.2.as_str()).collect();
+        return Err(format!(
+            "{title}: not written. It needs {} bits ({}) and nothing says how the machine learns each new bit's length, so it could cut too deep and crash. Choose G-code bit changes: stored tool lengths (G43), the machine measures each bit, or a program per bit so you set Z0 before each.",
+            used.len(), names.join(", ")
+        ));
+    }
+    // stored lengths go by the controller's table, so the numbers must be the table's
+    if o.bit_change == BitChange::Stored {
+        let missing: Vec<String> = used.iter().filter(|u| !o.tool_numbers.iter().any(|n| n.0 == u.0)).map(|u| format!("{}=?", u.0)).collect();
+        if !missing.is_empty() {
+            return Err(format!(
+                "{title}: not written. Stored tool lengths need your controller's tool table numbers, or the wrong length is applied: add {} to Tool table numbers.",
+                missing.join(", ")
+            ));
+        }
+        for u in &mut used {
+            u.1 = o.tool_numbers.iter().find(|n| n.0 == u.0).map_or(u.1, |n| n.1 as usize);
+        }
+    }
+    let tool = |key: &str| -> (usize, String) {
+        used.iter().find(|u| u.0 == key).map(|u| (u.1, format!("T{} {}", u.1, u.2))).unwrap_or_default()
+    };
+    let tools_line: Vec<&(String, usize, String)> = used.iter().collect();
+    let head = |p: &mut Prog, list: &[&(String, usize, String)]| {
+        p.comment(title);
+        p.comment(&format!(
+            "Stock {} x {} x {} {} - X0 Y0 its corner, Z0 {}",
+            p.n(size[0]), p.n(size[1]), p.n(t), if o.inch { "in" } else { "mm" },
+            if o.z_from_bed { "on the spoilboard" } else { "on top of the stock" }
+        ));
+        let list: Vec<String> = list.iter().map(|u| format!("T{} {}", u.1, u.2)).collect();
+        p.comment(&format!("Tools in order: {}", list.join(", ")));
+        p.begin();
+    };
+    let per_bit = o.bit_change == BitChange::Rezero;
+    if !per_bit {
+        head(&mut p, &tools_line);
+    }
     let pass = pass_step(tools, o);
     let mut first = true;
-    for (k, s) in sizes.iter().enumerate() {
-        let what = format!("T{} Ø{} mm drill", k + 2, num_short(*s));
-        if first {
-            p.first_tool(k + 2, &what);
-            first = false;
+    // a new bit: a change in the program, or with `Rezero` a program of its own
+    let load = |p: &mut Prog, first: &mut bool, key: &str| {
+        let (number, what) = tool(key);
+        let start = std::mem::take(first);
+        if per_bit {
+            if !start {
+                p.end();
+                p.out.push_str(NEXT_FILE);
+            }
+            let one: Vec<&(String, usize, String)> = used.iter().filter(|u| u.0 == key).collect();
+            head(p, &one);
+            p.first_tool(number, &what);
+        } else if start {
+            p.first_tool(number, &what);
         } else {
-            p.tool_change(k + 2, &what);
+            p.tool_change(number, &what);
         }
+    };
+    for s in &sizes {
+        load(&mut p, &mut first, &format!("drill{}", num_short(*s)));
+        p.mark("drilled holes");
         for (dia, c, depth) in &plan.drills {
             if (dia - s).abs() < 0.001 {
                 p.peck(*c, *depth, peck_step(tools, o, *s));
             }
         }
     }
-    let inside = !(plan.circles.is_empty() && plan.grooves.is_empty() && plan.pockets.is_empty());
-    let outside = !(plan.cutouts.is_empty() && plan.outlines.is_empty());
-    let load = |p: &mut Prog, first: &mut bool, number: usize, what: &str| {
-        if std::mem::take(first) {
-            p.first_tool(number, what);
-        } else {
-            p.tool_change(number, what);
-        }
-    };
     if inside {
-        load(&mut p, &mut first, 1, &format!("T1 {router}"));
+        load(&mut p, &mut first, "router");
+        p.mark("milled holes");
         for (c, dia, depth) in &plan.circles {
             p.circle(*c, *dia, r, d * o.stepover, &levels(*depth, pass));
         }
+        p.mark("grooves");
         for (run, depth) in &plan.grooves {
             p.open(run, &levels(*depth, pass));
         }
+        p.mark("pockets");
         for (runs, wall, depth) in &plan.pockets {
             for z in levels(*depth, pass) {
                 for run in runs {
@@ -1255,37 +1412,42 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
         }
     }
     if !plan.carved.is_empty() {
-        load(&mut p, &mut first, v_number, &v_bit);
+        load(&mut p, &mut first, "vbit");
+        p.mark("V cuts");
         for run in &plan.carved {
             p.trace(run, tools.carve_feed);
         }
     }
     for &k in &bits {
-        load(&mut p, &mut first, GROOVE_T + k, &groove_bit(k));
+        load(&mut p, &mut first, &format!("groove{}", num_short(tools.groove_tools[k].1)));
         // a small bit goes down no more than half its width a pass
         let step = pass.min(tools.groove_tools[k].1 / 2.0);
+        p.mark("grooves");
         for (_, run, depth) in plan.narrow.iter().filter(|g| g.0 == k) {
             p.open(run, &levels(*depth, step));
         }
     }
     if outside {
         if !inside || !plan.carved.is_empty() || !bits.is_empty() {
-            load(&mut p, &mut first, 1, &format!("T1 {router}"));
+            load(&mut p, &mut first, "router");
         }
         let tab_z = (o.tabs > 0 && o.tab_height > 0.0).then_some(-t + o.tab_height);
         // a cut-out's waste is held by up to two tabs too, so it is not thrown
         let plain = |path: &Path| -> Vec<(Seg, bool)> { path.segs.iter().map(|&s| (s, false)).collect() };
         // an onion skin holds a path's part instead of tabs
+        p.mark("cut-outs");
         for (path, depth, skinned) in &plan.cutouts {
             let tabbed = if tab_z.is_some() && !skinned { with_tabs(path, o.tabs.min(2), o.tab_length + d) } else { plain(path) };
             p.closed(path, &tabbed, &levels(*depth, pass), if *skinned { None } else { tab_z });
         }
+        p.mark("outlines");
         for (path, depth, skinned) in &plan.outlines {
             let tabbed = if tab_z.is_some() && !skinned { with_tabs(path, o.tabs, o.tab_length + d) } else { plain(path) };
             p.closed(path, &tabbed, &levels(*depth, pass), if *skinned { None } else { tab_z });
         }
         if !plan.cleanup.is_empty() {
             p.comment("Onion skin cleanup: one pass at full depth round each skinned path, cut-outs first");
+            p.mark("skin cleanup");
             p.feed_scale = tools.onion.cleanup_feed / 100.0;
             let mut cleanup: Vec<&(Path, f64, bool)> = plan.cleanup.iter().collect();
             cleanup.sort_by_key(|c| c.2);
@@ -1295,16 +1457,16 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
             p.feed_scale = 1.0;
         }
     }
-    p.retract();
-    p.line("M5");
-    p.line("G0 X0 Y0");
-    p.line("M30");
-    p.out
+    if first && per_bit {
+        head(&mut p, &tools_line);
+    }
+    p.end();
+    Ok(p.out)
 }
 
 /// One laid-flat panel as a program of its own: the blank is the panel cut to size, so its
 /// outline is cut only when it is not a plain rectangle.
-pub fn panel_nc(panel: &Value, tools: &Tooling, o: &Opts) -> (String, Vec<String>) {
+pub fn panel_nc(panel: &Value, tools: &Tooling, o: &Opts) -> Result<(String, Vec<String>), String> {
     let size = pt(&panel["size"]).unwrap_or([0.0, 0.0]);
     let t = panel["thickness"].as_f64().unwrap_or(0.0);
     let outline = pts(&panel["outline"]);
@@ -1312,8 +1474,8 @@ pub fn panel_nc(panel: &Value, tools: &Tooling, o: &Opts) -> (String, Vec<String
     let mut plan = Plan::default();
     plan.part(panel, Place::Panel, shaped, tools, o);
     let title = format!("{} - {} {} mm", panel["name"].as_str().unwrap_or("panel"), panel["material"].as_str().unwrap_or(""), num_short(t));
-    let text = write(&plan, &title, size, t, tools, o);
-    (text, plan.report())
+    let text = write(&plan, &title, size, t, tools, o)?;
+    Ok((text, plan.report()))
 }
 
 /// One nested sheet as a program: every part's inside work, then every outline with tabs.
@@ -1332,7 +1494,7 @@ pub fn sheet_nc(sheet: &Value, size: P2, panels: &[Value], tools: &Tooling, o: &
         "Sheet {} - {} {} mm",
         sheet["index"].as_u64().unwrap_or(0), sheet["material"].as_str().unwrap_or(""), num_short(t)
     );
-    let text = write(&plan, &title, size, t, tools, o);
+    let text = write(&plan, &title, size, t, tools, o)?;
     Ok((text, plan.report()))
 }
 
@@ -1403,10 +1565,17 @@ impl crate::post::Post for GCode {
             let _ = writeln!(s, "Drills peck {} mm at a time, clearing above the stock between pecks.", num_short(tools.peck_depth));
         }
         match o.drills {
-            DrillStop::M6 => s.push_str("Holes smaller than the router: a drill per size, after M6 Tn (re-zero Z after each change).\n"),
-            DrillStop::M0 => s.push_str("Holes smaller than the router: a drill per size, after an M0 pause (re-zero Z after each change).\n"),
+            DrillStop::M6 => s.push_str("Holes smaller than the router: a drill per size, each program or change starting with Tn M6.\n"),
+            DrillStop::M0 => s.push_str("Holes smaller than the router: a drill per size; no M6 is written (GRBL).\n"),
             DrillStop::Skip => s.push_str("Holes smaller than the router are not drilled: they are listed below.\n"),
         }
+        let _ = writeln!(s, "Work offset G{}: set X0 Y0 and Z0 in it.", o.work_offset);
+        s.push_str(match o.bit_change {
+            BitChange::Unchosen => "Bit changes: not chosen, so only programs that use one bit are written.\n",
+            BitChange::Stored => "Bit changes: stored tool lengths (Tn M6, G43 Hn). Check every H number in the controller's table before running. Not for GRBL or Masso.\n",
+            BitChange::Measures => "Bit changes: Tn M6, and your machine must measure each bit there. If it does not, do not run these.\n",
+            BitChange::Rezero => "Bit changes: a program per bit. Run them in number order, loading the bit and setting Z0 before each.\n",
+        });
         if o.spacing + 0.01 < tools.router_dia {
             let _ = writeln!(
                 s,
@@ -1430,7 +1599,7 @@ impl crate::post::Post for GCode {
     }
 
     fn panel(&self, panel: &Value, tools: &Tooling) -> Result<(String, Vec<String>), String> {
-        Ok(panel_nc(panel, tools, &self.0))
+        panel_nc(panel, tools, &self.0)
     }
 
     fn sheet(&self, sheet: &Value, size: [f64; 2], panels: &[Value], tools: &Tooling) -> Result<(String, Vec<String>), String> {
@@ -1441,6 +1610,11 @@ impl crate::post::Post for GCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Settings under which a program may change bits, the old `M6` behaviour.
+    fn changes() -> Opts {
+        Opts { bit_change: BitChange::Measures, ..Opts::default() }
+    }
     use serde_json::json;
 
     fn tools(d: f64) -> Tooling {
@@ -1598,7 +1772,7 @@ mod tests {
     #[test]
     fn an_onion_skin_stops_through_cuts_short_and_takes_the_place_of_tabs() {
         let t = Tooling { onion: onion(), ..tools(6.35) };
-        let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &Opts::default()).unwrap();
+        let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &changes()).unwrap();
         let zs = values(&nc, 'Z');
         // the cut-out and the outline stop 0.5 above the spoilboard; nothing goes deeper, no tabs
         assert!(zs.contains(&-17.5), "{zs:?}");
@@ -1611,7 +1785,7 @@ mod tests {
     fn the_cleanup_pass_cuts_the_skin_away_last_at_its_own_feed() {
         let skin = crate::tooling::OnionSkin { cleanup: true, cleanup_feed: 40.0, ..onion() };
         let t = Tooling { onion: skin, ..tools(6.35) };
-        let o = Opts::default();
+        let o = changes();
         let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &o).unwrap();
         let at = nc.find("(Onion skin cleanup").expect("a cleanup pass");
         let (before, after) = nc.split_at(at);
@@ -1632,17 +1806,17 @@ mod tests {
     fn an_onion_skin_can_skip_cutouts_or_large_parts() {
         // outlines only: the cut-out keeps its tabs and goes through
         let t = Tooling { onion: crate::tooling::OnionSkin { on: crate::tooling::SkinOn::Outlines, ..onion() }, ..tools(6.35) };
-        let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &Opts::default()).unwrap();
+        let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &changes()).unwrap();
         let zs = values(&nc, 'Z');
         assert!(zs.contains(&-17.5) && zs.contains(&-18.5) && zs.contains(&-15.0), "{zs:?}");
         // small parts only: this 0.18 m² side is cut through as before
         let t = Tooling { onion: crate::tooling::OnionSkin { under_area: 0.1, ..onion() }, ..tools(6.35) };
-        let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &Opts::default()).unwrap();
+        let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &changes()).unwrap();
         let zs = values(&nc, 'Z');
         assert!(!zs.contains(&-17.5) && zs.contains(&-18.5), "{zs:?}");
         // a skin no thinner than the board is cut through and listed
         let t = Tooling { onion: crate::tooling::OnionSkin { thickness: 18.0, ..onion() }, ..tools(6.35) };
-        let (nc, skipped) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &Opts::default()).unwrap();
+        let (nc, skipped) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[panel()], &t, &changes()).unwrap();
         assert!(values(&nc, 'Z').contains(&-18.5));
         assert_eq!(skipped.iter().filter(|s| s.contains("not thinner than the 18 mm board")).count(), 1, "{skipped:?}");
     }
@@ -1651,12 +1825,12 @@ mod tests {
     fn a_sheet_drills_first_then_routes_with_tabs_and_lists_what_it_left() {
         let sheet = json!({"index": 1, "material": "Ply", "thickness": 18.0,
             "parts": [{"id": "Side (L)", "x": 10.0, "y": 10.0, "rotation": 0, "length": 600.0, "width": 300.0}]});
-        let o = Opts::default();
+        let o = changes();
         let (nc, skipped) = sheet_nc(&sheet, [1220.0, 810.0], &[panel()], &tools(6.35), &o).unwrap();
         assert!(nc.starts_with("(Sheet 1 - Ply 18 mm)"));
         assert!(nc.contains("G21") && !nc.contains("G20"));
         // the 5 mm hole is drilled first, then a tool change to the router
-        let m6 = nc.find("M6 T1").expect("change to the router");
+        let m6 = nc.find("T1 M6").expect("change to the router");
         assert!(nc[..m6].contains("X47 Y42"), "the drill hole at 37,32 moved by the placement");
         assert!(nc.contains("Ø5 mm drill"));
         // the router never goes below the spoilboard allowance, nor above safe Z
@@ -1677,16 +1851,16 @@ mod tests {
 
     #[test]
     fn the_toolings_pecks_and_passes_step_the_drill_and_router() {
-        let o = Opts::default();
+        let o = changes();
         // the 5 mm hole, 12 deep: by default pecked at 5 (the pass depth, at most twice the drill)
         let drill_zs = |nc: &str| -> Vec<f64> {
-            let m6 = nc.find("M6 T1").unwrap();
+            let m6 = nc.find("T1 M6").unwrap();
             nc[..m6].lines().filter(|l| l.starts_with("G1 Z")).filter_map(|l| l[4..].split(' ').next()?.parse().ok()).collect()
         };
-        let (nc, _) = panel_nc(&panel(), &tools(6.35), &o);
+        let (nc, _) = panel_nc(&panel(), &tools(6.35), &o).unwrap();
         assert_eq!(drill_zs(&nc), [-4.0, -8.0, -12.0]);
         let t = Tooling { peck_depth: 6.0, pass_depth: 9.0, ..tools(6.35) };
-        let (nc, _) = panel_nc(&panel(), &t, &o);
+        let (nc, _) = panel_nc(&panel(), &t, &o).unwrap();
         assert_eq!(drill_zs(&nc), [-6.0, -12.0]);
         // the outline, 18.5 deep, in passes no deeper than 9: three even ones
         let zs = values(&nc, 'Z');
@@ -1696,11 +1870,11 @@ mod tests {
 
     #[test]
     fn the_first_tool_is_called_before_any_move_over_the_work_only_with_m6() {
-        let (nc, _) = panel_nc(&panel(), &tools(6.35), &Opts::default());
-        let call = nc.find("M6 T2\n").expect("the first drill is called");
+        let (nc, _) = panel_nc(&panel(), &tools(6.35), &changes()).unwrap();
+        let call = nc.find("T2 M6\n").expect("the first drill is called");
         assert!(call < nc.find("G0 X").unwrap(), "{nc}");
         for drills in [DrillStop::M0, DrillStop::Skip] {
-            let (nc, _) = panel_nc(&panel(), &tools(6.35), &Opts { drills, ..Opts::default() });
+            let (nc, _) = panel_nc(&panel(), &tools(6.35), &Opts { drills, bit_change: BitChange::Rezero, ..changes() }).unwrap();
             let start = nc.find("(Start with").unwrap();
             assert!(nc[start..].lines().nth(1).unwrap().starts_with("M3"), "{nc}");
         }
@@ -1708,8 +1882,8 @@ mod tests {
 
     #[test]
     fn inch_output_and_z_on_the_bed() {
-        let o = Opts { inch: true, z_from_bed: true, drills: DrillStop::Skip, ..Opts::default() };
-        let (nc, skipped) = panel_nc(&panel(), &tools(6.35), &o);
+        let o = Opts { inch: true, z_from_bed: true, drills: DrillStop::Skip, bit_change: BitChange::Rezero, ..changes() };
+        let (nc, skipped) = panel_nc(&panel(), &tools(6.35), &o).unwrap();
         assert!(nc.contains("G20"));
         assert!(!nc.contains("M6"), "drills off: no tool change");
         assert!(skipped.iter().any(|s| s.contains("not drilled")));
@@ -1723,12 +1897,12 @@ mod tests {
 
     #[test]
     fn a_groove_is_cleared_in_passes_and_a_narrow_one_left_out() {
-        let (nc, skipped) = panel_nc(&panel(), &tools(6.35), &Opts::default());
+        let (nc, skipped) = panel_nc(&panel(), &tools(6.35), &changes()).unwrap();
         // 18 wide with 6.35: the passes are ≤ 2.54 apart, the outer ones touch the sides
         let ys: Vec<f64> = values(&nc, 'Y').into_iter().filter(|y| (*y - 15.0).abs() <= 6.0).collect();
         assert!(ys.iter().any(|y| (y - 9.175).abs() < 1e-3) && ys.iter().any(|y| (y - 20.825).abs() < 1e-3), "{ys:?}");
         assert!(!skipped.iter().any(|s| s.contains("groove")));
-        let (_, skipped) = panel_nc(&panel(), &tools(19.05), &Opts::default());
+        let (_, skipped) = panel_nc(&panel(), &tools(19.05), &changes()).unwrap();
         assert!(skipped.iter().any(|s| s.contains("NOT CUT") && s.contains("groove")), "{skipped:?}");
     }
 
@@ -1745,7 +1919,7 @@ mod tests {
     fn dump_sample() {
         let sheet = json!({"index": 1, "material": "Ply", "thickness": 18.0,
             "parts": [{"id": "Side (L)", "x": 10.0, "y": 10.0, "rotation": 90, "length": 300.0, "width": 600.0}]});
-        let (nc, sk) = sheet_nc(&sheet, [1220.0, 810.0], &[panel()], &tools(6.35), &Opts::default()).unwrap();
+        let (nc, sk) = sheet_nc(&sheet, [1220.0, 810.0], &[panel()], &tools(6.35), &changes()).unwrap();
         std::fs::write("/tmp/sample.nc", nc).unwrap();
         println!("{sk:#?}");
         let circle: Vec<Value> = (0..72).map(|k| {
@@ -1761,8 +1935,61 @@ mod tests {
         });
         let sheet = json!({"index": 2, "material": "Ply", "thickness": 18.0,
             "parts": [{"id": "Shaped", "x": 10.0, "y": 10.0, "rotation": 0, "length": 600.0, "width": 300.0}]});
-        let (nc, sk) = sheet_nc(&sheet, [1220.0, 810.0], &[shaped], &tools(6.35), &Opts::default()).unwrap();
+        let (nc, sk) = sheet_nc(&sheet, [1220.0, 810.0], &[shaped], &tools(6.35), &changes()).unwrap();
         std::fs::write("/tmp/shaped.nc", nc).unwrap();
         println!("{sk:#?}");
+    }
+
+    #[test]
+    fn a_second_bit_is_refused_until_the_change_is_chosen() {
+        let e = panel_nc(&panel(), &tools(6.35), &Opts::default()).unwrap_err();
+        assert!(e.contains("not written") && e.contains("2 bits") && e.contains("bit changes"), "{e}");
+        // one bit: written as it was, with its work offset
+        let one = Opts { drills: DrillStop::Skip, ..Opts::default() };
+        let (nc, _) = panel_nc(&panel(), &tools(6.35), &one).unwrap();
+        assert!(nc.contains("G21\nG54\nG0 Z10\n") && !nc.contains("G43") && !nc.contains("G49"), "{nc}");
+        let o = Opts::from_options(&json!({"gcode_work_offset": "G57", "gcode_drills": "skip"})).unwrap();
+        assert!(panel_nc(&panel(), &tools(6.35), &o).unwrap().0.contains("\nG57\n"));
+        for bad in [json!({"gcode_drills": "m0", "gcode_bit_change": "stored"}), json!({"gcode_drills": "m0", "gcode_bit_change": "measures"}), json!({"gcode_work_offset": "G60"}), json!({"gcode_tool_numbers": "router=1, drill5=1"}), json!({"gcode_tool_numbers": "saw=1"})] {
+            assert!(Opts::from_options(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn stored_lengths_go_by_the_tables_numbers_and_lift_after_each_g43() {
+        let o = Opts { bit_change: BitChange::Stored, ..Opts::default() };
+        let e = panel_nc(&panel(), &tools(6.35), &o).unwrap_err();
+        assert!(e.contains("drill5=?") && e.contains("router=?"), "{e}");
+        let o = Opts::from_options(&json!({"gcode_bit_change": "stored", "gcode_tool_numbers": "router=7, drill 5.0=12"})).unwrap();
+        let (nc, _) = panel_nc(&panel(), &tools(6.35), &o).unwrap();
+        assert!(nc.contains("T12 Ø5 mm drill") && nc.contains("T7 "), "{nc}");
+        // nothing moves before the first length is in
+        let first = nc.find("\nG0 ").unwrap();
+        assert!(nc[..first].ends_with("G49\n(Start with T12 Ø5 mm drill loaded, length H12 from the tool table, G54 zero set to match)\nT12 M6\nG43 H12"), "{nc}");
+        // after each call the first move is the lift
+        for call in ["G43 H12\n", "G43 H7\n"] {
+            let after = &nc[nc.find(call).unwrap() + call.len()..];
+            assert!(after.starts_with("G0 Z10\n"), "{after}");
+        }
+        assert!(nc.ends_with("M5\nG49\nG0 X0 Y0\nM30\n"), "{nc}");
+    }
+
+    #[test]
+    fn rezero_writes_a_program_per_bit_that_any_controller_runs() {
+        let o = Opts { bit_change: BitChange::Rezero, drills: DrillStop::M0, ..Opts::default() };
+        let (nc, _) = panel_nc(&panel(), &tools(6.35), &o).unwrap();
+        let each: Vec<&str> = nc.split(NEXT_FILE).collect();
+        assert_eq!(each.len(), 2, "{nc}");
+        for part in &each {
+            assert!(part.contains("G21\nG54\nG0 Z10\n(Start with T") && part.ends_with("M30\n"), "{part}");
+            assert!(part.contains("set Z0 on top of the stock in G54"), "{part}");
+            assert!(!part.contains("M6") && !part.contains("M0\n") && !part.contains("G43"), "{part}");
+        }
+        assert!(each[0].contains("drill") && !each[1].contains("drill"), "{nc}");
+        // with M6 drilling each program still calls its bit before it goes over the work
+        let (nc, _) = panel_nc(&panel(), &tools(6.35), &Opts { drills: DrillStop::M6, ..o }).unwrap();
+        for part in nc.split(NEXT_FILE) {
+            assert!(part.find(" M6\n").unwrap() < part.find("G0 X").unwrap(), "{part}");
+        }
     }
 }

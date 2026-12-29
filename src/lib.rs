@@ -27,6 +27,7 @@ mod shape;
 mod surfaces;
 pub mod time;
 pub mod tooling;
+pub mod view;
 mod woodwork;
 
 use serde_json::{json, Value};
@@ -39,7 +40,7 @@ pub type Run<'a> = &'a mut dyn FnMut(&str, Value) -> Result<Value, String>;
 /// clips, pilaster strips), aluminium door bars, glass, legs and casters, and its face frames'
 /// parts, solid wood cut on the saw (`woodwork::not_a_board`); and the plugin's own nest copies.
 fn is_hardware(name: &str) -> bool {
-    woodwork::not_a_board(name) || name.starts_with(model::PREFIX)
+    woodwork::not_a_board(name) || view::made_here(name)
 }
 
 /// A body's box from `inspect.measure`'s `bbox`, as its three sides, longest first.
@@ -863,7 +864,20 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     let mut params = params.clone();
     params["router_dia"] = json!(tools.router_dia);
     let params = &params;
-    let mut files = post::files(params, run, post, &tools, &source)?;
+    // the cut paths of one sheet drawn as solids, from a marked copy of its program
+    let show = params["show_paths"].as_bool().unwrap_or(false);
+    let marked: Box<dyn post::Post> = match post.id() {
+        "gcode" => Box::new(gcode::GCode(gcode::Opts { marks: true, ..gcode::Opts::from_options(params)? })),
+        id => post::by_id(id, params)?,
+    };
+    let mut wanted = view::Wanted {
+        sheet: params["show_sheet"].as_u64().unwrap_or(1).max(1),
+        post: marked.as_ref(),
+        tools: tooling::Tooling { marks: true, ..tools.clone() },
+        program: None,
+        parts: Vec::new(),
+    };
+    let mut files = post::files(params, &mut *run, post, &tools, &source, show.then_some(&mut wanted))?;
     if let (Some(note), Some((_, report))) = (&library_note, files.iter_mut().find(|f| f.0 == "report.txt")) {
         report.extend_from_slice(format!("\n{note}").as_bytes());
     }
@@ -922,7 +936,14 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     if empty > 0 {
         message = format!("{empty} NO PROGRAM (nothing could be cut): {message}");
     }
-    Ok(json!({"written": names, "message": message}))
+    if !show {
+        return Ok(json!({"written": names, "message": message}));
+    }
+    // the machine files are written by now: a picture that fails must not hide that
+    let view = view::show(&wanted, params, run, write)
+        .unwrap_or_else(|e| json!({"message": format!("cut paths not drawn: {e}"), "notes": []}));
+    message = format!("{message}. {}", view["message"].as_str().unwrap_or(""));
+    Ok(json!({"written": names, "message": message, "cut_path_notes": view["notes"]}))
 }
 
 /// The entry point both the wasm guest and the tests call.
@@ -952,6 +973,48 @@ mod tests {
         Ok(json!({"bodies": wanted.iter().map(|n| json!({
             "name": n, "material": "Birch plywood",
             "bbox": {"min": [0, 0, 0], "max": [18, 560, 720]}})).collect::<Vec<_>>()}))
+    }
+
+    #[test]
+    fn show_paths_writes_the_same_files_and_inserts_the_solids() {
+        let mesh = kerf::tests::bowed_door();
+        for post in ["gcode", "biesse-cix"] {
+            let job = |show: bool| {
+                let mut inserted = Vec::new();
+                let mut run = |cmd: &str, a: Value| -> Result<Value, String> {
+                    match cmd {
+                        "inspect.measure" => Ok(json!({"bodies": [{"name": "Front", "material": "Ply",
+                            "bbox": {"min": [0, 0, 0], "max": [600, 60, 700]}}]})),
+                        "component.list" => Ok(Value::Null),
+                        "model.mesh" => Ok(mesh.clone()),
+                        "file.insert_mesh" => {
+                            inserted.push(a);
+                            Ok(json!({}))
+                        }
+                        other => Err(format!("unexpected {other}")),
+                    }
+                };
+                let p = json!({"router_tool": "R1", "review": "critical_only", "post": post, "worklist": "none",
+                    "kerf_bend": true, "show_paths": show});
+                let mut files = Vec::new();
+                let out = write_cix(&p, &mut run, &mut |_| Ok(None), &mut |n, b| {
+                    files.push((n.to_string(), b.to_vec()));
+                    Ok(())
+                })
+                .unwrap();
+                (out, files, inserted)
+            };
+            let (_, plain, none) = job(false);
+            let (out, shown, inserted) = job(true);
+            assert!(none.is_empty());
+            assert_eq!(inserted.len(), 1, "{out}");
+            assert_eq!(inserted[0]["path"], "grant:output/cutwork_cut_paths.glb");
+            assert_eq!(inserted[0]["up"], "z");
+            // the machine's files are what they are without the picture, which is written after them
+            assert_eq!(shown[..plain.len()], plain[..], "{post}");
+            assert_eq!(shown.len(), plain.len() + 1);
+            assert!(shown.iter().all(|f| !String::from_utf8_lossy(&f.1).contains("#CUT ") || f.0.ends_with(".glb")));
+        }
     }
 
     /// One bent door (radius 1500 round 600, 700 high, 19 thick) written by `post`.
@@ -1146,8 +1209,10 @@ mod tests {
             })
             .collect();
         // the rabbet 10 wide with the 12.7 router hanging over the edge, the groove with its own
-        // router, the dado in two passes
-        assert_eq!(starts, vec![(876.3, 3.65), (876.3, 584.825), (469.95, 0.0), (463.65, 0.0)]);
+        // router (first, as a smaller bit's grooves are), the dado as one loop round its walls
+        assert_eq!(starts.len(), 3, "{starts:?}");
+        assert_eq!(starts[..2], [(876.3, 584.825), (876.3, 3.65)]);
+        assert_eq!(starts[2].0, 476.3);
         assert_eq!(cix.matches("TNM,VALUE=\"T6\"").count(), 1);
     }
 
@@ -2065,6 +2130,29 @@ mod guest {
 mod carve_e2e {
     use super::*;
 
+    #[test]
+    fn rezero_writes_a_numbered_file_per_bit_and_an_unchosen_change_writes_nothing() {
+        let params = json!({"v_tool": "V90", "match": "", "router_tool": "R", "review": "critical_only", "post": "gcode", "worklist": "none"});
+        let job = |change: &str| {
+            let mut p = params.clone();
+            p["gcode_bit_change"] = json!(change);
+            let mut files = Vec::new();
+            let out = write_cix(&p, &mut sign, &mut |_| Ok(None), &mut |n, b| {
+                files.push((n.to_string(), String::from_utf8_lossy(b).into_owned()));
+                Ok(())
+            });
+            (out, files)
+        };
+        let (out, files) = job("choose");
+        assert!(out.unwrap_err().contains("not written") && files.is_empty());
+        let (out, files) = job("rezero");
+        out.unwrap();
+        let nc: Vec<&str> = files.iter().map(|f| f.0.as_str()).filter(|n| n.ends_with(".nc")).collect();
+        assert!(nc.len() > 1 && nc[0].contains("_1of") && files.iter().all(|f| !f.1.contains('\u{c}')), "{nc:?}");
+        let report = &files.iter().find(|f| f.0 == "report.txt").unwrap().1;
+        assert!(report.contains("one per bit"), "{report}");
+    }
+
     /// A 200 x 100 x 18 sign: a square O, a C, a fine line 0.6 wide and 0.5 deep, and a hole right through.
     fn sign(command: &str, _: Value) -> Result<Value, String> {
         let b = |x: f64, y: f64, x0: f64, y0: f64, x1: f64, y1: f64| x > x0 && x < x1 && y > y0 && y < y1;
@@ -2101,7 +2189,7 @@ mod carve_e2e {
         assert_eq!(inner, [0, 0, 1]);
         let tools = tooling::Tooling::from_options(&params).unwrap();
         let nc = gcode::Opts::from_options(&params).unwrap();
-        let (text, notes) = gcode::panel_nc(panel, &tools, &nc);
+        let (text, notes) = gcode::panel_nc(panel, &tools, &nc).unwrap();
         assert!(text.contains("V-bit") && notes.iter().any(|n| n.starts_with("V-CARVE")), "{text}\n{notes:?}");
         // the O's strokes are 8 wide: 4 deep with a 90 degree bit
         assert!(text.contains("Z-4 ") || text.contains("Z-4\n"), "{text}");
@@ -2117,12 +2205,12 @@ mod carve_e2e {
 
     #[test]
     fn a_fine_line_nobody_picked_is_engraved_when_a_v_tool_is_named() {
-        let params = json!({"match": "", "v_tool": "V90", "router_tool": "R", "review": "critical_only"});
+        let params = json!({"match": "", "v_tool": "V90", "router_tool": "R", "review": "critical_only", "gcode_bit_change": "measures"});
         let out = execute("flatten", &params, &mut sign).unwrap();
         let panel = &out["panels"][0];
         let tools = tooling::Tooling::from_options(&params).unwrap();
         let nc = gcode::Opts::from_options(&params).unwrap();
-        let (text, notes) = gcode::panel_nc(panel, &tools, &nc);
+        let (text, notes) = gcode::panel_nc(panel, &tools, &nc).unwrap();
         assert!(notes.iter().any(|n| n.starts_with("ENGRAVE  Sign: 1 fine")), "{notes:?}");
         // 0.6 wide with a 90 degree bit: 0.3 deep, so the line keeps its width
         assert!(text.contains("V-bit") && (text.contains("Z-0.3 ") || text.contains("Z-0.3\n")), "{text}");
@@ -2131,7 +2219,7 @@ mod carve_e2e {
         assert!(cix.contains("TNM,VALUE=\"V90\"") && notes.iter().any(|n| n.starts_with("ENGRAVE")), "{notes:?}");
         assert!(!notes.iter().any(|n| n.contains("0.6 wide") || n.contains("0.6000 wide")), "{notes:?}");
         let none = tooling::Tooling { v_tool: String::new(), ..tools };
-        for notes in [gcode::panel_nc(panel, &none, &nc).1, cix::panel_cix(panel, &none).1] {
+        for notes in [gcode::panel_nc(panel, &none, &nc).unwrap().1, cix::panel_cix(panel, &none).1] {
             assert!(notes.iter().any(|n| n.starts_with("NOT CUT") && (n.contains("0.6 wide") || n.contains("0.6000 wide"))), "{notes:?}");
             assert!(notes.iter().any(|n| n.contains("name the V-bit in V tool")), "{notes:?}");
         }

@@ -66,6 +66,9 @@ pub struct Tooling {
     pub peck_depth: f64,
     /// A thin skin left under through cuts to hold parts down: see `OnionSkin`.
     pub onion: OnionSkin,
+    /// Name each kind of cut in the CIX (`view::MARK`), for the cut path view. Not a tooling
+    /// setting: never set for a program that is written to a file.
+    pub marks: bool,
 }
 
 /// A folding head: a wide V-rimmed cutter that runs with its axis lying flat, as a saw does.
@@ -231,6 +234,7 @@ impl Default for Tooling {
             pass_depth: 0.0,
             peck_depth: 0.0,
             onion: OnionSkin::default(),
+            marks: false,
         }
     }
 }
@@ -325,6 +329,7 @@ impl Tooling {
                     v => v.as_f64().filter(|f| *f > 0.0 && *f <= 100.0).ok_or("Cleanup pass feed must be above 0 and at most 100 %")?,
                 },
             },
+            marks: false,
         })
     }
 
@@ -596,6 +601,7 @@ mod tests {
 
     fn shop() -> Tooling {
         Tooling {
+            marks: false,
             router_tool: "R12".into(),
             router_dia: 12.7,
             groove_tools: vec![("R6".into(), 6.35)],
