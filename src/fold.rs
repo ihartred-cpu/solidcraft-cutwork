@@ -59,7 +59,7 @@ impl Settings {
                 .ok_or("Folding head stops above bottom must be 0 to 3 mm")
         };
         let left = match cut {
-            "folding-head" => head("miterfold_head_left", 0.2)?,
+            "folding-head" => head("miterfold_head_left", 0.15)?,
             "saw-and-folding-head" => head("miterfold_saw_left", 0.1)?,
             _ => left,
         };
@@ -966,9 +966,9 @@ mod tests {
         let head = json!({"miterfold_cut": "folding-head", "fold_tool": "FOLDING", "layout": "sheets"});
         let f = files(post(), head.clone()).unwrap();
         let (cix, report) = (file(&f, ".cix").replace('\r', ""), file(&f, "report.txt"));
-        // COL2_01N.cix: every parameter of its fold cuts but the names, in its order
-        let want = "LAY=\"Layer 0\" SIL=\"\" Z=0 DP=LPZ-0.2 TNM=\"FOLDING\" THR=NO RV=NO TTK=61 BTT=0.1 OVM=0 CRC=0 AZ=0 VTR=4 DVR=0 \
-                    BDR=NO PRV=1 NRV=0 DIN=0 DOU=0 OPT=NO TOS=YES RSP=4000 IOS=7500 WSP=4000 DSP=5000 SPI=\"\" SHP=16";
+        // the shop's cut program: every parameter of its fold cuts but the names, in its order
+        let want = "LAY=\"Layer 0\" SIL=\"\" Z=0 DP=LPZ-0.15 TNM=\"FOLDING\" THR=NO RV=NO TTK=61 BTT=0.1 OVM=0 CRC=0 AZ=0 VTR=4 DVR=0 \
+                    BDR=YES PRV=1 NRV=0 DIN=0 DOU=0 OPT=NO TOS=YES RSP=4000 IOS=7500 WSP=4000 DSP=5000 SPI=\"\" SHP=16";
         let cuts: Vec<String> = (cix.split("NAME=CUT_GEO").skip(1))
             .map(|m| {
                 let own = m.split("END MACRO").next().unwrap();
@@ -1173,6 +1173,18 @@ mod tests {
         }
         let span = [0, 1, 2].map(|i| ((hi[i] - lo[i]) * 100.0).round() / 100.0);
         assert_eq!(span, [2254.25, 381.0, 19.0]);
+    }
+
+    #[test]
+    fn head_folds_follow_the_inside_cuts_and_come_before_the_outline() {
+        let panel = json!({"name": "Box", "size": [600, 300], "thickness": 19.05, "material": "MDF", "outline": [[0, 0], [600, 0], [600, 200], [400, 300], [0, 300]], "ops": [
+            {"kind": "fold", "cut": "folding-head", "label": "F1", "depth": 18.9, "angle": 90, "outline": [[0, 150], [600, 150]]},
+            {"kind": "bore", "face": "ref", "center": [100, 60], "diameter": 5, "depth": 12, "through": false}]});
+        let mut opts = crate::tooling::Tooling { router_tool: "R1".into(), ..Default::default() };
+        opts.fold.tool = "FOLDING".into();
+        let (cix, _) = crate::cix::panel_cix(&panel, &opts);
+        let at = |n: &str| cix.find(n).unwrap_or_else(|| panic!("no {n}: {cix}"));
+        assert!(at("NAME=BG") < at("NAME=CUT_GEO") && at("NAME=CUT_GEO") < at("NAME=ROUT"), "{cix}");
     }
 
     /// Writes the end post's files to look at: `FOLD_OUT=<folder> cargo test write_the_post -- --ignored`.

@@ -50,8 +50,9 @@ const V_RUN: f64 = 25.4;
 /// end of the fold it is at full depth already, so less only leaves less room to come up in.
 const FOLD_RUN: f64 = 50.0;
 /// What the folding head's cuts are, said in the report.
-const HEAD_UNPROVEN: &str = "UNPROVEN: the folding head's cuts follow a program that has not been cut yet, and the skin it leaves \
-is a placeholder. That program only folds along the sheet's length: watch a fold that runs across it. Fold a scrap of the same board and set Folding head stops above bottom from it.";
+const HEAD_UNPROVEN: &str = "UNPROVEN: the folding head's cuts follow a shop's own program reported to cut well in 19 mm board, but no \
+file written by this post has been cut yet. That program only folds along the sheet's length: watch a fold that runs across it. Simulate it, then \
+fold a scrap of the same board and set Folding head stops above bottom from it.";
 /// The same for the saw and the folding head together.
 const SAW_UNPROVEN: &str = "UNPROVEN: the tilted saw cuts and the folding head's cut follow a shop's own program for 19 mm board, \
 but no file written by this post has been cut yet. That program only folds along the sheet's length: watch a fold that runs across it. Simulate it, then \
@@ -153,6 +154,8 @@ struct Writer {
     /// macros' own `VTR` (number of vertical passes), so the machine steps down itself.
     pass_depth: f64,
     peck_depth: f64,
+    /// Whether marker lines name each kind of cut (the cut path view only).
+    marks: bool,
 }
 
 /// How many passes of at most `step` take `depth`: 1 when `step` is 0.
@@ -176,13 +179,20 @@ impl Writer {
         out.push_str("        FCN=1.0000\n");
         let _ = writeln!(out, "        ORLST={}", quoted(ORIGIN));
         out.push_str("        SIMMETRY=0\n        UNIQUE=1\nEND MAINDATA\n\n\n");
-        Writer { out, id: 1000, pass_depth: 0.0, peck_depth: 0.0 }
+        Writer { out, id: 1000, pass_depth: 0.0, peck_depth: 0.0, marks: false }
     }
 
     /// Takes the router pass and drill peck depths from the tooling.
     fn steps(&mut self, opts: &Opts) {
         self.pass_depth = opts.pass_depth;
         self.peck_depth = opts.peck_depth;
+        self.marks = opts.marks;
+    }
+
+    fn mark(&mut self, kind: &str) {
+        if self.marks {
+            let _ = writeln!(self.out, "{}{kind}", crate::view::MARK);
+        }
     }
 
     fn next_id(&mut self) -> String {
@@ -375,7 +385,7 @@ impl Writer {
             ("LAY", quoted("Layer 0")), ("ID", quoted(&id)), ("GID", quoted(&gid)), ("SIL", quoted("")), ("Z", "0".into()),
             ("DP", format!("LPZ-{}", num_short(left))), ("TNM", quoted(&head.tool)), ("THR", "NO".into()), ("RV", "NO".into()),
             ("TTK", num_short(head.width)), ("BTT", "0.1".into()), ("OVM", "0".into()), ("CRC", "0".into()), ("AZ", "0".into()),
-            ("VTR", head.passes.to_string()), ("DVR", "0".into()), ("BDR", "NO".into()), ("PRV", "1".into()), ("NRV", "0".into()),
+            ("VTR", head.passes.to_string()), ("DVR", "0".into()), ("BDR", "YES".into()), ("PRV", "1".into()), ("NRV", "0".into()),
             ("DIN", "0".into()), ("DOU", "0".into()), ("OPT", "NO".into()), ("TOS", "YES".into()),
             ("RSP", num_short(head.rpm)), ("IOS", "7500".into()), ("WSP", num_short(head.feed)), ("DSP", "5000".into()),
             ("SPI", quoted("")), ("SHP", "16".into()),
@@ -475,6 +485,34 @@ fn ramped(p: &[P2], closed: bool, depth: f64, dia: f64) -> (P2, Vec<(P2, f64)>, 
     moves.extend(p[1..].iter().map(|&e| (e, 0.0)));
     moves.push((along(p[last], p[last - 1], ramp_out), -h));
     (p[0], moves, -CLEAR)
+}
+
+/// The order a sheet's inside cuts run in, as Cabinet Vision programs have it: every
+/// hole first, then every groove a smaller bit or the saw cuts, then the main router's work. So the
+/// machine goes to each once, not part by part.
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Drill,
+    Grooves,
+    Route,
+}
+
+const STEPS: [Step; 3] = [Step::Drill, Step::Grooves, Step::Route];
+
+/// How much wider than the router a groove must be for the machine to offset the tool round it,
+/// mm, and the most it may be, in router diameters: above that, a worn (reground) bit would leave
+/// a strip down the middle.
+const LOOP_ROOM: f64 = 0.2;
+const LOOP_MOST: f64 = 1.75;
+
+/// The rectangle a groove `width` wide clears with a router `dia` across run along `a`-`b`,
+/// clockwise, so the inside is on the right. Its ends are where the tool's edge reaches.
+fn groove_loop(a: P2, b: P2, width: f64, dia: f64) -> [P2; 4] {
+    let d = unit2([b[0] - a[0], b[1] - a[1]]);
+    let n = [-d[1] * width / 2.0, d[0] * width / 2.0];
+    let a = [a[0] - d[0] * dia / 2.0, a[1] - d[1] * dia / 2.0];
+    let b = [b[0] + d[0] * dia / 2.0, b[1] + d[1] * dia / 2.0];
+    [[a[0] + n[0], a[1] + n[1]], [b[0] + n[0], b[1] + n[1]], [b[0] - n[0], b[1] - n[1]], [a[0] - n[0], a[1] - n[1]]]
 }
 
 /// What one panel adds to a file: its cuts, mapped by `place`, and what was left out.
@@ -643,12 +681,13 @@ impl Cuts<'_> {
     /// The folds cut with the folding head, before anything else, while the sheet is whole and held.
     /// The head's cut runs out past the ends of a fold, as a saw's does: it is kept off the other
     /// parts and the rest of this one, or the fold is left out. Where the saw goes first, its two
-    /// cuts are made here and the head's is returned, for `finish_folds` once all are sawn.
-    fn head_folds(&mut self, panel: &Value, place: Place, others: &[Vec<P2>]) -> Vec<HeadCut> {
+    /// cuts are made here and the head's is returned, for `finish_folds` once all are sawn. A fold
+    /// for the head alone is returned second, for `plain_folds` after the inside cuts.
+    fn head_folds(&mut self, panel: &Value, place: Place, others: &[Vec<P2>]) -> (Vec<HeadCut>, Vec<HeadCut>) {
         let name = panel["name"].as_str().unwrap_or("?");
         let t = panel["thickness"].as_f64().unwrap_or(0.0);
         let (head, saw) = (self.opts.fold.clone(), self.opts.fold_saw.clone());
-        let mut later = Vec::new();
+        let (mut later, mut plain) = (Vec::new(), Vec::new());
         for op in panel["ops"].as_array().into_iter().flatten().filter(|o| o["kind"] == "fold" && by_head(o)) {
             let q = pts(&op["outline"]);
             let [a, b] = q[..] else { continue };
@@ -751,14 +790,23 @@ impl Cuts<'_> {
                 }
                 SAW_UNPROVEN
             } else {
-                self.w.fold_head(path[0], path[1], left, &head);
+                plain.push(HeadCut(path[0], path[1], left));
                 HEAD_UNPROVEN
             };
             if !self.skipped.iter().any(|s| s == note) {
                 self.skipped.push(note.into());
             }
         }
-        later
+        (later, plain)
+    }
+
+    /// The folds the head cuts alone, after every inside cut and before the outlines, as the shop's
+    /// own two-sided program has them after its other cuts.
+    fn plain_folds(&mut self, cuts: Vec<HeadCut>) {
+        self.w.mark("V cuts");
+        for HeadCut(a, b, left) in cuts {
+            self.w.fold_head(a, b, left, &self.opts.fold.clone());
+        }
     }
 
     /// The folding head's one pass down each sawn fold.
@@ -861,10 +909,14 @@ impl Cuts<'_> {
     }
 
     /// The onion skin's cleanup: one pass round every skinned rout at full depth (no `VTR`),
-    /// after every part on the file is cut.
+    /// after the parts it holds are cut (small parts before the larger ones, see `sheet_cix`).
     fn finish(&mut self) {
+        if self.cleanup.is_empty() {
+            return;
+        }
         let (tool, dia) = (self.opts.router_tool.clone(), self.opts.router_dia);
         let step = std::mem::replace(&mut self.w.pass_depth, 0.0);
+        self.w.mark("skin cleanup");
         for (p, crc, t) in std::mem::take(&mut self.cleanup) {
             self.w.rout(&p, true, t, true, crc, &tool, dia);
         }
@@ -872,13 +924,16 @@ impl Cuts<'_> {
     }
 
     /// Bores, then pockets, then through cut-outs: all but the V cuts and the outline.
-    fn panel(&mut self, panel: &Value, place: Place, others: &[Vec<P2>]) {
+    fn panel(&mut self, panel: &Value, place: Place, others: &[Vec<P2>], step: Step) {
         let name = panel["name"].as_str().unwrap_or("?");
         let t = panel["thickness"].as_f64().unwrap_or(0.0);
         let ops: Vec<&Value> = panel["ops"].as_array().into_iter().flatten().collect();
         let tool = self.opts.router_tool.clone();
         let dia = self.opts.router_dia;
-        for op in ops.iter().filter(|o| o["kind"] == "bore") {
+        if step == Step::Drill {
+            self.w.mark("drilled holes");
+        }
+        for op in ops.iter().filter(|o| step == Step::Drill && o["kind"] == "bore") {
             if op["face"] != "ref" {
                 self.skip(name, op);
                 continue;
@@ -893,10 +948,13 @@ impl Cuts<'_> {
             }
             self.w.bore(place.map(c), dia, depth, through);
         }
-        for op in ops.iter().filter(|o| o["kind"] == "countersink") {
+        for op in ops.iter().filter(|o| step == Step::Drill && o["kind"] == "countersink") {
             self.skip(name, op);
         }
-        for op in ops.iter().filter(|o| o["kind"] == "pocket") {
+        for op in ops.iter().filter(|o| step != Step::Drill && o["kind"] == "pocket") {
+            if self.step_of(panel, op) != step {
+                continue;
+            }
             // fine shallow work goes to the V-bit, with the carving
             if !panel["kerf"].is_object() && carve::engraving(op, self.smallest()).is_some() {
                 if !self.opts.v_tool.is_empty() {
@@ -921,6 +979,7 @@ impl Cuts<'_> {
             let through = op["through"] == true;
             let depth = if through { t } else { op["depth"].as_f64().unwrap_or(0.0) };
             let mapped: Vec<P2> = mouth.iter().map(|&p| place.map(p)).collect();
+            self.w.mark(if narrow_groove(&mouth).is_some() { "grooves" } else if through { "cut-outs" } else { "pockets" });
             let size = pt(&panel["size"]);
             let edge = pts(&panel["outline"]);
             // A sign or the like: once a panel has a raised shape in a pocket, its pockets are
@@ -990,8 +1049,14 @@ impl Cuts<'_> {
                                 fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0]))), num(gdia)
                             ));
                         }
-                        for (pa, pb) in groove_passes(a, b, width, gdia) {
-                            self.w.rout(&[place.map(pa), place.map(pb)], false, depth, through, 0, &gtool, gdia);
+                        if width >= gdia + LOOP_ROOM && width <= gdia * LOOP_MOST {
+                            // round the groove, the machine offsetting by its own tool table
+                            let path = groove_loop(a, b, width, gdia).map(|p| place.map(p));
+                            self.w.rout(&path, true, depth, through, CRC_RIGHT, &gtool, gdia);
+                        } else {
+                            for (pa, pb) in groove_passes(a, b, width, gdia) {
+                                self.w.rout(&[place.map(pa), place.map(pb)], false, depth, through, 0, &gtool, gdia);
+                            }
                         }
                     }
                 },
@@ -1012,6 +1077,10 @@ impl Cuts<'_> {
                 }
             }
         }
+        if step != Step::Route {
+            return;
+        }
+        self.w.mark("cut-outs");
         for hole in panel["holes"].as_array().into_iter().flatten() {
             let mut h = pts(hole);
             if h.len() < 3 {
@@ -1024,6 +1093,29 @@ impl Cuts<'_> {
             let mapped: Vec<P2> = h.iter().map(|&p| place.map(p)).collect();
             let skin = self.skin(panel, true);
             self.through(&mapped, t, CRC_RIGHT, skin);
+        }
+    }
+
+    /// Which step a pocket is cut in: with the grooves when it is a straight groove for the saw or
+    /// a bit smaller than the main router (not a rabbet), else with the main router's work.
+    fn step_of(&self, panel: &Value, op: &Value) -> Step {
+        let mut mouth = pts(&op["outline"]);
+        if op["face"] != "ref" || mouth.len() < 3 {
+            return Step::Route;
+        }
+        if area2(&mouth) < 0.0 {
+            mouth.reverse();
+        }
+        let Some((a, b, width)) = narrow_groove(&mouth) else { return Step::Route };
+        let (size, edge) = (pt(&panel["size"]), pts(&panel["outline"]));
+        if op["through"] != true && over_edge(a, b, width, self.opts.router_dia, size, &edge).is_some() {
+            return Step::Route;
+        }
+        let small = self.groove_tool(width).is_some_and(|(_, d)| d < self.opts.router_dia - 0.001);
+        if small || !self.opts.saw_tool.is_empty() {
+            Step::Grooves
+        } else {
+            Step::Route
         }
     }
 
@@ -1098,6 +1190,7 @@ impl Cuts<'_> {
     }
 
     fn carve_runs(&mut self, runs: Vec<Vec<carve::P3>>) {
+        self.w.mark("V cuts");
         let (tool, dia) = (self.opts.v_tool.clone(), self.opts.v_dia);
         if self.opts.carve_iso {
             self.w.trace_iso(&runs, &tool, dia, self.opts.carve_feed);
@@ -1110,6 +1203,7 @@ impl Cuts<'_> {
 
     /// The panel's outline, routed through with the outside on the right, after its other cuts.
     fn outline(&mut self, panel: &Value, place: Place) {
+        self.w.mark("outlines");
         let t = panel["thickness"].as_f64().unwrap_or(0.0);
         let skin = self.skin(panel, false);
         let mut o = pts(&panel["outline"]);
@@ -1395,9 +1489,12 @@ pub fn panel_cix(panel: &Value, opts: &Opts) -> (String, Vec<String>) {
     let outline = pts(&panel["outline"]);
     let shaped = outline.len() >= 3 && !is_box(&outline, size);
     let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new(), cleanup: Vec::new() };
-    let sawn = cuts.head_folds(panel, Place::Panel, &[]);
+    let (sawn, plain) = cuts.head_folds(panel, Place::Panel, &[]);
     cuts.finish_folds(sawn);
-    cuts.panel(panel, Place::Panel, &[]);
+    for step in STEPS {
+        cuts.panel(panel, Place::Panel, &[], step);
+    }
+    cuts.plain_folds(plain);
     cuts.folds(panel, Place::Panel, &[]);
     cuts.vcuts(panel, Place::Panel, &[]);
     let carved = cuts.carve(panel, Place::Panel);
@@ -1439,18 +1536,25 @@ pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Resu
         footprints.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, f)| f.clone()).collect()
     };
     let mut cuts = Cuts { w: &mut w, opts, skipped: Vec::new(), mapped: Vec::new(), cleanup: Vec::new() };
-    let mut sawn = Vec::new();
+    let (mut sawn, mut plain) = (Vec::new(), Vec::new());
     for (k, (panel, pl)) in placed.iter().enumerate() {
-        sawn.extend(cuts.head_folds(panel, Place::On(pl), &others(k)));
+        let (s, p) = cuts.head_folds(panel, Place::On(pl), &others(k));
+        sawn.extend(s);
+        plain.extend(p);
     }
     cuts.finish_folds(sawn);
-    for (k, (panel, pl)) in placed.iter().enumerate() {
-        cuts.panel(panel, Place::On(pl), &others(k));
+    for step in STEPS {
+        for (k, (panel, pl)) in placed.iter().enumerate() {
+            cuts.panel(panel, Place::On(pl), &others(k), step);
+        }
     }
+    cuts.plain_folds(plain);
     for (k, (panel, pl)) in placed.iter().enumerate() {
+        cuts.w.mark("V cuts");
         cuts.folds(panel, Place::On(pl), &others(k));
     }
     for (k, (panel, pl)) in placed.iter().enumerate() {
+        cuts.w.mark("V cuts");
         cuts.vcuts(panel, Place::On(pl), &others(k));
     }
     let mut carved = Vec::new();
@@ -1458,7 +1562,17 @@ pub fn sheet_cix(sheet: &Value, size: P2, panels: &[Value], opts: &Opts) -> Resu
         carved.extend(cuts.carve(panel, Place::On(pl)));
     }
     cuts.carve_runs(carved);
-    for (panel, pl) in &placed {
+    // The parts an onion skin holds (the small ones) go first and are cut free before the larger
+    // parts, which are still holding the sheet down while that is done.
+    let (skinned, rest): (Vec<_>, Vec<_>) =
+        placed.iter().partition(|(panel, _)| cuts.skin(panel, false).is_some());
+    for (panel, pl) in &skinned {
+        cuts.outline(panel, Place::On(pl));
+    }
+    if !skinned.is_empty() {
+        cuts.finish();
+    }
+    for (panel, pl) in &rest {
         cuts.outline(panel, Place::On(pl));
     }
     cuts.finish();
@@ -1501,7 +1615,7 @@ pub fn files(options: &Value, run: crate::Run) -> Result<Vec<(String, Vec<u8>)>,
     // slots are checked against, and relieved for, the router that cuts them
     let mut options = options.clone();
     options["router_dia"] = serde_json::json!(tools.router_dia);
-    crate::post::files(&options, run, &BiesseCix, &tools, &crate::tooling::Source::Form)
+    crate::post::files(&options, run, &BiesseCix, &tools, &crate::tooling::Source::Form, None)
 }
 
 /// The Biesse CIX post: one CIX per sheet or panel, and a bSuite worklist for the job.
@@ -1561,7 +1675,7 @@ impl crate::post::Post for BiesseCix {
                     crate::tooling::SkinOn::Cutouts => ", cut-outs only",
                 },
                 if skin.cleanup {
-                    "A second ROUT round each skinned path, at full depth in one pass, comes after every part on the sheet \
+                    "A second ROUT round each skinned path, at full depth in one pass, comes after the skinned parts are cut \
                      and cuts the skin away; its feed is the tool's own (the cleanup feed is for G-code)."
                 } else {
                     "No cleanup pass: break the parts out and trim the skin."
@@ -2074,16 +2188,69 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
     }
 
     #[test]
-    fn a_dado_narrower_than_the_router_is_cut_with_a_smaller_one_in_passes() {
+    fn a_dado_narrower_than_the_router_is_cut_with_a_smaller_one_round_its_edges() {
         let (cix, skipped) = panel_cix(&dado(6.731), &shop());
         let r = routs(&cix);
-        assert_eq!(r.len(), 2, "two 1/4 in passes clear 6.731");
+        assert_eq!(r.len(), 1, "one 1/4 in loop clears 6.731");
+        // the machine offsets the tool: CRC 2 round the groove itself, clockwise
+        assert!(r[0].contains("CRC,VALUE=2"), "{}", r[0]);
         assert!(r.iter().all(|x| x.contains("TNM,VALUE=\"1_4DS\"") && x.contains("DIA,VALUE=6.3500")));
         assert!(!cix.contains("TNM,VALUE=\"1_2CS\""), "the 1/2 in router never cuts it");
-        // the passes' edges are the dado's edges: centres 19.05 + 3.175 and 25.781 - 3.175
-        let ys: Vec<String> = values(&cix, "Y");
-        assert!(ys.contains(&"22.2250".to_string()) && ys.contains(&"22.6060".to_string()), "{ys:?}");
+        // the loop is on the dado's own edges
+        let ys: Vec<String> = values(&cix, "Y").into_iter().chain(values(&cix, "YE")).collect();
+        assert!(ys.contains(&"19.0500".to_string()) && ys.contains(&"25.7810".to_string()), "{ys:?}");
         assert!(skipped.is_empty(), "{skipped:?}");
+    }
+
+    /// Two boards on one sheet, each with a hole, a narrow groove and a dado.
+    fn two_boards(a: [f64; 2], b: [f64; 2], opts: &Opts) -> String {
+        let panel = |name: &str, s: [f64; 2]| json!({"name": name, "size": s, "thickness": 19.0,
+            "outline": [[0, 0], [s[0], 0], [s[0], s[1]], [0, s[1]]], "holes": [], "ops": [
+                {"kind": "bore", "face": "ref", "center": [50, 50], "diameter": 5, "depth": 12},
+                {"kind": "pocket", "face": "ref", "depth": 6,
+                 "outline": [[0, 100, 0], [s[0], 100, 0], [s[0], 106.731, 0], [0, 106.731, 0]]},
+                {"kind": "pocket", "face": "ref", "depth": 6,
+                 "outline": [[0, 150, 0], [s[0], 150, 0], [s[0], 169.05, 0], [0, 169.05, 0]]}]});
+        let part = |name: &str, s: [f64; 2], x: f64| json!({"id": name, "x": x, "y": 0, "rotation": 0,
+            "length": s[0], "width": s[1], "origin": [0, 0]});
+        let sheet = json!({"material": "m", "thickness": 19.0, "parts": [part("a", a, 0.0), part("b", b, a[0] + 20.0)]});
+        sheet_cix(&sheet, [2400.0, 1200.0], &[panel("a", a), panel("b", b)], opts).unwrap().0
+    }
+
+    #[test]
+    fn a_sheet_is_drilled_then_grooved_then_routed() {
+        let cix = two_boards([600.0, 400.0], [600.0, 400.0], &shop());
+        let order: Vec<&str> = cix.split("BEGIN MACRO").skip(1).filter_map(|m| {
+            if m.contains("NAME=BG\n") { Some("bore") }
+            else if !m.contains("NAME=ROUT\n") { None }
+            else if m.contains("1_4DS") { Some("groove") }
+            else { Some("router") }
+        }).collect();
+        assert_eq!(order, ["bore", "bore", "groove", "groove", "router", "router", "router", "router"]);
+    }
+
+    #[test]
+    fn small_skinned_parts_are_cut_free_before_the_larger_ones() {
+        let mut opts = shop();
+        opts.onion.thickness = 2.54;
+        opts.onion.under_area = 0.1;
+        opts.onion.cleanup = true;
+        // the large board is placed first, and still has its outline cut last
+        let cix = two_boards([900.0, 500.0], [300.0, 200.0], &opts);
+        let routs: Vec<&str> = routs(&cix);
+        let last: Vec<bool> = routs[routs.len() - 3..].iter()
+            .map(|r| r.split("NAME=START_POINT").nth(1).unwrap().split("NAME=X,VALUE=").nth(1).unwrap()
+                .lines().next().unwrap().parse::<f64>().unwrap() > 900.0)
+            .collect();
+        // skin then cleanup of the small one (right of x 900), then the large one
+        assert_eq!(last, [true, true, false]);
+    }
+
+    #[test]
+    fn a_groove_too_wide_for_one_loop_is_still_cut_in_passes() {
+        let (cix, _) = panel_cix(&dado(25.4), &shop());
+        let r = routs(&cix);
+        assert!(r.len() > 1 && r.iter().all(|x| x.contains("CRC,VALUE=0")));
     }
 
     #[test]
@@ -2100,13 +2267,13 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
         let mut p = dado(19.05);
         let (cix, _) = panel_cix(&p, &shop());
         let r = routs(&cix);
-        assert_eq!(r.len(), 2);
+        assert_eq!(r.len(), 1);
         assert!(r.iter().all(|x| x.contains("TNM,VALUE=\"1_2CS\"")));
-        // stopped 100 from each end: the cutter's centre stops half its width short
+        // stopped 100 from each end: the loop ends where the groove does
         p["ops"][0]["outline"] = json!([[100, 19.05, 0], [662, 19.05, 0], [662, 38.1, 0], [100, 38.1, 0]]);
         let (cix, skipped) = panel_cix(&p, &shop());
         let xs = values(&cix, "X").into_iter().chain(values(&cix, "XE")).collect::<Vec<_>>();
-        assert!(xs.contains(&"106.3500".to_string()) && xs.contains(&"655.6500".to_string()), "{xs:?}");
+        assert!(xs.contains(&"100.0000".to_string()) && xs.contains(&"662.0000".to_string()), "{xs:?}");
         assert!(skipped.iter().any(|s| s.contains("stopped groove")));
     }
 
@@ -2145,7 +2312,7 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
     fn without_a_saw_named_every_groove_is_routed() {
         let (cix, _) = panel_cix(&dado(6.731), &shop());
         assert!(saws(&cix).is_empty() && !cix.contains("NAME=GEO\n"));
-        assert_eq!(routs(&cix).len(), 2);
+        assert_eq!(routs(&cix).len(), 1);
     }
 
     #[test]
@@ -2154,7 +2321,7 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
         p["ops"][0]["outline"] = json!([[100, 19.05, 0], [662, 19.05, 0], [662, 25.781, 0], [100, 25.781, 0]]);
         let (cix, skipped) = panel_cix(&p, &sawing());
         assert!(saws(&cix).is_empty());
-        assert_eq!(routs(&cix).len(), 2);
+        assert_eq!(routs(&cix).len(), 1);
         assert!(skipped.iter().any(|s| s.starts_with("ROUTED, NOT SAWN") && s.contains("stops inside")), "{skipped:?}");
         // a 3/4 dado is five kerfs: the router clears it, without a note
         let (cix, skipped) = panel_cix(&dado(19.05), &sawing());

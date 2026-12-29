@@ -150,7 +150,14 @@ fn not_cut(out: &Value, layout: &str, saw: bool, panels: &[Value], post: &dyn Po
 /// plugin's own `nest`) or per panel (`panels`), the paperwork and `report.txt`, which opens with
 /// the post's notes, then the tooling (from `source`) and the part spacing. Refuses a nest whose
 /// spacing is narrower than the router before anything is laid flat (`check_spacing`).
-pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling, source: &Source) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub fn files(
+    options: &Value,
+    run: crate::Run,
+    post: &dyn Post,
+    tools: &Tooling,
+    source: &Source,
+    wanted: Option<&mut crate::view::Wanted>,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     let layout = options["layout"].as_str().unwrap_or("sheets");
     // sheets cut on the beam saw: the router only bores and shapes each part, a program per part
     let saw = if layout == "sheets" && crate::saw::wanted(options) { Some(crate::saw::saw_of(options)?) } else { None };
@@ -175,6 +182,23 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     let mut made = VecDeque::new();
     let review = crate::review::with(review, not_cut(&out, layout, saw.is_some(), &panels, post, tools, &mut made)?);
     crate::review::gate(&review, options)?;
+    // the sheet to be drawn, as its program says it: the same call the file is written by
+    if let (Some(wanted), "sheets", None) = (wanted, layout, &saw) {
+        let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
+        let sheet = out["sheets"].as_array().into_iter().flatten().find(|s| s["index"].as_u64() == Some(wanted.sheet));
+        if let Some(sheet) = sheet {
+            let text = wanted.post.sheet(sheet, size, &panels, &wanted.tools)?.0;
+            wanted.program = wanted.post.cuts(&text).then_some(text);
+        }
+        wanted.parts = panels
+            .iter()
+            .flat_map(|p| match p["members"].as_array() {
+                Some(m) => m.iter().map(|m| &m["name"]).collect(),
+                None => vec![&p["name"]],
+            })
+            .filter_map(|n| n.as_str().map(String::from))
+            .collect();
+    }
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut report = post.notes(tools);
     report.push_str(&source.note(tools));
@@ -227,9 +251,22 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     let warnings_of = |v: &Value| -> Vec<String> {
         v["warnings"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).map(String::from).collect()
     };
+    // what the report calls a program, or the run of them it was written as
+    let listed = |stem: &str, text: &str| match text.split(crate::gcode::NEXT_FILE).count() {
+        1 => file_name(stem),
+        n => format!("{} to {} (run in order, set Z0 before each)", file_name(&format!("{stem}_1of{n}")), file_name(&format!("{stem}_{n}of{n}"))),
+    };
     let push = |files: &mut Vec<(String, Vec<u8>)>, stem: &str, text: String| {
         if post.ext().is_some() {
-            files.push((file_name(stem), text.into_bytes()));
+            // one program per bit: numbered in the order to run them
+            let each: Vec<&str> = text.split(crate::gcode::NEXT_FILE).collect();
+            if each.len() == 1 {
+                files.push((file_name(stem), text.into_bytes()));
+            } else {
+                for (k, part) in each.iter().enumerate() {
+                    files.push((file_name(&format!("{stem}_{}of{}", k + 1, each.len())), part.as_bytes().to_vec()));
+                }
+            }
         }
     };
     if layout == "sheets" {
@@ -252,7 +289,7 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
                         (Some(_), Some(panel)) => {
                             let pstem = unique(file_stem(name), &mut taken);
                             let (text, skipped) = post.panel(panel, tools)?;
-                            let _ = writeln!(report, "  {}  {name}{}", file_name(&pstem), if panel["flipped"] == true { "  (turned over)" } else { "" });
+                            let _ = writeln!(report, "  {}  {name}{}", listed(&pstem, &text), if panel["flipped"] == true { "  (turned over)" } else { "" });
                             note(&mut report, &skipped);
                             push(&mut files, &pstem, text);
                             pstem
@@ -295,6 +332,11 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
                 lines.push(format!("{NO_PROGRAM}: nothing on this sheet is cut"));
             } else if !uncut.is_empty() {
                 lines.push(format!("{NOT_CUT_OUT} by this program: {}", uncut.join(", ")));
+            }
+            if text.contains(crate::gcode::NEXT_FILE) {
+                let n = text.split(crate::gcode::NEXT_FILE).count();
+                lines.push(format!("{n} PROGRAMS, {stem}_1of{n} to {n}of{n}: run in order, set Z0 for each bit"));
+                let _ = writeln!(report, "    written as {n} programs, one per bit, {stem}_1of{n} to {stem}_{n}of{n}: run in order, set Z0 before each");
             }
             lines.extend(skipped.into_iter().find(|s| s.starts_with(BY_HAND)));
             by_hand.push((!lines.is_empty()).then(|| lines.join(". ")));
@@ -341,7 +383,7 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
             let stem = unique(file_stem(name), &mut taken);
             labels.push(crate::paper::Label { panel: name.into(), program: stem.clone(), number: 0, sheet: 0 });
             let (text, skipped) = post.panel(panel, tools)?;
-            let _ = writeln!(report, "{}  {name}{}", file_name(&stem), if panel["flipped"] == true { "  (turned over)" } else { "" });
+            let _ = writeln!(report, "{}  {name}{}", listed(&stem, &text), if panel["flipped"] == true { "  (turned over)" } else { "" });
             note(&mut report, &skipped);
             push(&mut files, &stem, text);
         }

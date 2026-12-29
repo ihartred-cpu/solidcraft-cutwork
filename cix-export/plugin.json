@@ -1,7 +1,7 @@
 {
   "id": "cutwork-cix",
   "name": "Cutwork CIX",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Exports the panels, laid flat and nested on sheets, as Biesse CIX files.",
   "capabilities": [
     "formats@0.2"
@@ -260,10 +260,10 @@
             "miterfold_head_left": {
               "type": "number",
               "title": "Folding head stops above bottom",
-              "default": 0.2,
+              "default": 0.15,
               "minimum": 0,
               "maximum": 3,
-              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.2 is a placeholder, not a tested value: find it on a scrap of the same board.",
+              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.15 is what a shop's own cut program leaves in 19 mm board: check it on a scrap of yours.",
               "x-solidcraft-visible-when": {
                 "all": [
                   {
@@ -601,7 +601,7 @@
             "onion_skin_cleanup": {
               "type": "boolean",
               "title": "Cut the skin away at the end",
-              "description": "After every part on the sheet is cut, one more pass at full depth round each skinned path, cut-outs first, cuts the skin away. Off: break the parts out and trim the skin by hand.",
+              "description": "After the skinned parts are cut, one more pass at full depth round each skinned path, cut-outs first, cuts the skin away (Biesse CIX does this before the larger, unskinned parts). Off: break the parts out and trim the skin by hand.",
               "default": false
             },
             "onion_skin_cleanup_feed": {

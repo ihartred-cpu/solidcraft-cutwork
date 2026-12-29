@@ -61,7 +61,7 @@ The command refuses to run while an earlier nest is still in the design: delete 
 - `onion_skin` (**Onion skin**), default 0 (off): leave this many mm uncut at the bottom of through cuts, so a thin skin holds each part (and the waste of a cut-out) on the spoilboard while the rest of the sheet is cut. 0.3 to 0.8 mm is usual. A path with a skin gets no tabs: the skin does their job.
 - `onion_skin_on` (**Onion skin on**), default `both`: `both` outlines and cut-outs, `outlines` only, or `cutouts` only.
 - `onion_skin_under` (**Onion skin only on parts under (m²)**), default 0: leave the skin only on parts smaller than this (their outline's area; 0.1 m² is about 1 sq ft), the ones vacuum holds worst. Larger parts are cut through (with tabs, on G-code). 0 is every part.
-- `onion_skin_cleanup` (**Cut the skin away at the end**), default off: after every part on the sheet is cut, one more pass at full depth round each skinned path, cut-outs first, cuts the skin away. Off, break the parts out and trim the skin with a flush-trim bit or a knife.
+- `onion_skin_cleanup` (**Cut the skin away at the end**), default off: after the skinned parts are cut, one more pass at full depth round each skinned path, cut-outs first (in Biesse CIX this comes before the larger, unskinned parts), cuts the skin away. Off, break the parts out and trim the skin with a flush-trim bit or a knife.
 - `onion_skin_cleanup_feed` (**Cleanup pass feed (%)**), default 50: the cleanup pass's feed as a share of the cutting feed (G-code only).
 
 A skin no thinner than the board is ignored for that part, which is cut through and listed in `report.txt`.
@@ -121,6 +121,30 @@ It is an `edit` command only because SolidCraft does not let read-only commands 
 ## Sheet sizing
 
 `sheet_sizing` (**Sheet sizing**), default `fixed`: the sheet is cut as given, and a part too big for it is left off (a critical problem for **Write machine files**). `automatic` takes the length and width as minimums: a part that may turn is turned first, then the sheet grows just enough to fit the largest part. The result's `sheet` gives `requested` and the size used.
+
+## Cut paths
+
+Tick **Show cut paths** on **Write machine files** to see one sheet's cuts before anything goes to the machine. Cutwork
+reads the sheet's program back and draws every move below the top of the stock as a solid, as wide as the tool and as
+deep as the cut, over a see-through board. The files written are the same with it on or off.
+
+| Setting | Default | |
+|---|---|---|
+| Show cut paths | off | G-code and Biesse CIX, nested sheets cut by the router. |
+| Sheet to show | 1 | The number on the nest sheet. |
+
+Colours: blue drilled holes, teal milled holes, green grooves, orange pockets, magenta cut-outs, red outlines, dark
+red onion skin cleanup, yellow V cuts, purple saw cuts, pink folds. A rectangular pocket narrow enough to be cut in
+straight passes counts as a groove. The bodies are named `TOOLPATH`; delete their component when done. They are never
+flattened or nested.
+
+What the picture works out for itself:
+
+- Biesse CIX outlines and pockets are written with tool compensation (`CRC`), so the offset drawn uses the diameter in
+  the file. The machine uses its own tool table.
+- Saw cuts are as wide as the kerf, without the blade's run out. Folding head cuts are a plain 90 degree V, and the
+  tilted saw cuts before them are not drawn.
+- It draws the program, not the machine: clamps, tool length and the machine's limits are not checked.
 
 ## Tooling file
 

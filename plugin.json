@@ -1,7 +1,7 @@
 {
   "id": "cutwork",
   "name": "Cutwork",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Turns a cabinet model into cut sheets: flat parts, nested sheets, G-code or Biesse CIX, nest sheets and labels.",
   "capabilities": [
     "commands@0.2"
@@ -254,10 +254,10 @@
             "miterfold_head_left": {
               "type": "number",
               "title": "Folding head stops above bottom",
-              "default": 0.2,
+              "default": 0.15,
               "minimum": 0,
               "maximum": 3,
-              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.2 is a placeholder, not a tested value: find it on a scrap of the same board.",
+              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.15 is what a shop's own cut program leaves in 19 mm board: check it on a scrap of yours.",
               "x-solidcraft-visible-when": {
                 "all": [
                   {
@@ -587,10 +587,10 @@
             "miterfold_head_left": {
               "type": "number",
               "title": "Folding head stops above bottom",
-              "default": 0.2,
+              "default": 0.15,
               "minimum": 0,
               "maximum": 3,
-              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.2 is a placeholder, not a tested value: find it on a scrap of the same board.",
+              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.15 is what a shop's own cut program leaves in 19 mm board: check it on a scrap of yours.",
               "x-solidcraft-visible-when": {
                 "all": [
                   {
@@ -929,10 +929,10 @@
             "miterfold_head_left": {
               "type": "number",
               "title": "Folding head stops above bottom",
-              "default": 0.2,
+              "default": 0.15,
               "minimum": 0,
               "maximum": 3,
-              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.2 is a placeholder, not a tested value: find it on a scrap of the same board.",
+              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.15 is what a shop's own cut program leaves in 19 mm board: check it on a scrap of yours.",
               "x-solidcraft-visible-when": {
                 "all": [
                   {
@@ -1031,6 +1031,24 @@
               "title": "One zip",
               "description": "Write everything as one zip instead of separate files.",
               "default": false
+            },
+            "show_paths": {
+              "type": "boolean",
+              "title": "Show cut paths",
+              "default": false,
+              "description": "Also draw one sheet's cut paths as solids beside the model, as wide as each tool and as deep as each cut, coloured by kind, from the same program the file is written from. G-code and Biesse CIX, nested sheets only (not the beam saw). The bodies are named TOOLPATH; delete their component when done. Where Nest parts onto sheets in the model draws a sheet, this stands to the right of it."
+            },
+            "show_sheet": {
+              "type": "integer",
+              "title": "Sheet to show",
+              "default": 1,
+              "minimum": 1,
+              "maximum": 999,
+              "description": "The sheet's number, as on the nest sheets.",
+              "x-solidcraft-visible-when": {
+                "field": "show_paths",
+                "eq": true
+              }
             },
             "worklist": {
               "type": "string",
@@ -1356,10 +1374,10 @@
             "miterfold_head_left": {
               "type": "number",
               "title": "Folding head stops above bottom",
-              "default": 0.2,
+              "default": 0.15,
               "minimum": 0,
               "maximum": 3,
-              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.2 is a placeholder, not a tested value: find it on a scrap of the same board.",
+              "description": "How far above the bottom of the board the folding head is told to stop, in mm. 0.15 is what a shop's own cut program leaves in 19 mm board: check it on a scrap of yours.",
               "x-solidcraft-visible-when": {
                 "all": [
                   {
@@ -1465,9 +1483,15 @@
               "type": "string",
               "title": "V-carve in CIX as",
               "description": "For the Biesse post. native: each run is a ROUT path, like the outlines. iso: the first run is a ROUT (it loads the bit), the rest are ISO lines inside the CIX. Neither has been run on a machine for carving: check in bSolid and air-cut.",
-              "enum": ["native", "iso"],
+              "enum": [
+                "native",
+                "iso"
+              ],
               "default": "native",
-              "x-solidcraft-visible-when": {"eq": "biesse-cix", "field": "post"}
+              "x-solidcraft-visible-when": {
+                "eq": "biesse-cix",
+                "field": "post"
+              }
             },
             "fold_tool": {
               "type": "string",
@@ -1759,7 +1783,7 @@
             "onion_skin_cleanup": {
               "type": "boolean",
               "title": "Cut the skin away at the end",
-              "description": "After every part on the sheet is cut, one more pass at full depth round each skinned path, cut-outs first, cuts the skin away. Off: break the parts out and trim the skin by hand.",
+              "description": "After the skinned parts are cut, one more pass at full depth round each skinned path, cut-outs first, cuts the skin away (Biesse CIX does this before the larger, unskinned parts). Off: break the parts out and trim the skin by hand.",
               "default": false
             },
             "onion_skin_cleanup_feed": {
@@ -1934,10 +1958,54 @@
                 "eq": "gcode"
               }
             },
+            "gcode_work_offset": {
+              "type": "string",
+              "title": "G-code work offset",
+              "description": "The offset every program selects. Set X0 Y0 and Z0 in this one on the machine.",
+              "enum": [
+                "G54",
+                "G55",
+                "G56",
+                "G57",
+                "G58",
+                "G59"
+              ],
+              "default": "G54",
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
+            },
+            "gcode_bit_change": {
+              "type": "string",
+              "title": "G-code bit changes",
+              "description": "Needed when a program uses more than one bit. stored: lengths already in the controller's tool table (Tn M6, G43 Hn; not GRBL or Masso). measures: your machine measures each bit at Tn M6. rezero: a program per bit, set Z0 before each (any controller). choose: programs needing two bits are not written.",
+              "enum": [
+                "choose",
+                "stored",
+                "measures",
+                "rezero"
+              ],
+              "default": "choose",
+              "x-solidcraft-visible-when": {
+                "field": "post",
+                "eq": "gcode"
+              }
+            },
+            "gcode_tool_numbers": {
+              "type": "string",
+              "title": "Tool table numbers",
+              "description": "For stored lengths: your controller's number for each tool, such as router=1, drill5=2, vbit=3, groove6=4 (drill and groove sizes in mm).",
+              "default": "",
+              "x-solidcraft-visible-when": {
+                "field": "gcode_bit_change",
+                "eq": "stored"
+              }
+            },
             "gcode_drills": {
               "type": "string",
               "title": "G-code drilling",
-              "description": "Holes smaller than the router: m6 drills them with a drill per size, after M6 Tn (Buildbotics, Masso); m0 pauses with M0 instead (GRBL); skip lists them in report.txt. Holes the router's size or larger are milled with it.",
+              "description": "Holes smaller than the router: m6 drills them with a drill per size and calls tools with Tn M6; m0 writes no M6 (GRBL; needs the bit change rezero); skip lists them in report.txt. Holes the router's size or larger are milled with it.",
               "enum": [
                 "m6",
                 "m0",
@@ -2045,6 +2113,9 @@
           "read": true,
           "write": true
         }
+      ],
+      "command_groups": [
+        "file"
       ]
     },
     "limits": {
