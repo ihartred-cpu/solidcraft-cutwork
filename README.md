@@ -81,6 +81,8 @@ Sheets start at 4 × 8 ft. Part spacing must be at least your router's diameter.
 - **Nested sheets.** Set **Post** to `dxf` and make the tool paths in CamCraft. See [DXF](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/dxf.md).
 - **Your tools.** Turn on **Save CamCraft tool library** and import `cutwork.camtools`. Set the real tool lengths
   there before you cut. See [Tooling file](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/commands.md#tooling-file).
+- **Your tool library.** Or keep your bits in CamCraft and name its `.camtools` file under **CamCraft library to
+  read**: the router, groove router and V-bit sizes come from it.
 - **G-code to check.** With tool changes set to `m6`, Cutwork's programs load in CamCraft's simulator.
 - **3D parts.** Cutwork cuts flat work. For a carved or curved surface, export a STEP file and use CamCraft, no
   Cutwork needed. See [3D parts in CamCraft](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/camcraft-3d.md).

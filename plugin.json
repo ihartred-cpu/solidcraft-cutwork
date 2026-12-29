@@ -1,7 +1,7 @@
 {
   "id": "cutwork",
   "name": "Cutwork",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "description": "Turns a cabinet model into cut sheets: flat parts, nested sheets, G-code or Biesse CIX, nest sheets and labels.",
   "capabilities": [
     "commands@0.2"
@@ -1699,6 +1699,12 @@
               "title": "Tooling file",
               "description": "A tool list in the output folder (router, groove routers, V-bit, saw, bore map, pass and peck depths): read with Use tooling file, written with Save tooling. Empty never reads or saves one.",
               "default": "tooling.json"
+            },
+            "camtools_file": {
+              "type": "string",
+              "title": "CamCraft library to read",
+              "description": "A .camtools file exported from CamCraft, in the output folder. The router, groove routers and V-bit you name above (or in the tooling file) take their sizes from it; groove routers then need only a name. Lengths, speeds and feeds are not read. A missing or doubled name stops the run. Empty reads none.",
+              "default": ""
             },
             "camcraft_tools": {
               "type": "boolean",

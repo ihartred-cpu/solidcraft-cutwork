@@ -842,12 +842,31 @@ pub type Write<'a> = &'a mut dyn FnMut(&str, &[u8]) -> Result<(), String>;
 pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) -> Result<Value, String> {
     let post = post::by_id(params["post"].as_str().unwrap_or(""), params)?;
     let post = post.as_ref();
-    let (tools, source) = tooling::resolve(params, read)?;
+    let (mut tools, source) = tooling::resolve(params, &mut *read)?;
+    // the named bits' sizes from a CamCraft library, when one is given
+    let from_library = params["camtools_file"].as_str().unwrap_or("").trim().to_string();
+    let library_note = if from_library.is_empty() {
+        None
+    } else {
+        // the export below must never land on the library the shop keeps its real lengths in
+        if params["camcraft_tools"].as_bool().unwrap_or(false) && from_library.eq_ignore_ascii_case(camcraft::FILE) {
+            return Err(format!(
+                "Save CamCraft tool library would overwrite {from_library}: turn it off, or give your own library another name"
+            ));
+        }
+        let bytes = read(&from_library)?.ok_or_else(|| {
+            format!("{from_library} was not read: put it in the output folder, and allow the plugin to read that folder")
+        })?;
+        Some(camcraft::import(&bytes, &from_library, &gcode::Opts::from_options(params)?, &mut tools)?)
+    };
     // slots are checked against, and relieved for, the router that cuts them
     let mut params = params.clone();
     params["router_dia"] = json!(tools.router_dia);
     let params = &params;
     let mut files = post::files(params, run, post, &tools, &source)?;
+    if let (Some(note), Some((_, report))) = (&library_note, files.iter_mut().find(|f| f.0 == "report.txt")) {
+        report.extend_from_slice(format!("\n{note}").as_bytes());
+    }
     // the same tools for CamCraft, kept beside the tooling file under one name whatever the job
     let library = if params["camcraft_tools"].as_bool().unwrap_or(false) {
         let (text, note) = camcraft::library(&tools, &gcode::Opts::from_options(params)?, (post.id() == "gcode").then_some(1));
@@ -1013,6 +1032,24 @@ mod tests {
             Ok(())
         })?;
         Ok(files)
+    }
+
+    #[test]
+    fn a_camcraft_library_gives_the_routers_size() {
+        let lib = serde_json::to_vec(&json!({"format": "camcraft-tools", "version": 1, "tools": [
+            {"name": "BIG", "definition": {"kind": "end_mill", "diameter": 19.05}}
+        ]}))
+        .unwrap();
+        // the form's 12.7 would pass the spacing check; the library's 19.05 does not
+        let form = json!({"router_dia": 12.7, "router_tool": "BIG", "camtools_file": "shop.camtools"});
+        let (out, wrote) = cix_run_with(form.clone(), "shop.camtools", Some(lib.clone()));
+        let e = out.unwrap_err();
+        assert!(e.contains("narrower than the 19.05 mm router"), "{e}");
+        assert!(wrote.is_empty());
+        let (out, wrote) = cix_run_with(form, "shop.camtools", None);
+        assert!(out.unwrap_err().contains("was not read") && wrote.is_empty());
+        let own = json!({"camtools_file": "Cutwork.camtools", "camcraft_tools": true});
+        assert!(cix_run_with(own, camcraft::FILE, Some(lib)).0.unwrap_err().contains("would overwrite"));
     }
 
     #[test]
@@ -1630,9 +1667,13 @@ mod tests {
     /// `write_cix` over two 600 x 300 boards with `form`, and `file` as tooling.json when given:
     /// its result and the files it wrote, as (name, text).
     fn cix_run(form: Value, file: Option<Value>) -> (Result<Value, String>, Vec<(String, String)>) {
+        cix_run_with(form, tooling::FILE, file.map(|t| serde_json::to_vec(&t).unwrap()))
+    }
+
+    /// `cix_run` with `bytes` in the output folder under `name`.
+    fn cix_run_with(form: Value, name: &str, bytes: Option<Vec<u8>>) -> (Result<Value, String>, Vec<(String, String)>) {
         let mut run = board_with_face([0.0, 0.0, 1.0]);
-        let bytes = file.map(|t| serde_json::to_vec(&t).unwrap());
-        let mut read = |path: &str| Ok(if path == tooling::FILE { bytes.clone() } else { None });
+        let mut read = |path: &str| Ok(if path == name { bytes.clone() } else { None });
         let mut wrote = Vec::new();
         let mut write = |path: &str, data: &[u8]| {
             wrote.push((path.to_string(), String::from_utf8_lossy(data).into_owned()));

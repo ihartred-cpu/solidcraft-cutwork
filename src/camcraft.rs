@@ -27,6 +27,129 @@ const MARK: &str = " - SET LENGTHS";
 /// The holder stand-in: wider than a router's collet nut, sitting right on top of the flutes.
 const HOLDER_D: f64 = 63.0;
 
+/// The newest library version CamCraft wrote when this was made (its `tool_library.rs`). CamCraft
+/// raises it when an older reader would misjudge a tool, so a newer file is not guessed at.
+const NEWEST: u64 = 11;
+
+/// A name as the machine knows it: without the mark Cutwork's own export puts on it.
+fn plain(name: &str) -> &str {
+    let name = name.trim();
+    name.strip_suffix(MARK).map_or(name, str::trim_end)
+}
+
+/// One bit looked up in a library.
+struct Bit<'a> {
+    def: &'a Value,
+    dia: f64,
+}
+
+/// The bit called `name`, which must be there once and be a `kind` of tool.
+fn find<'a>(rows: &'a [Value], file: &str, what: &str, name: &str, kind: &str) -> Result<Bit<'a>, String> {
+    let words = |k: &str| match k {
+        "end_mill" => "end mill".to_string(),
+        "taper" => "V-bit (taper)".to_string(),
+        other => other.replace('_', " "),
+    };
+    let named = |r: &Value| r["name"].as_str().map(|n| plain(n).to_string());
+    let hits: Vec<&Value> = rows.iter().filter(|r| named(r).as_deref() == Some(name)).collect();
+    let choices = || {
+        let all: Vec<String> = (rows.iter())
+            .filter(|r| r["definition"]["kind"] == kind)
+            .filter_map(|r| Some(format!("{} (Ø{})", named(r)?, num_short(r["definition"]["diameter"].as_f64()?))))
+            .collect();
+        if all.is_empty() { format!("it has no {}", words(kind)) } else { format!("its {} tools: {}", words(kind), all.join(", ")) }
+    };
+    let def = match hits.as_slice() {
+        [one] => &one["definition"],
+        [] if name.is_empty() => return Err(format!("{file}: type the {what}'s name from the library; {}", choices())),
+        [] => return Err(format!("{file}: no tool called `{name}` for the {what}; {}", choices())),
+        _ => return Err(format!("{file}: {} tools are called `{name}`; rename all but one in CamCraft", hits.len())),
+    };
+    if def["kind"] != kind {
+        let is = words(def["kind"].as_str().unwrap_or("tool with no kind"));
+        return Err(format!("{file}: `{name}`, named as the {what}, is listed as {is}, not {}", words(kind)));
+    }
+    if def["cutter_hand"] == "left" {
+        return Err(format!("{file}: the {what} `{name}` is a left-hand cutter, and Cutwork's programs turn the spindle forward"));
+    }
+    let dia = def["diameter"].as_f64().filter(|d| *d > 0.0).ok_or_else(|| format!("{file}: `{name}` has no diameter"))?;
+    Ok(Bit { def, dia })
+}
+
+/// Takes the sizes of the named bits from a CamCraft library, so they are typed in one place:
+/// the router, the groove routers and the V-bit (when named). Which bit does what stays the
+/// form's or the tooling file's, by name, since a library does not say. Lengths, speeds and feeds
+/// are not read. Returns report.txt's lines; anything missing or unclear is an error.
+pub fn import(bytes: &[u8], file: &str, opts: &Opts, tools: &mut Tooling) -> Result<String, String> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let v: Value = serde_json::from_slice(bytes).map_err(|e| format!("{file}: not a CamCraft tool library (bad JSON: {e})"))?;
+    if v["format"] != "camcraft-tools" {
+        return Err(format!("{file}: not a CamCraft tool library (no camcraft-tools format tag)"));
+    }
+    match v["version"].as_u64() {
+        Some(1..=NEWEST) => {}
+        _ => return Err(format!("{file}: library version {} is not one this Cutwork reads (1 to {NEWEST}); update Cutwork", v["version"])),
+    }
+    if !v["units"].is_null() && v["units"] != "mm" {
+        return Err(format!("{file}: the library's units are {}, not mm", v["units"]));
+    }
+    let rows = v["tools"].as_array().ok_or_else(|| format!("{file}: the library has no tool list"))?;
+    let mut used: Vec<String> = Vec::new();
+    // speeds and feeds stay the form's: say so where the library's differ
+    let mut note_bit = |what: &str, name: &str, bit: &Bit, feed: f64| {
+        let mut line = format!("  {what} {name}: Ø{} mm from the library", num_short(bit.dia));
+        let differs = |k: &str, ours: f64| bit.def[k].as_f64().filter(|x| *x > 0.0 && ours > 0.0 && (x - ours).abs() > 0.5);
+        if let Some(x) = differs("feed", feed) {
+            line.push_str(&format!("; its feed there is {} mm/min, G-code uses {}", num_short(x), num_short(feed)));
+        }
+        if let Some(x) = differs("rpm", opts.rpm) {
+            line.push_str(&format!("; its speed there is {} rpm, G-code uses {}", num_short(x), num_short(opts.rpm)));
+        }
+        used.push(line);
+    };
+
+    let router = plain(&tools.router_tool).to_string();
+    let bit = find(rows, file, "router", &router, "end_mill")?;
+    if !(1.0..=50.0).contains(&bit.dia) {
+        return Err(format!("{file}: the router `{router}` is Ø{} mm; a router is 1 to 50 mm", num_short(bit.dia)));
+    }
+    note_bit("router", &router, &bit, opts.feed);
+    tools.router_tool = router;
+    tools.router_dia = bit.dia;
+
+    for (name, dia) in tools.groove_tools.iter_mut() {
+        *name = plain(name).to_string();
+        let bit = find(rows, file, "groove router", name, "end_mill")?;
+        if *dia > 0.0 && (*dia - bit.dia).abs() > 0.01 {
+            return Err(format!(
+                "{file}: groove router `{name}` is Ø{} mm in the library but typed as {}; leave the size off",
+                num_short(bit.dia), num_short(*dia)
+            ));
+        }
+        note_bit("groove router", name, &bit, opts.feed);
+        *dia = bit.dia;
+    }
+
+    if !tools.v_tool.is_empty() {
+        let name = plain(&tools.v_tool).to_string();
+        let bit = find(rows, file, "V-bit", &name, "taper")?;
+        if bit.def["tip_form"].as_str().is_some_and(|t| t != "sharp") {
+            return Err(format!("{file}: V-bit `{name}` has a flat or ball tip; Cutwork only plans for a sharp point"));
+        }
+        let angle = (bit.def["tip_angle"].as_f64())
+            .filter(|a| (10.0..=170.0).contains(a))
+            .ok_or_else(|| format!("{file}: V-bit `{name}` needs a tip angle of 10 to 170 degrees"))?;
+        note_bit("V-bit", &name, &bit, tools.carve_feed);
+        tools.v_tool = name;
+        tools.v_angle = angle;
+        tools.v_dia = bit.dia;
+    }
+    Ok(format!(
+        "Bit sizes from the CamCraft library {file} (flute lengths are not read; check reach yourself):\n{}\n",
+        used.join("\n")
+    ))
+}
+
 struct Lib {
     tools: Vec<Value>,
     names: Vec<String>,
@@ -147,6 +270,60 @@ mod tests {
             assert!(d["flute_len"].as_f64().unwrap() <= d["diameter"].as_f64().unwrap());
             assert_eq!((d["shank_len"].as_f64(), d["holder_d"].as_f64()), (Some(0.0), Some(HOLDER_D)));
         }
+    }
+
+    fn library_of(rows: Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({"format": "camcraft-tools", "version": 1, "units": "mm", "tools": rows})).unwrap()
+    }
+
+    fn row(name: &str, kind: &str, dia: f64, angle: f64) -> Value {
+        json!({"name": name, "definition": {"kind": kind, "diameter": dia, "tip_angle": angle, "rpm": 18000.0, "feed": 4000.0}})
+    }
+
+    fn named(router: &str, grooves: &[(&str, f64)], v: &str) -> Tooling {
+        let groove_tools = grooves.iter().map(|(n, d)| (n.to_string(), *d)).collect();
+        Tooling { router_tool: router.into(), groove_tools, v_tool: v.into(), ..Tooling::default() }
+    }
+
+    #[test]
+    fn named_bits_take_their_sizes_from_the_library() {
+        let lib = library_of(json!([row("1_2CS", "end_mill", 12.7, 0.0), row("R6", "end_mill", 6.35, 0.0), row("V60", "taper", 19.0, 60.0)]));
+        let mut t = named("1_2CS", &[("R6", 0.0)], "V60");
+        let note = import(&lib, "shop.camtools", &Opts::default(), &mut t).unwrap();
+        assert_eq!((t.router_dia, t.groove_tools[0].1, t.v_dia, t.v_angle), (12.7, 6.35, 19.0, 60.0));
+        assert!(note.contains("its feed there is 4000 mm/min, G-code uses 2500"), "{note}");
+    }
+
+    #[test]
+    fn cutworks_own_library_reads_back_under_the_machines_names() {
+        let tools = Tooling { router_tool: "1_2CS".into(), router_dia: 12.7, groove_tools: vec![("R6".into(), 6.35)], v_tool: "V90".into(), ..Tooling::default() };
+        let (text, _) = library(&tools, &Opts::default(), Some(1));
+        let mut t = named("1_2CS", &[("R6 - SET LENGTHS", 6.35)], "V90");
+        import(text.as_bytes(), FILE, &Opts::default(), &mut t).unwrap();
+        assert_eq!((t.router_tool.as_str(), t.router_dia, t.groove_tools[0].0.as_str(), t.v_angle), ("1_2CS", 12.7, "R6", 90.0));
+    }
+
+    #[test]
+    fn a_missing_wrong_or_doubled_bit_stops_the_run() {
+        let lib = library_of(json!([
+            row("R12", "end_mill", 12.0, 0.0), row("Twin", "end_mill", 6.0, 0.0), row("Twin - SET LENGTHS", "end_mill", 8.0, 0.0),
+            row("D8", "drill", 8.0, 118.0), row("Flat V", "taper", 12.0, 90.0),
+        ]));
+        let mut flat: Value = serde_json::from_slice(&lib).unwrap();
+        flat["tools"][4]["definition"]["tip_form"] = json!("flat");
+        let lib = serde_json::to_vec(&flat).unwrap();
+        let err = |mut t: Tooling| import(&lib, "shop.camtools", &Opts::default(), &mut t).unwrap_err();
+        let e = err(named("", &[], ""));
+        assert!(e.contains("type the router's name") && e.contains("R12 (Ø12)"), "{e}");
+        assert!(err(named("r12", &[], "")).contains("no tool called `r12`"));
+        assert!(err(named("Twin", &[], "")).contains("2 tools are called"));
+        assert!(err(named("D8", &[], "")).contains("listed as drill, not end mill"));
+        assert!(err(named("R12", &[("R3", 0.0)], "")).contains("no tool called `R3`"));
+        assert!(err(named("R12", &[("R12", 6.35)], "")).contains("leave the size off"));
+        assert!(err(named("R12", &[], "Flat V")).contains("flat or ball tip"));
+        let newer = br#"{"format":"camcraft-tools","version":12,"tools":[]}"#;
+        assert!(import(newer, "n", &Opts::default(), &mut named("R12", &[], "")).unwrap_err().contains("version 12"));
+        assert!(import(b"{}", "n", &Opts::default(), &mut named("R12", &[], "")).unwrap_err().contains("not a CamCraft"));
     }
 
     #[test]

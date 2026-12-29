@@ -238,10 +238,19 @@ impl Default for Tooling {
 /// `NAME:DIA` pairs, comma separated (`R6:6.35, R3:3.175`). A pair that does not read is
 /// an error naming it.
 pub fn parse_tools(s: &str) -> Result<Vec<(String, f64)>, String> {
+    parse_groove_tools(s, false)
+}
+
+/// `parse_tools`, but with `sized_later` a bare `NAME` is taken too (size 0), for a CamCraft
+/// library to fill in.
+fn parse_groove_tools(s: &str, sized_later: bool) -> Result<Vec<(String, f64)>, String> {
     s.split(',')
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .map(|p| {
+            if sized_later && !p.contains(':') {
+                return Ok((p.to_string(), 0.0));
+            }
             let (name, dia) = p.rsplit_once(':').ok_or_else(|| format!("groove tool `{p}`: write NAME:DIA"))?;
             let dia: f64 = dia.trim().parse().map_err(|_| format!("groove tool `{p}`: the diameter is not a number"))?;
             if name.trim().is_empty() || dia <= 0.0 {
@@ -279,7 +288,7 @@ impl Tooling {
         Ok(Tooling {
             router_tool: text("router_tool"),
             router_dia: options["router_dia"].as_f64().unwrap_or(12.7),
-            groove_tools: parse_tools(&text("groove_tools"))?,
+            groove_tools: parse_groove_tools(&text("groove_tools"), !text("camtools_file").is_empty())?,
             v_tool: text("v_tool"),
             v_angle: options["v_angle"].as_f64().unwrap_or(90.0),
             v_extra: options["v_extra"].as_f64().unwrap_or(0.3).max(0.0),
@@ -352,7 +361,9 @@ impl Tooling {
                     if n.is_empty() {
                         return Err("tooling file: every groove router needs a name".to_string());
                     }
-                    Ok((n, positive(&g["dia"], "groove dia")?))
+                    // no size: a CamCraft library's to give (checked by `resolve`)
+                    let dia = if g["dia"].is_null() { 0.0 } else { positive(&g["dia"], "groove dia")? };
+                    Ok((n, dia))
                 })
                 .collect::<Result<_, String>>()?;
         }
@@ -549,6 +560,16 @@ impl Source {
 /// The file is read only when asked: SolidCraft cancels the whole run (the form's preview too) on
 /// a read the folder's grant does not allow, even when the plugin would carry on without the file.
 pub fn resolve(options: &Value, read: Read) -> Result<(Tooling, Source), String> {
+    let (tools, source) = resolve_named(options, read)?;
+    let library = options["camtools_file"].as_str().unwrap_or("").trim();
+    match tools.groove_tools.iter().find(|g| g.1 <= 0.0) {
+        Some((name, _)) if library.is_empty() => Err(format!("groove router `{name}` has no diameter")),
+        _ => Ok((tools, source)),
+    }
+}
+
+/// `resolve` before a CamCraft library has had its say: groove routers may still be unsized.
+fn resolve_named(options: &Value, read: Read) -> Result<(Tooling, Source), String> {
     let form = Tooling::from_options(options)?;
     let file = options["tooling_file"].as_str().unwrap_or(FILE).trim().to_string();
     if file.is_empty() {
