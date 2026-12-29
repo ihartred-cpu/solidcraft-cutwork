@@ -59,7 +59,7 @@ impl Post for NoPost {
 pub const BY_HAND: &str = "LOOSE STRIPS:";
 
 /// The posts the form offers, default first.
-pub const IDS: &[&str] = &["gcode", "biesse-cix", "none"];
+pub const IDS: &[&str] = &["gcode", "biesse-cix", "dxf", "none"];
 
 /// The post the form's `post` field names (empty or missing: the default), with its own settings
 /// from the rest of the form.
@@ -67,6 +67,7 @@ pub fn by_id(id: &str, options: &Value) -> Result<Box<dyn Post>, String> {
     match id.trim() {
         "biesse-cix" => Ok(Box::new(crate::cix::BiesseCix)),
         "" | "gcode" => Ok(Box::new(crate::gcode::GCode(crate::gcode::Opts::from_options(options)?))),
+        "dxf" => Ok(Box::new(crate::dxf::Dxf)),
         "none" => Ok(Box::new(NoPost)),
         other => Err(format!("unknown post `{other}`: {}", IDS.join(", "))),
     }
@@ -355,6 +356,7 @@ mod tests {
         assert_eq!(by_id("", &o).unwrap().id(), "gcode");
         assert_eq!(by_id("none", &o).unwrap().ext(), None);
         assert_eq!(by_id("gcode", &o).unwrap().ext(), Some("nc"));
+        assert_eq!(by_id("dxf", &o).unwrap().ext(), Some("dxf"));
         assert!(by_id("fanuc", &o).err().unwrap().contains("gcode"));
         for id in IDS {
             assert_eq!(by_id(id, &o).unwrap().id(), *id);

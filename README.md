@@ -2,7 +2,7 @@
 
 **Turn a SolidCraft cabinet design into cut sheets.** Cutwork takes the boards out of your model, nests them
 on sheets, and writes the files your router runs: G-code or Biesse CIX, with a nest sheet for the operator and
-a label for every part.
+a label for every part. It can also write DXF sheets for another CAM program.
 
 ![Three cabinets with their boards nested on sheets beside them, and below, a nest sheet, a cutting program and part labels](docs/images/hero.jpg)
 
@@ -20,7 +20,7 @@ a label for every part.
   Curved and angled parts tuck into each other.
 - **Shows you the sheets.** Draws them beside the model, with a copy of every part where it will be cut.
 - **Writes the machine files.** One program per sheet, for a G-code router or a Biesse Rover. For a beam saw, it
-  makes rip patterns instead.
+  makes rip patterns instead. For another CAM program, it writes each sheet as a DXF.
 - **Prints the paperwork.** A nest sheet per program, a label per part, and a report of anything it left out.
 - **Stops before a bad cut.** If a part doesn't fit or a cut can't be made, it tells you before it writes a file.
 
@@ -32,7 +32,7 @@ It also cuts parts from [SlabLabs](https://github.com/GcodeGearHead/SlabLabs), a
 flat, interlocking parts. [How to use the two together](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/slablabs.md).
 
 > **Before you cut:** the Biesse CIX has cut outlines and holes on a real Rover. The G-code, grooves, V cuts, saw
-> cuts, miterfolds, kerf bending, V-carving and engraving have **not** been run on a machine yet, and the skin a folding head leaves
+> cuts, miterfolds, kerf bending, V-carving, engraving and the DXF and CamCraft files have **not** been run on a machine yet, and the skin a folding head leaves
 > is a placeholder. Check every new kind of job in a viewer or bSolid, and air-cut it first.
 > [What it can't do yet](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/limits.md)
 
@@ -53,7 +53,7 @@ Everything is in the **Cutwork** dropdown on the ribbon.
 1. **Look at the nest.** Run **Nest parts onto sheets in the model** and set your sheet size, edge trim and part
    spacing. The sheets appear beside the model.
 2. **Clear it.** Undo, or delete the `NEST` bodies and sketches, before you nest again.
-3. **Write the files.** Run **Write machine files**, choose G-code or Biesse CIX, and set your router's diameter
+3. **Write the files.** Run **Write machine files**, choose G-code, Biesse CIX or DXF, and set your router's diameter
    and tool names.
 4. **Read the review.** If anything needs a look, it stops and lists it with a short code. Type the code into
    **Review code** to go ahead.
@@ -74,11 +74,26 @@ Sheets start at 4 × 8 ft. Part spacing must be at least your router's diameter.
 
 ![A bench top with three lines drawn over it, and the four boards it is cut into](docs/images/section-body.png)
 
+## With CamCraft
+
+[CamCraft](https://github.com/NeoTech/Camcraft) is a free, open-source CAM program. Cutwork can hand it:
+
+- **Nested sheets.** Set **Post** to `dxf` and make the tool paths in CamCraft. See [DXF](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/dxf.md).
+- **Your tools.** Turn on **Save CamCraft tool library** and import `cutwork.camtools`. Set the real tool lengths
+  there before you cut. See [Tooling file](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/commands.md#tooling-file).
+- **G-code to check.** With tool changes set to `m6`, Cutwork's programs load in CamCraft's simulator.
+- **3D parts.** Cutwork cuts flat work. For a carved or curved surface, export a STEP file and use CamCraft, no
+  Cutwork needed. See [3D parts in CamCraft](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/camcraft-3d.md).
+
+Tried with CamCraft 0.34.0 on test parts. Nothing made this way has been cut.
+
 ## Guides
 
 - [Commands and settings](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/commands.md): every field, the
   review, sheet sizing and the tooling file.
 - [G-code](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/gcode.md): zero, feeds, tabs and drills.
+- [DXF](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/dxf.md): nested sheets for CamCraft or another CAM program.
+- [3D parts in CamCraft](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/camcraft-3d.md): carved doors and other curved surfaces.
 - [Biesse CIX](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/biesse-cix.md): tool names, worklists and
   what has been proven on a machine.
 - [Beam saw](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/beam-saw.md): rip patterns and cut lists.
@@ -98,4 +113,4 @@ If you cut something with it, good or bad, please
 ## License
 
 [MIT](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/LICENSE). This is an independent project. It isn't made or
-endorsed by SolidCraft, Biesse or Woodwork.
+endorsed by SolidCraft, Biesse, Woodwork or CamCraft.

@@ -1,6 +1,7 @@
 //! Cutwork: lays woodwork panels flat and nests them on sheets. The modules are plain Rust
 //! over app commands, so `cargo test` covers them; only `guest` touches the wasm bindings.
 
+mod camcraft;
 mod carve;
 pub mod cix;
 mod floors;
@@ -17,6 +18,7 @@ pub mod saw;
 pub mod paper;
 pub mod pocket;
 pub mod gcode;
+pub mod dxf;
 pub mod post;
 mod role;
 mod section;
@@ -834,7 +836,17 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     let mut params = params.clone();
     params["router_dia"] = json!(tools.router_dia);
     let params = &params;
-    let files = post::files(params, run, post, &tools, &source)?;
+    let mut files = post::files(params, run, post, &tools, &source)?;
+    // the same tools for CamCraft, kept beside the tooling file under one name whatever the job
+    let library = if params["camcraft_tools"].as_bool().unwrap_or(false) {
+        let (text, note) = camcraft::library(&tools, &gcode::Opts::from_options(params)?, (post.id() == "gcode").then_some(1));
+        if let Some((_, report)) = files.iter_mut().find(|f| f.0 == "report.txt") {
+            report.extend_from_slice(format!("\n{note}").as_bytes());
+        }
+        Some(text)
+    } else {
+        None
+    };
     let job = params["job"].as_str().unwrap_or("").trim();
     let prefix = if job.is_empty() { String::new() } else { format!("{}_", cix::file_stem(job)) };
     let mut files: Vec<(String, Vec<u8>)> = files.into_iter().map(|(name, bytes)| (format!("{prefix}{name}"), bytes)).collect();
@@ -856,6 +868,9 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     if let tooling::Source::Saved(f) = &source {
         let text = serde_json::to_string_pretty(&tools.to_json()).unwrap_or_default();
         written.push((f.clone(), text.into_bytes()));
+    }
+    if let Some(text) = library {
+        written.push((camcraft::FILE.to_string(), text.into_bytes()));
     }
     let mut names = Vec::new();
     for (name, bytes) in &written {
@@ -982,6 +997,16 @@ mod tests {
             Ok(())
         })?;
         Ok(files)
+    }
+
+    #[test]
+    fn the_camcraft_library_is_written_only_when_asked() {
+        let plain = edge_cuts_job(json!({"post": "gcode", "router_dia": 6.35})).unwrap();
+        assert!(!plain.iter().any(|f| f.0.ends_with(".camtools")));
+        let files = edge_cuts_job(json!({"post": "gcode", "router_dia": 6.35, "job": "Kitchen", "camcraft_tools": true})).unwrap();
+        let library = &files.iter().find(|f| f.0 == "cutwork.camtools").unwrap().1;
+        assert!(library.contains("\"Router 6.35 mm - SET LENGTHS\"") && library.contains("\"number\": 1"), "{library}");
+        assert!(files.iter().find(|f| f.0.ends_with("report.txt")).unwrap().1.contains("CamCraft tool library"));
     }
 
     #[test]

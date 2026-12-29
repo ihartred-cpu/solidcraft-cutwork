@@ -26,6 +26,8 @@ src/carve.rs   V-carving: recess mouths, their middle lines, depths and flat flo
 src/tooling.rs the tools every post cuts with, and the tooling file
 src/gcode.rs   G-code post (tool offset paths, tabs, pockets, pecked drilling)
 src/cix.rs     Biesse CIX post
+src/dxf.rs     DXF post: nested sheets for another CAM program
+src/camcraft.rs the run's tools as a CamCraft tool library
 src/paper.rs   nest_sheets.html and labels.html
 cix-export/    older stand-alone CIX exporter plugin (python build_cix.py); Write machine files replaces it.
                It shares src/cix.rs: a zip built before 0.2.1 writes the old, mirrored format

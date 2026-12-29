@@ -776,6 +776,16 @@ impl<'a> Prog<'a> {
         }
     }
 
+    /// The first tool, loaded by hand before the program runs. With `M6` changes it is called too:
+    /// some controllers and simulators refuse a move before any tool call.
+    fn first_tool(&mut self, number: usize, what: &str) {
+        self.comment(&format!("Start with {what} loaded, Z0 set"));
+        if self.o.drills == DrillStop::M6 {
+            self.line(&format!("M6 T{number}"));
+        }
+        self.spindle_on();
+    }
+
     fn tool_change(&mut self, number: usize, what: &str) {
         self.retract();
         self.line("M5");
@@ -1159,8 +1169,7 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
     for (k, s) in sizes.iter().enumerate() {
         let what = format!("T{} Ø{} mm drill", k + 2, num_short(*s));
         if first {
-            p.comment(&format!("Start with {what} loaded, Z0 set"));
-            p.spindle_on();
+            p.first_tool(k + 2, &what);
             first = false;
         } else {
             p.tool_change(k + 2, &what);
@@ -1175,8 +1184,7 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
     let outside = !(plan.cutouts.is_empty() && plan.outlines.is_empty());
     let load = |p: &mut Prog, first: &mut bool, number: usize, what: &str| {
         if std::mem::take(first) {
-            p.comment(&format!("Start with {what} loaded, Z0 set"));
-            p.spindle_on();
+            p.first_tool(number, what);
         } else {
             p.tool_change(number, what);
         }
@@ -1627,6 +1635,18 @@ mod tests {
         let zs = values(&nc, 'Z');
         assert!(zs.contains(&-18.5) && !zs.iter().any(|z| (z + 5.0).abs() < 1e-9 || (z + 10.0).abs() < 1e-9), "{zs:?}");
         assert!(zs.iter().any(|z| (z + 18.5 / 3.0).abs() < 1e-3), "{zs:?}");
+    }
+
+    #[test]
+    fn the_first_tool_is_called_before_any_move_over_the_work_only_with_m6() {
+        let (nc, _) = panel_nc(&panel(), &tools(6.35), &Opts::default());
+        let call = nc.find("M6 T2\n").expect("the first drill is called");
+        assert!(call < nc.find("G0 X").unwrap(), "{nc}");
+        for drills in [DrillStop::M0, DrillStop::Skip] {
+            let (nc, _) = panel_nc(&panel(), &tools(6.35), &Opts { drills, ..Opts::default() });
+            let start = nc.find("(Start with").unwrap();
+            assert!(nc[start..].lines().nth(1).unwrap().starts_with("M3"), "{nc}");
+        }
     }
 
     #[test]

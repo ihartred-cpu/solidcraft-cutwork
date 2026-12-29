@@ -39,7 +39,7 @@ The command refuses to run while an earlier nest is still in the design: delete 
 **Write machine files** (`cix`): the nest inputs, plus the fields below. The form groups them into sections (Output, Parts, Sheet, Cutting, Kerf bending, Miterfolds, Tools, Pecking and passes, G-code, Paperwork, Details); the less used ones start closed, and fields that don't apply to the chosen post or cut are hidden.
 
 *Output*
-- `post`, default `gcode`: what the files are for. `gcode` writes plain G-code for your router (see [G-code](gcode.md)); `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist (see [Biesse CIX](biesse-cix.md)); `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way.
+- `post`, default `gcode`: what the files are for. `gcode` writes plain G-code for your router (see [G-code](gcode.md)); `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist (see [Biesse CIX](biesse-cix.md)); `dxf` writes a DXF drawing per sheet or panel for CamCraft or another CAM program (see [DXF](dxf.md)); `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way.
 - `layout`, default `sheets`: `sheets` writes one program per nested sheet with every outline cut; `panels` writes one per panel, cut to size, for a machine that nests on its own.
 - `job`, default empty: the job name. It leads every file name and is printed on the paperwork.
 - `zip`, default off: write one zip instead of separate files.
@@ -53,6 +53,7 @@ The command refuses to run while an earlier nest is still in the design: delete 
 - `saw_tool`, `saw_kerf` (4), `saw_dia` (120): a saw blade for edge-to-edge grooves (Biesse CIX post only). Empty routes every groove.
 - `bore_map`, default empty: bore diameters drilled with another bit, as `MODEL=MACHINE` (for example `7=8` drills 7 mm holes with an 8 mm bit). Empty drills every hole as drawn.
 - `tooling_file`, `use_tooling_file`, `save_tooling`: keep your tools in a file in the output folder (see [Tooling file](#tooling-file)).
+- `camcraft_tools`: also write those tools as a CamCraft tool library.
 
 *Pecking and passes*
 - `pass_depth` (**Router depth per pass**), default 0: how deep each router pass goes. Deeper cuts step down in even passes. 0 leaves it to the post: G-code uses `gcode_pass_depth`, the Biesse CIX post cuts the full depth in one pass.
@@ -138,5 +139,7 @@ It is an `edit` command only because SolidCraft does not let read-only commands 
   "onion_skin": {"thickness": 0.5, "on": "both", "under_area": 0, "cleanup": true, "cleanup_feed": 50}
 }
 ```
+
+**Save CamCraft tool library** (`camcraft_tools`) also writes `cutwork.camtools`, the run's tools as a [CamCraft](https://github.com/NeoTech/Camcraft) library: import it there once instead of typing the bits again. It holds the routers, the V-bit (when it has a name) and a drill for each machine size in the bore map. Saws and the folding head are left out. Speeds and feeds are the G-code fields' (the V-bit takes the carve feed); **flute, shank and holder sizes are not yours**, because Cutwork has none. The stand-ins are short and wide on purpose (flute one diameter or the V cone, holder right above it), so CamCraft flags deep cuts until you type in the real sizes. Each tool is named `… - SET LENGTHS` until you rename it.
 
 `report.txt` says which tooling each run used, and the part spacing. The output folder is asked for with read access as well as write so the plugin can read this file. It is read only with **Use tooling file** on: SolidCraft stops the whole run, preview included, on a read the folder's access doesn't allow, so an install that granted write only still works with the tools on the form.

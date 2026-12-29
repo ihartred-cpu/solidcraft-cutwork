@@ -3,10 +3,10 @@
   "id": "cutwork",
   "name": "Cutwork",
   "kind": "plugin",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "licence": "MIT",
   "min_app_version": "0.65.0",
-  "summary": "Turns a cabinet design into cut sheets: flattens the boards, nests them and writes G-code or Biesse CIX, with nest sheets and labels.",
+  "summary": "Turns a cabinet design into cut sheets: flattens the boards, nests them and writes G-code, Biesse CIX or DXF, with nest sheets and labels.",
   "description": "README.md",
   "category": "productivity",
   "tags": [
@@ -32,7 +32,7 @@
   ],
   "files": [
     {
-      "asset": "cutwork-0.10.0.zip",
+      "asset": "cutwork-0.11.0.zip",
       "role": "package"
     },
     {

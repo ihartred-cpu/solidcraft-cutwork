@@ -2,6 +2,8 @@
 
 **G-code.** Not yet cut on a machine: air-cut first. V cuts, edge bores and underside cuts are not written, only listed.
 
+**DXF and CamCraft.** Not yet cut. A DXF holds no depths, sides or feeds: you set them in the CAM program from the layer names and `report.txt`. Edge bores, underside cuts and mitres are not in it. CamCraft's simulator does not check part sizes, and does not flag a cut that runs too deep. More in [DXF](dxf.md).
+
 **Biesse CIX post.** The format is matched to programs that cut parts on a Biesse Rover, and 0.2.1's files have cut outlines and bores on it (see [CIX conventions](building.md#output-fields)). Still to prove:
 
 - **Grooves** (cut as centreline passes), **V cuts** and **stepped passes and pecks** (`VTR`) have not been cut on a machine yet.
