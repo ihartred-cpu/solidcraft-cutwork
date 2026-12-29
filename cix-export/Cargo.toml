@@ -1,6 +1,6 @@
 [package]
 name = "cutwork-cix"
-version = "0.11.0"
+version = "0.11.1"
 edition = "2021"
 description = "SolidCraft exporter plugin: the cutwork panels and sheets as Biesse CIX files"
 publish = false

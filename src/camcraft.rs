@@ -72,8 +72,10 @@ pub fn library(tools: &Tooling, opts: &Opts, router_number: Option<u32>) -> (Str
     let mut lib = Lib { tools: Vec::new(), names: Vec::new() };
     let d = tools.router_dia;
     lib.add(&tools.router_tool, format!("Router {} mm", num_short(d)), "end_mill", d, 0.0, rpm, opts.feed, router_number);
-    for (name, d) in &tools.groove_tools {
-        lib.add(name, format!("Router {} mm", num_short(*d)), "end_mill", *d, 0.0, rpm, opts.feed, None);
+    for (k, (name, d)) in tools.groove_tools.iter().enumerate() {
+        // the G-code post's number for it, when the programs are G-code
+        let number = router_number.map(|_| (crate::gcode::GROOVE_T + k) as u32);
+        lib.add(name, format!("Router {} mm", num_short(*d)), "end_mill", *d, 0.0, rpm, opts.feed, number);
     }
     // the form always has a V-bit angle and size; a name is how the shop says it has one
     let mut left_out: Vec<String> = Vec::new();
@@ -132,7 +134,7 @@ mod tests {
         let (rows, note) = read(&tools, &Opts::default(), Some(1));
         let names: Vec<&str> = rows.iter().map(|r| r["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["R12 - SET LENGTHS", "R6 - SET LENGTHS", "V90 - SET LENGTHS", "Drill 8 mm - SET LENGTHS"]);
-        assert_eq!((rows[0]["number"].as_u64(), rows[1]["number"].as_u64()), (Some(1), None));
+        assert_eq!((rows[0]["number"].as_u64(), rows[1]["number"].as_u64()), (Some(1), Some(11)));
         assert_eq!(rows[0]["definition"]["diameter"], 12.7);
         assert_eq!(rows[0]["definition"]["feed"], 2500.0);
         assert_eq!(rows[2]["definition"]["kind"], "taper");

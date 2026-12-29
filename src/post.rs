@@ -6,6 +6,7 @@
 //! Every post cuts with the same `Tooling`, and any that writes programs is refused parts nested
 //! closer than the router is wide.
 
+use std::collections::VecDeque;
 use crate::cix::{file_stem, num_short, unique};
 use crate::tooling::{Source, Tooling};
 use serde_json::Value;
@@ -27,6 +28,11 @@ pub trait Post {
     /// the post writes no programs.
     fn run_time(&self, _program: &str, _tools: &Tooling, _options: &Value) -> Option<(f64, String)> {
         None
+    }
+    /// Whether `program` cuts anything. One that does not is not written: run on the machine it
+    /// would look like a finished sheet.
+    fn cuts(&self, _program: &str) -> bool {
+        true
     }
     /// Files beside the programs, from (file name, program text) in order, named for `job`.
     fn job_files(&self, _programs: &[(String, String)], _params: &Value, _job: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
@@ -57,6 +63,16 @@ impl Post for NoPost {
 
 /// What a line about work by hand in the middle of a program opens with: it goes on the nest sheet too.
 pub const BY_HAND: &str = "LOOSE STRIPS:";
+
+/// What stands where a program's name would when there is nothing to run.
+pub const NO_PROGRAM: &str = "NO PROGRAM";
+/// What a part that its program does not cut free is marked with.
+pub const NOT_CUT_OUT: &str = "NOT CUT OUT";
+
+/// Whether a post's skipped line says part `name`'s outline is left uncut.
+fn not_cut_out(line: &str, name: &str) -> bool {
+    line.starts_with(&format!("NOT CUT  {name}: ")) && line.ends_with("the part is not cut out")
+}
 
 /// The posts the form offers, default first.
 pub const IDS: &[&str] = &["gcode", "biesse-cix", "dxf", "none"];
@@ -98,8 +114,12 @@ fn check_spacing(spacing: Option<f64>, post: &dyn Post, tools: &Tooling, source:
     }
 }
 
-/// The cuts `post` leaves out for want of a tool (its `NOT CUT` lines), by part.
-fn not_cut(out: &Value, layout: &str, saw: bool, panels: &[Value], post: &dyn Post, tools: &Tooling) -> Result<Vec<String>, String> {
+/// A program's text and the post's lines about it.
+type Program = (String, Vec<String>);
+
+/// The cuts `post` leaves out for want of a tool (its `NOT CUT` lines), by part. Nested sheets'
+/// programs are kept in `made`, in sheet order, so they are not worked out a second time.
+fn not_cut(out: &Value, layout: &str, saw: bool, panels: &[Value], post: &dyn Post, tools: &Tooling, made: &mut VecDeque<Program>) -> Result<Vec<String>, String> {
     let mut lines: Vec<String> = Vec::new();
     if post.ext().is_none() {
         return Ok(lines);
@@ -114,7 +134,9 @@ fn not_cut(out: &Value, layout: &str, saw: bool, panels: &[Value], post: &dyn Po
     if layout == "sheets" && !saw {
         let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
         for sheet in out["sheets"].as_array().into_iter().flatten() {
-            add(post.sheet(sheet, size, panels, tools)?.1);
+            let program = post.sheet(sheet, size, panels, tools)?;
+            add(program.1.clone());
+            made.push_back(program);
         }
     } else {
         for panel in panels {
@@ -140,7 +162,9 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
         "panels" => crate::execute("flatten", options, run)?,
         other => return Err(format!("unknown layout `{other}`: sheets or panels")),
     };
-    let panels = out["panels"].as_array().cloned().unwrap_or_default();
+    let mut panels = out["panels"].as_array().cloned().unwrap_or_default();
+    // case back grooves no bit is narrow enough for are cut a little wider, toward the back
+    let widened = crate::backgroove::widen(&mut panels, tools);
     if panels.is_empty() {
         return Err("no panels to write: nothing matched, or none could be laid flat".into());
     }
@@ -148,7 +172,8 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
     let review = if out["review"].is_object() { out["review"].clone() } else { crate::review::review(&out) };
     // what this post cannot cut with these tools is only known once it has tried: a groove
     // narrower than every router must be read before the files are written, not found after
-    let review = crate::review::with(review, not_cut(&out, layout, saw.is_some(), &panels, post, tools)?);
+    let mut made = VecDeque::new();
+    let review = crate::review::with(review, not_cut(&out, layout, saw.is_some(), &panels, post, tools, &mut made)?);
     crate::review::gate(&review, options)?;
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut report = post.notes(tools);
@@ -176,6 +201,12 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
             },
             if post.ext().is_some() { "a program per part for its drilling and shaping, run after the saw" } else { "no programs written" }
         );
+    }
+    if !widened.is_empty() {
+        report.push_str("\nCase back grooves:\n");
+        for line in &widened {
+            let _ = writeln!(report, "  {line}");
+        }
     }
     report.push('\n');
     report.push_str(&crate::review::report(&review, options));
@@ -233,25 +264,43 @@ pub fn files(options: &Value, run: crate::Run, post: &dyn Post, tools: &Tooling,
                 programs.push(stem.clone());
                 continue;
             }
-            let (text, skipped) = post.sheet(sheet, size, &panels, tools)?;
+            let (text, skipped) = match made.pop_front() {
+                Some(program) => program,
+                None => post.sheet(sheet, size, &panels, tools)?,
+            };
+            let written = post.ext().is_none() || post.cuts(&text);
+            let uncut: Vec<&str> = names.iter().copied().filter(|n| !written || skipped.iter().any(|s| not_cut_out(s, n))).collect();
             for (k, name) in names.iter().enumerate() {
                 labels.push(crate::paper::Label {
                     panel: name.to_string(),
-                    program: stem.clone(),
+                    program: if uncut.contains(name) { NOT_CUT_OUT.to_string() } else { stem.clone() },
                     number: k + 1,
                     sheet: sheet["index"].as_u64().unwrap_or(0),
                 });
             }
-            programs.push(stem.clone());
-            let _ = writeln!(report, "{}  {} parts: {}", file_name(&stem), names.len(), names.join(", "));
+            programs.push(if written { stem.clone() } else { NO_PROGRAM.to_string() });
+            let head = if written { file_name(&stem) } else { format!("{NO_PROGRAM} for {stem} (nothing on it can be cut)") };
+            let _ = writeln!(report, "{head}  {} parts: {}", names.len(), names.join(", "));
+            if !uncut.is_empty() {
+                let _ = writeln!(report, "    {} of {} parts are {NOT_CUT_OUT}: {}", uncut.len(), names.len(), uncut.join(", "));
+            }
             note(&mut report, &skipped);
-            let time = post.run_time(&text, tools, options);
+            let time = if written { post.run_time(&text, tools, options) } else { None };
             if let Some((seconds, _)) = &time {
                 let _ = writeln!(report, "    cut time about {}", crate::time::text(*seconds));
             }
             times.push(time);
-            by_hand.push(skipped.into_iter().find(|s| s.starts_with(BY_HAND)));
-            push(&mut files, &stem, text);
+            let mut lines: Vec<String> = Vec::new();
+            if !written {
+                lines.push(format!("{NO_PROGRAM}: nothing on this sheet is cut"));
+            } else if !uncut.is_empty() {
+                lines.push(format!("{NOT_CUT_OUT} by this program: {}", uncut.join(", ")));
+            }
+            lines.extend(skipped.into_iter().find(|s| s.starts_with(BY_HAND)));
+            by_hand.push((!lines.is_empty()).then(|| lines.join(". ")));
+            if written {
+                push(&mut files, &stem, text);
+            }
         }
         for (k, line) in by_hand.into_iter().enumerate() {
             if let Some(line) = line {

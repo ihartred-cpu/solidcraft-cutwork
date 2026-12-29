@@ -328,7 +328,8 @@ pub fn nest_flat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool,
         let mut cuts_of: Vec<Option<(Vec<crate::saw::Cut>, bool)>> = Vec::new();
         // a part is shaped when its outline fills less of its box than a rectangle does
         let is_shaped = |p: &Part, o: &Vec<[f64; 2]>| o.len() >= 3 && area_of(p, o) < 0.999 * p.length * p.width;
-        let shaped = g.parts.iter().zip(&g.outlines).any(|(p, o)| is_shaped(p, o));
+        // true-shape nesting fills shallow dents, so a part with only those is a box to it
+        let shaped = g.parts.iter().zip(&g.outlines).any(|(p, o)| is_shaped(p, &crate::shape::fill(o)));
         let (mut placed_sheets, mut left) = match saw {
             Some(saw) => {
                 for (p, o) in g.parts.iter().zip(&g.outlines) {

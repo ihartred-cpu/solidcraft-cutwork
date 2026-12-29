@@ -1,6 +1,7 @@
 //! Cutwork: lays woodwork panels flat and nests them on sheets. The modules are plain Rust
 //! over app commands, so `cargo test` covers them; only `guest` touches the wasm bindings.
 
+mod backgroove;
 mod camcraft;
 mod carve;
 pub mod cix;
@@ -758,13 +759,23 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
                     }
                     kerf_parts += 1;
                 }
+                let mut ops: Vec<Value> = l.ops.iter().map(cut).collect();
+                // the cabinet's Back, whose grooves a wider router may widen toward the back
+                let boxes_here = boxes_for(body);
+                if let Some(plan) = role::plan(&body.definition, &boxes_here, &cabinets) {
+                    let back = format!("{} Back", plan.cabinet);
+                    if let Some(back) = boxes_here.iter().find(|b| b.name == back) {
+                        let thick = (0..3).map(|i| back.hi[i] - back.lo[i]).fold(f64::MAX, f64::min);
+                        backgroove::mark(&mut ops, &banding, l.flat.size, thick);
+                    }
+                }
                 stands.push(folding.as_ref().and_then(|_| fold::stand(mesh, &l, placings.get(&body.definition), own_box(name))));
                 done.push(json!({
                     "name": name, "definition": body.definition, "material": material(name), "thickness": l.flat.thickness,
                     "size": l.flat.size, "outline": l.flat.outline, "holes": l.flat.holes,
                     "flipped": flipped, "up_picked": picked.is_some(), "other_side_cuts": under,
                     "grain": grain.0, "no_turn": grain.1, "banding": banding,
-                    "ops": l.ops.iter().map(cut).collect::<Vec<_>>(), "warnings": l.warnings,
+                    "ops": ops, "warnings": l.warnings,
                     "slots": slot_json, "slablabs": sliced, "kerf": kerf_json,
                     "carve": regions.iter().map(carve::Region::to_json).collect::<Vec<_>>(),
                     // a bent body cannot be moved to lie flat, so Nest in model makes no copy of it
@@ -878,7 +889,9 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
         names.push(name.clone());
     }
     let programs = post.ext().map_or(0, |ext| names.iter().filter(|n| n.ends_with(&format!(".{ext}"))).count());
-    let message = if zipped {
+    // sheets with no program are the first thing to know
+    let empty = written.iter().filter(|f| f.0.ends_with("report.txt")).flat_map(|f| String::from_utf8_lossy(&f.1).lines().filter(|l| l.trim_start().starts_with(post::NO_PROGRAM)).map(|_| ()).collect::<Vec<_>>()).count();
+    let mut message = if zipped {
         format!("wrote {} to the output folder", names[0])
     } else {
         format!(
@@ -887,6 +900,9 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
             names.len() - programs
         )
     };
+    if empty > 0 {
+        message = format!("{empty} NO PROGRAM (nothing could be cut): {message}");
+    }
     Ok(json!({"written": names, "message": message}))
 }
 
@@ -1007,6 +1023,43 @@ mod tests {
         let library = &files.iter().find(|f| f.0 == "cutwork.camtools").unwrap().1;
         assert!(library.contains("\"Router 6.35 mm - SET LENGTHS\"") && library.contains("\"number\": 1"), "{library}");
         assert!(files.iter().find(|f| f.0.ends_with("report.txt")).unwrap().1.contains("CamCraft tool library"));
+    }
+
+    /// A 300 x 100 x 12 drawer side with a 6 mm notch 20 into one end, written by `post`.
+    fn notched_job(more: Value) -> (Value, Vec<(String, String)>) {
+        let side = geom::tests::blocks(&[0.0, 280.0, 300.0], &[0.0, 47.0, 53.0, 100.0], &[0.0, 12.0],
+            |x, y, _| !(x > 280.0 && y > 47.0 && y < 53.0));
+        let mut run = |cmd: &str, _: Value| -> Result<Value, String> {
+            match cmd {
+                "inspect.measure" => Ok(json!({"bodies": [{"name": "Drawer Left", "material": "Ply",
+                    "bbox": {"min": [0, 0, 0], "max": [300, 100, 12]}}]})),
+                "model.mesh" => Ok(side.clone()),
+                other => Err(format!("unexpected {other}")),
+            }
+        };
+        let mut params = json!({"review": "critical_only", "worklist": "none"});
+        params.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let mut files = Vec::new();
+        let out = write_cix(&params, &mut run, &mut |_| Err("none".into()), &mut |name, bytes| {
+            files.push((name.to_string(), String::from_utf8_lossy(bytes).into_owned()));
+            Ok(())
+        })
+        .unwrap();
+        (out, files)
+    }
+
+    #[test]
+    fn a_sheet_with_nothing_cut_gets_no_program() {
+        let (out, files) = notched_job(json!({"post": "gcode"}));
+        assert!(!files.iter().any(|f| f.0.ends_with(".nc")), "{files:?}");
+        assert!(out["message"].as_str().unwrap().starts_with("1 NO PROGRAM"), "{out}");
+        assert!(file(&files, "report.txt").contains("1 of 1 parts are NOT CUT OUT: Drawer Left"));
+        assert!(file(&files, "nest_sheets.html").contains("NO PROGRAM: nothing on this sheet is cut"));
+        assert!(file(&files, "labels.html").contains("NO PROGRAM") || file(&files, "labels.html").contains("NOT CUT OUT"));
+        // a router that fits the notch cuts it and writes the program
+        let (_, files) = notched_job(json!({"post": "gcode", "router_dia": 4}));
+        assert!(files.iter().any(|f| f.0.ends_with(".nc")));
+        assert!(!file(&files, "report.txt").contains("NOT CUT OUT"));
     }
 
     #[test]

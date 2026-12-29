@@ -1591,6 +1591,10 @@ impl crate::post::Post for BiesseCix {
 
     /// The worklist that loads every CIX in order, named for the job: S2M's `.bwkl` (the
     /// default), the Rover's own `.wlist`, or none (`worklist` `none` or `false`).
+    fn cuts(&self, program: &str) -> bool {
+        program.contains("BEGIN MACRO")
+    }
+
     fn job_files(&self, programs: &[(String, String)], params: &Value, job: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
         let format = match &params["worklist"] {
             Value::Bool(false) => "none",

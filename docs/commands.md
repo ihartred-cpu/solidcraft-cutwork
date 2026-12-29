@@ -47,7 +47,7 @@ The command refuses to run while an earlier nest is still in the design: delete 
 *Tools*
 - `router_dia`, default 12.7: the main router's diameter.
 - `router_tool`, default empty: the main router's name in your machine's tool table (CIX `TNM`). Empty leaves it out.
-- `groove_tools`, default empty: smaller routers for grooves, as `NAME:DIA` (for example `T6:6.35`), comma separated. A groove narrower than the main router and every named one is left out and listed as `NOT CUT`.
+- `groove_tools`, default empty: smaller routers for grooves, as `NAME:DIA` (for example `T6:6.35`), comma separated. A groove narrower than the main router and every named one is left out and listed as `NOT CUT`. Plain G-code uses them only for case back grooves; everything else it cuts with the main router.
 - `v_tool`, `v_angle` (90), `v_extra` (0.3): the V-bit for mitred ends, its included angle, and how far its tip goes below the board. Empty `v_tool` writes no V cuts.
 - `carve_faces` (**Faces to V-carve**), with `v_dia`, `carve_depth`, `carve_feed` and `carve_motion`: see [V-carving](v-carving.md). `carve_faces` is on the Flatten and Nest forms too.
 - `saw_tool`, `saw_kerf` (4), `saw_dia` (120): a saw blade for edge-to-edge grooves (Biesse CIX post only). Empty routes every groove.
@@ -89,7 +89,7 @@ A cabinet pasted with **Paste (Instance)** works like any other. Each placing's 
 
 The plugin tries to fail safe rather than cut something wrong:
 
-- A groove narrower than the main router is cut with a smaller named router, in side-by-side passes. A groove narrower than every named router is left out as `NOT CUT`, and the review shows it before any file is written. A groove is never cut wider than drawn.
+- A groove narrower than the main router is cut with a smaller named router, in side-by-side passes. A groove narrower than every named router is left out as `NOT CUT`, and the review shows it before any file is written. A groove is cut no wider than drawn, with one exception: a **case back groove** no named router is narrow enough for is widened to the next bit up (at most 0.5 mm more, so a 6 mm groove takes a 6.35 mm bit), all of the extra toward the back of the cabinet, the front wall as drawn. `report.txt` lists each one as `WIDENED`. It stays as drawn, and is left out, when Cutwork cannot tell which side is the back, or the wider cut would meet the edge or another cut (`NOT WIDENED`). Drawer bottom grooves are never widened.
 - A rabbet or shoulder narrower than the main router is cut with the router hanging over the part's edge, by no more than the part spacing.
 - A cut it can't read (a groove or slot in an edge, a biscuit slot, a moulded edge), and a groove or rabbet left on the underside, is a warning in the review.
 - A pocket with a raised shape in it (the letters of a sign, a boss, the counter of an engraved `0`) is cleared

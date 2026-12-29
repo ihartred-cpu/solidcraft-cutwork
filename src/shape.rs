@@ -26,6 +26,13 @@ const TOL: f64 = 0.25;
 /// Sides of the polygon that stands in for the spacing's disc (drawn around it, never inside).
 const DISC: usize = 16;
 
+/// Notches no deeper than this (finger joint teeth, small cut-outs) are filled in before nesting:
+/// nothing useful tucks into them, and each one multiplies the work of finding a spot.
+const SHALLOW: f64 = 25.0;
+/// A dented part that still takes more convex pieces than this (a curved hand hole in an edge) is
+/// nested as its hull, when the hull is hardly bigger than the part.
+const PIECES: usize = 6;
+
 /// A part to nest by its outline, in its laid-flat frame (any position, either winding).
 #[derive(Clone, Debug)]
 pub struct ShapePart {
@@ -323,6 +330,46 @@ fn minkowski(a: &[P], b: &[P]) -> Vec<P> {
     hull(&out)
 }
 
+/// The outline with its shallow dents closed: wherever the outline leaves its convex hull by no
+/// more than `SHALLOW`, the hull's edge is taken instead. The result holds the whole outline.
+pub fn fill(poly: &[P]) -> Vec<P> {
+    let v = clean(poly);
+    if v.len() <= 3 {
+        return v;
+    }
+    let h = hull(&v);
+    let same = |a: P, b: P| (a[0] - b[0]).abs() <= EPS && (a[1] - b[1]).abs() <= EPS;
+    let on: Vec<usize> = (0..v.len()).filter(|&i| h.iter().any(|&q| same(q, v[i]))).collect();
+    if on.len() < 3 {
+        return v;
+    }
+    let n = v.len();
+    let mut out = Vec::with_capacity(n);
+    for (k, &i) in on.iter().enumerate() {
+        let j = on[(k + 1) % on.len()];
+        out.push(v[i]);
+        let between: Vec<P> = (1..(j + n - i) % n).map(|d| v[(i + d) % n]).collect();
+        if between.iter().any(|&q| seg_dist(q, v[i], v[j]) > SHALLOW) {
+            out.extend(between);
+        }
+    }
+    clean(&out)
+}
+
+/// The outline nesting works with, which always holds the whole part.
+fn stand_in(exact: &[P]) -> Vec<P> {
+    let filled = fill(exact);
+    if is_convex(&filled) || convex_pieces(&thin(&filled, TOL).0).len() <= PIECES {
+        return filled;
+    }
+    let h = hull(&filled);
+    if area2(&filled) > 0.85 * area2(&h) {
+        h
+    } else {
+        filled
+    }
+}
+
 /// A polygon drawn around a disc of radius `r` (its edges touch the circle).
 fn disc(r: f64) -> Vec<P> {
     if r <= EPS {
@@ -363,7 +410,7 @@ fn prepare(part: &ShapePart) -> Option<Prepared> {
     }
     let bb = BBox::of(&exact);
     let origin = bb.lo;
-    let (thinned, moved) = thin(&exact, TOL);
+    let (thinned, moved) = thin(&stand_in(&exact), TOL);
     let pieces = convex_pieces(&thinned);
     let rotations: &[u32] = match part.turn {
         Turn::Free => &[0, 90, 180, 270],
@@ -720,6 +767,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn finger_teeth_are_filled_in_and_a_deep_notch_is_kept() {
+        // a 200 x 100 board with 18 deep teeth along its right end
+        let mut teeth = vec![[0.0, 0.0], [200.0, 0.0]];
+        for i in 0..2 {
+            let y = 20.0 + 40.0 * i as f64;
+            teeth.extend([[200.0, y], [182.0, y], [182.0, y + 20.0], [200.0, y + 20.0]]);
+        }
+        teeth.extend([[200.0, 100.0], [0.0, 100.0]]);
+        assert_eq!(fill(&teeth).len(), 4);
+        let l = vec![[0.0, 0.0], [200.0, 0.0], [200.0, 40.0], [60.0, 40.0], [60.0, 100.0], [0.0, 100.0]];
+        assert_eq!(fill(&l).len(), l.len());
     }
 
     #[test]

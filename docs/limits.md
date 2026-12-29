@@ -15,6 +15,7 @@
 
 **Nesting**
 - Parts are not nested inside another part's cut-outs.
+- True-shape nesting fills notches 25 mm deep or less (finger joint teeth), so nothing is nested into them. A part that is still complicated but nearly fills its hull is nested as its hull.
 - True-shape nesting thins curved outlines by up to 0.25 mm for speed and adds that much to the gap. Each layout is checked for clearance before it is used; if the check fails it falls back to boxes, with a warning.
 - Every material is treated as grained, so in practice parts keep their grain along the sheet and `rotate` rarely turns anything.
 

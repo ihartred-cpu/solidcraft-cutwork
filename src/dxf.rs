@@ -299,6 +299,10 @@ impl crate::post::Post for Dxf {
             .into()
     }
 
+    fn cuts(&self, program: &str) -> bool {
+        program.contains("\nPOLYLINE\n") || program.contains("\nCIRCLE\n")
+    }
+
     fn panel(&self, panel: &Value, tools: &Tooling) -> Result<(String, Vec<String>), String> {
         let mut drawing = Drawing::default();
         drawing.part(panel, None, tools);

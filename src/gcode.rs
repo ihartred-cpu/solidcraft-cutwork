@@ -332,9 +332,15 @@ pub fn offset(p: &[P2], d: f64) -> Option<Path> {
     let edges: Vec<[P2; 2]> = (0..n).map(|i| [p[i], p[(i + 1) % n]]).collect();
     let s = path.samples();
     let moves: Vec<[P2; 2]> = s.windows(2).map(|w| [w[0], w[1]]).filter(|m| len(sub(m[1], m[0])) > 1e-9).collect();
-    for m in &moves {
-        for e in &edges {
-            if seg_seg_dist(*m, *e) < r - 0.01 {
+    // most pairs are far apart: their boxes say so without measuring (fuel: this is the
+    // heaviest loop of an export)
+    let boxed = |l: &[P2; 2]| [l[0][0].min(l[1][0]), l[0][1].min(l[1][1]), l[0][0].max(l[1][0]), l[0][1].max(l[1][1])];
+    let apart = |a: &[f64; 4], b: &[f64; 4], by: f64| a[0] > b[2] + by || b[0] > a[2] + by || a[1] > b[3] + by || b[1] > a[3] + by;
+    let edge_boxes: Vec<[f64; 4]> = edges.iter().map(boxed).collect();
+    let move_boxes: Vec<[f64; 4]> = moves.iter().map(boxed).collect();
+    for (m, mb) in moves.iter().zip(&move_boxes) {
+        for (e, eb) in edges.iter().zip(&edge_boxes) {
+            if !apart(mb, eb, r) && seg_seg_dist(*m, *e) < r - 0.01 {
                 return None;
             }
         }
@@ -344,7 +350,7 @@ pub fn offset(p: &[P2], d: f64) -> Option<Path> {
             if i == 0 && j == moves.len() - 1 {
                 continue;
             }
-            if segments_cross(moves[i], moves[j]) {
+            if !apart(&move_boxes[i], &move_boxes[j], 0.0) && segments_cross(moves[i], moves[j]) {
                 return None;
             }
         }
@@ -815,6 +821,9 @@ fn peck_step(tools: &Tooling, o: &Opts, dia: f64) -> f64 {
     if tools.peck_depth > 0.0 { tools.peck_depth } else { pass_step(tools, o).min(dia * 2.0).max(1.0) }
 }
 
+/// The tool number of the tooling's first groove router.
+pub(crate) const GROOVE_T: usize = 11;
+
 /// A part's cuts on the sheet, gathered before writing so each kind runs across every part.
 #[derive(Default)]
 struct Plan {
@@ -824,6 +833,8 @@ struct Plan {
     circles: Vec<(P2, f64, f64)>,
     /// open runs: (points, depth)
     grooves: Vec<(Vec<P2>, f64)>,
+    /// case back grooves for a groove router: (which of the tooling's, run, depth)
+    narrow: Vec<(usize, Vec<P2>, f64)>,
     /// cleared pockets: (zigzag runs, finishing wall pass, depth)
     pockets: Vec<(Vec<Vec<P2>>, Option<Path>, f64)>,
     /// inside profiles cut through: (path, depth, onion skin left)
@@ -1052,10 +1063,32 @@ impl Plan {
             // a rabbet or a shoulder: the router hangs over the panel's edge
             let over = if through { None } else { over_edge(a, b, width, d, size, &edge) };
             let (a, b, width, both) = over.unwrap_or((a, b, width, false));
+            // a case back groove narrower than the router is cut with a groove router that fits
+            let bit = op["back"].is_array().then(|| {
+                (tools.groove_tools.iter().enumerate())
+                    .filter(|(_, g)| g.1 <= width + 0.01)
+                    .max_by(|a, b| a.1 .1.total_cmp(&b.1 .1))
+            });
+            if let (true, Some(Some((k, g)))) = (width < d - 0.01, bit) {
+                let gd = g.1;
+                let (a, b, stopped) = trim_ends(a, b, gd, size, &edge);
+                if stopped {
+                    self.skipped.push(format!("{name}: stopped groove at {at}: its ends are left round (Ø{})", num_short(gd)));
+                }
+                let mut run: Vec<P2> = Vec::new();
+                for (i, (pa, pb)) in passes_across(a, b, width, gd, o.stepover).iter().enumerate() {
+                    let (s, e) = if i % 2 == 0 { (*pa, *pb) } else { (*pb, *pa) };
+                    run.push(place.map(s));
+                    run.push(place.map(e));
+                }
+                self.narrow.push((k, run, depth));
+                return;
+            }
             if width < d - 0.01 {
                 self.skipped.push(format!(
-                    "NOT CUT  {name}: groove {} wide at {at} is narrower than the Ø{} router",
-                    num_short(width), num_short(d)
+                    "NOT CUT  {name}: groove {} wide at {at} is narrower than the Ø{} router{}",
+                    num_short(width), num_short(d),
+                    if tools.groove_tools.is_empty() { "" } else { " (plain G-code uses a groove router only for case back grooves)" }
                 ));
                 return;
             }
@@ -1161,6 +1194,18 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
     if !plan.carved.is_empty() {
         let _ = write!(tools_line, ", {v_bit}");
     }
+    // groove routers have numbers of their own, the same in every program
+    let mut bits: Vec<usize> = plan.narrow.iter().map(|g| g.0).collect();
+    bits.sort_unstable();
+    bits.dedup();
+    let groove_bit = |k: usize| {
+        let (name, dia) = &tools.groove_tools[k];
+        let name = if name.is_empty() { String::new() } else { format!("{name} ") };
+        format!("T{} {name}Ø{} mm groove router", GROOVE_T + k, num_short(*dia))
+    };
+    for &k in &bits {
+        let _ = write!(tools_line, ", {}", groove_bit(k));
+    }
     p.comment(&format!("Tools in order: {tools_line}"));
     p.line(&format!("G90 G94 G17 {}", if o.inch { "G20" } else { "G21" }));
     p.retract();
@@ -1215,8 +1260,16 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
             p.trace(run, tools.carve_feed);
         }
     }
+    for &k in &bits {
+        load(&mut p, &mut first, GROOVE_T + k, &groove_bit(k));
+        // a small bit goes down no more than half its width a pass
+        let step = pass.min(tools.groove_tools[k].1 / 2.0);
+        for (_, run, depth) in plan.narrow.iter().filter(|g| g.0 == k) {
+            p.open(run, &levels(*depth, step));
+        }
+    }
     if outside {
-        if !inside || !plan.carved.is_empty() {
+        if !inside || !plan.carved.is_empty() || !bits.is_empty() {
             load(&mut p, &mut first, 1, &format!("T1 {router}"));
         }
         let tab_z = (o.tabs > 0 && o.tab_height > 0.0).then_some(-t + o.tab_height);
@@ -1366,6 +1419,10 @@ impl crate::post::Post for GCode {
              Air-cut the first program (Z0 well above the stock) and check it in a G-code viewer first.\n\n",
         );
         s
+    }
+
+    fn cuts(&self, program: &str) -> bool {
+        program.lines().any(|l| ["G1 ", "G2 ", "G3 "].iter().any(|g| l.starts_with(g)))
     }
 
     fn run_time(&self, program: &str, _: &Tooling, _: &Value) -> Option<(f64, String)> {

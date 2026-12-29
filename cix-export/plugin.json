@@ -1,7 +1,7 @@
 {
   "id": "cutwork-cix",
   "name": "Cutwork CIX",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Exports the panels, laid flat and nested on sheets, as Biesse CIX files.",
   "capabilities": [
     "formats@0.2"
@@ -316,7 +316,7 @@
             "groove_tools": {
               "type": "string",
               "title": "Groove routers",
-              "description": "Smaller routers for grooves narrower than the main router, as NAME:DIA in mm, comma separated. A groove is cut with the largest router not wider than it, in passes side by side; a groove narrower than every router is left out and listed in report.txt.",
+              "description": "Smaller routers for grooves narrower than the main router, as NAME:DIA in mm, comma separated. A groove is cut with the largest router not wider than it, in passes side by side; a groove narrower than every router is left out and listed in report.txt. A case back groove narrower than all of them is cut with the next bit up (at most 0.5 mm wider, toward the back).",
               "default": ""
             },
             "v_tool": {
