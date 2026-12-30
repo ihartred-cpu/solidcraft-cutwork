@@ -117,7 +117,8 @@ fn check_spacing(spacing: Option<f64>, post: &dyn Post, tools: &Tooling, source:
 /// A program's text and the post's lines about it.
 type Program = (String, Vec<String>);
 
-/// The cuts `post` leaves out for want of a tool (its `NOT CUT` lines), by part. Nested sheets'
+/// The cuts `post` leaves out for want of a tool (its `NOT CUT` lines) and the cut-outs whose
+/// middle comes loose, by part. Nested sheets'
 /// programs are kept in `made`, in sheet order, so they are not worked out a second time.
 fn not_cut(out: &Value, layout: &str, saw: bool, panels: &[Value], post: &dyn Post, tools: &Tooling, made: &mut VecDeque<Program>) -> Result<Vec<String>, String> {
     let mut lines: Vec<String> = Vec::new();
@@ -125,7 +126,7 @@ fn not_cut(out: &Value, layout: &str, saw: bool, panels: &[Value], post: &dyn Po
         return Ok(lines);
     }
     let mut add = |skipped: Vec<String>| {
-        for s in skipped.into_iter().filter(|s| s.starts_with("NOT CUT")) {
+        for s in skipped.into_iter().filter(|s| s.starts_with("NOT CUT") || s.starts_with(crate::cix::LOOSE)) {
             if !lines.contains(&s) {
                 lines.push(s);
             }

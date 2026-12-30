@@ -995,6 +995,8 @@ impl Plan {
             let kind = op["kind"].as_str().unwrap_or("");
             let on_top = op["face"] == "ref";
             match kind {
+                // too big to drill: routed round with the cut-outs
+                "bore" if crate::cix::big_hole(op, tools).is_some() => {}
                 "bore" if on_top => {
                     let Some(c) = pt(&op["center"]) else { continue };
                     let through = op["through"] == true;
@@ -1065,14 +1067,24 @@ impl Plan {
                 s.iter().map(|p| { let q = place.map([p[0], p[1]]); [q[0], q[1], p[2]] }).collect()
             }));
         }
-        for hole in panel["holes"].as_array().into_iter().flatten() {
-            let h = ccw(pts(hole).into_iter().map(|p| place.map(p)).collect());
+        // the openings, then the round holes too big to drill
+        let holes = panel["holes"].as_array().into_iter().flatten().map(|h| (pts(h), false));
+        let round = (panel["ops"].as_array().into_iter().flatten())
+            .filter_map(|o| crate::cix::big_hole(o, tools))
+            .map(|(c, dia)| (crate::cix::circle_ring(c, dia), true));
+        let all: Vec<(Vec<P2>, bool)> = holes.chain(round).collect();
+        for (hole, round) in all {
+            if crate::cix::cut_as_slot(panel, &hole, d) {
+                continue;
+            }
+            let h = ccw(hole.into_iter().map(|p| place.map(p)).collect());
             if h.len() < 3 {
                 continue;
             }
             match offset(&h, -r) {
                 Some(path) => {
                     let skin = self.skin(panel, true, tools);
+                    self.loose(name, &h, &path, round, skin.is_some(), tools, o);
                     self.through(if o.climb { path } else { path.reversed() }, t, skin, false, tools, o);
                 }
                 None => self.skipped.push(format!(
@@ -1119,6 +1131,17 @@ impl Plan {
         }
     }
 
+    /// Lists a cut-out (`ring`, on the sheet, cut along `path`) whose middle comes loose: tabs
+    /// hold it when it has no skin and its path is long enough to carry one.
+    #[allow(clippy::too_many_arguments)]
+    fn loose(&mut self, name: &str, ring: &[P2], path: &Path, round: bool, skin: bool, tools: &Tooling, o: &Opts) {
+        let tabbed = o.tabs > 0 && o.tab_height > 0.0 && path.length() >= 4.0 * (o.tab_length + tools.router_dia);
+        if skin || !tabbed {
+            let line = crate::cix::loose_middle(name, ring, tools.router_dia, round, skin, tools.onion.cleanup);
+            self.skipped.extend(line);
+        }
+    }
+
     /// A through cut round `path` in a board `t` thick: into the spoilboard, or stopping `skin`
     /// above it (and kept for the cleanup pass when that is on).
     fn through(&mut self, path: Path, t: f64, skin: Option<f64>, outline: bool, tools: &Tooling, o: &Opts) {
@@ -1153,6 +1176,10 @@ impl Plan {
             return;
         }
         let through = op["through"] == true;
+        // an opening right through is cut round its edge with the holes, once
+        if through && !crate::cix::is_slot(&mouth, d) && crate::cix::also_a_hole(panel, &mouth) {
+            return;
+        }
         let depth = if through { t + o.cut_below } else { op["depth"].as_f64().unwrap_or(0.0) };
         let kerfs = panel["kerf"].is_object();
         let at = if kerfs { crate::cix::KERFS.to_string() } else { fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0]))) };
@@ -1231,6 +1258,7 @@ impl Plan {
             match offset(&poly, -r) {
                 Some(path) => {
                     let skin = self.skin(panel, true, tools);
+                    self.loose(name, &poly, &path, false, skin.is_some(), tools, o);
                     self.through(if o.climb { path } else { path.reversed() }, t, skin, false, tools, o);
                 }
                 None => self.skipped.push(format!("NOT CUT  {name}: cut-out at {at} is narrower than the Ø{} router", num_short(d))),
@@ -1781,6 +1809,57 @@ mod tests {
         assert!(!nc.contains("cleanup"));
     }
 
+    /// A board with one opening right through it, read as flatten reads it: a hole and a
+    /// through pocket with the same outline.
+    fn opening(w: f64, h: f64) -> Value {
+        let ring = json!([[100.0, 100.0], [100.0 + w, 100.0], [100.0 + w, 100.0 + h], [100.0, 100.0 + h]]);
+        let mut p = panel();
+        p["holes"] = json!([ring]);
+        p["ops"] = json!([{"kind": "pocket", "face": "ref", "center": [100.0 + w / 2.0, 100.0 + h / 2.0, 0],
+            "depth": 18.0, "through": true, "outline": ring}]);
+        p
+    }
+
+    #[test]
+    fn a_rectangular_cut_out_is_cut_round_once_and_not_cleared() {
+        // the program of the same board with the hole alone: the pocket adds nothing
+        let p = opening(200.0, 150.0);
+        let mut alone = p.clone();
+        alone["ops"] = json!([]);
+        let o = changes();
+        for skin in [crate::tooling::OnionSkin::default(), onion()] {
+            let t = Tooling { onion: skin, ..tools(6.35) };
+            let (nc, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[p.clone()], &t, &o).unwrap();
+            let (want, _) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[alone.clone()], &t, &o).unwrap();
+            assert_eq!(nc, want);
+            if t.onion.thickness > 0.0 {
+                assert!(values(&nc, 'Z').iter().all(|z| *z >= -17.5 - 1e-9), "the skin is left everywhere");
+            }
+        }
+    }
+
+    #[test]
+    fn a_through_slot_narrower_than_the_router_is_not_cut() {
+        let t = tools(6.35);
+        let (_, skipped) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[opening(200.0, 5.0)], &t, &changes()).unwrap();
+        assert_eq!(skipped.iter().filter(|s| s.starts_with("NOT CUT")).count(), 1, "{skipped:?}");
+    }
+
+    #[test]
+    fn a_through_slot_as_wide_as_the_router_is_one_pass_down_its_middle() {
+        let p = opening(200.0, 6.35);
+        let mut none = p.clone();
+        none["ops"] = json!([]);
+        none["holes"] = json!([]);
+        let t = tools(6.35);
+        let o = changes();
+        let cuts = |p: Value| sheet_nc(&side_sheet(), [1220.0, 810.0], &[p], &t, &o).unwrap().0;
+        let (with, without) = (cuts(p), cuts(none));
+        // the slot's middle is at y 10 (the part) + 103.175
+        assert!(with.contains("Y113.175"), "{with}");
+        assert!(!without.contains("Y113.175"));
+    }
+
     #[test]
     fn the_cleanup_pass_cuts_the_skin_away_last_at_its_own_feed() {
         let skin = crate::tooling::OnionSkin { cleanup: true, cleanup_feed: 40.0, ..onion() };
@@ -1991,5 +2070,43 @@ mod tests {
         for part in nc.split(NEXT_FILE) {
             assert!(part.find(" M6\n").unwrap() < part.find("G0 X").unwrap(), "{part}");
         }
+    }
+
+    #[test]
+    fn a_round_hole_too_big_to_drill_is_cut_round_its_edge_with_the_skin() {
+        let big = |dia: f64| {
+            let mut p = panel();
+            p["holes"] = json!([]);
+            p["ops"] = json!([{"kind": "bore", "face": "ref", "center": [300.0, 150.0, 0], "diameter": dia,
+                "depth": 18.0, "through": true}]);
+            p
+        };
+        let t = Tooling { onion: onion(), ..tools(6.35) };
+        let o = changes();
+        let (nc, skipped) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[big(200.0)], &t, &o).unwrap();
+        assert!(values(&nc, 'Z').iter().all(|z| *z >= -17.5 - 1e-9), "{nc}");
+        assert!(!skipped.iter().any(|s| s.starts_with(crate::cix::LOOSE)), "{skipped:?}");
+        // nothing is cut near the middle of the hole (sheet 310, 160): only round its edge
+        let mut x = f64::NAN;
+        for l in nc.lines().filter(|l| !l.starts_with('(')) {
+            let (mut y, word) = (f64::NAN, |w: &str, c: char| w.strip_prefix(c).and_then(|v| v.parse::<f64>().ok()));
+            for w in l.split(' ') {
+                x = word(w, 'X').unwrap_or(x);
+                y = word(w, 'Y').unwrap_or(y);
+            }
+            assert!((x - 310.0).hypot(y - 160.0) > 90.0 || y.is_nan(), "{l}");
+        }
+        // no skin and no tabs: it comes loose, and is listed
+        let loose = Opts { tabs: 0, ..changes() };
+        let (_, skipped) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[big(200.0)], &tools(6.35), &loose).unwrap();
+        assert_eq!(skipped.iter().filter(|s| s.starts_with(crate::cix::LOOSE)).count(), 1, "{skipped:?}");
+        // tabs hold it
+        let held = Opts { tabs: 4, tab_height: 3.0, tab_length: 10.0, ..changes() };
+        let (_, skipped) = sheet_nc(&side_sheet(), [1220.0, 810.0], &[big(200.0)], &tools(6.35), &held).unwrap();
+        assert!(!skipped.iter().any(|s| s.starts_with(crate::cix::LOOSE)), "{skipped:?}");
+        // a 35 mm cup is cut as before
+        let mut alone = big(35.0);
+        alone["ops"][0]["through"] = json!(true);
+        assert!(crate::cix::big_hole(&alone["ops"][0], &t).is_none());
     }
 }

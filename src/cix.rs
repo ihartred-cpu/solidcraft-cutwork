@@ -156,6 +156,8 @@ struct Writer {
     peck_depth: f64,
     /// Whether marker lines name each kind of cut (the cut path view only).
     marks: bool,
+    /// The closed rout being written is a circle: it ramps round it.
+    ring: bool,
 }
 
 /// How many passes of at most `step` take `depth`: 1 when `step` is 0.
@@ -179,7 +181,7 @@ impl Writer {
         out.push_str("        FCN=1.0000\n");
         let _ = writeln!(out, "        ORLST={}", quoted(ORIGIN));
         out.push_str("        SIMMETRY=0\n        UNIQUE=1\nEND MAINDATA\n\n\n");
-        Writer { out, id: 1000, pass_depth: 0.0, peck_depth: 0.0, marks: false }
+        Writer { out, id: 1000, pass_depth: 0.0, peck_depth: 0.0, marks: false, ring: false }
     }
 
     /// Takes the router pass and drill peck depths from the tooling.
@@ -245,7 +247,7 @@ impl Writer {
         }
         let depth = if through { depth + ROUT_THROUGH } else { depth };
         let vtr = passes(depth, self.pass_depth);
-        let (start, moves, dp) = ramped(p, closed, depth, dia);
+        let (start, moves, dp) = if closed && self.ring { ramped_ring(p, depth, dia) } else { ramped(p, closed, depth, dia) };
         let id = self.next_id();
         let mut params = vec![
             ("ID", quoted(&id)), ("CRN", quoted(CRN)), ("SIDE", "0".into()), ("DIA", num(dia)),
@@ -487,6 +489,36 @@ fn ramped(p: &[P2], closed: bool, depth: f64, dia: f64) -> (P2, Vec<(P2, f64)>, 
     (p[0], moves, -CLEAR)
 }
 
+/// A circle's rout: its sides are too short to ramp along one, so it goes down a 1:2 ramp
+/// round the circle, once round at depth from there, on by one tool width and up as gently.
+fn ramped_ring(p: &[P2], depth: f64, dia: f64) -> (P2, Vec<(P2, f64)>, f64) {
+    let h = depth + CLEAR;
+    let n = p.len();
+    let total: f64 = (0..n).map(|i| len2d(p[i], p[(i + 1) % n])).sum();
+    let ramp = (2.0 * h).min(total / 2.0);
+    let over = dia.min(total / 4.0);
+    // the moves along the ring from `from` to `to` mm, each with its share of `dz`
+    let walk = |from: f64, to: f64, dz: f64| {
+        let mut moves: Vec<(P2, f64)> = Vec::new();
+        let (mut at, mut i) = (0.0, 0);
+        while at < to - 1e-9 {
+            let (a, b) = (p[i % n], p[(i + 1) % n]);
+            let l = len2d(a, b);
+            let (s, e) = (from.max(at), to.min(at + l));
+            if e - s > 1e-9 {
+                moves.push((along(a, b, e - at), dz * (e - s) / (to - from)));
+            }
+            at += l;
+            i += 1;
+        }
+        moves
+    };
+    let mut moves = walk(0.0, ramp, h);
+    moves.extend(walk(ramp, ramp + total + over, 0.0));
+    moves.extend(walk(ramp + total + over, 2.0 * ramp + total + over, -h));
+    (p[0], moves, -CLEAR)
+}
+
 /// The order a sheet's inside cuts run in, as Cabinet Vision programs have it: every
 /// hole first, then every groove a smaller bit or the saw cuts, then the main router's work. So the
 /// machine goes to each once, not part by part.
@@ -507,7 +539,7 @@ struct Cuts<'a> {
     /// Bore diameters drilled with another bit: (model, machine), once each per file.
     mapped: Vec<(f64, f64)>,
     /// Through routs that left an onion skin, for the cleanup pass: (path, crc, board).
-    cleanup: Vec<(Vec<P2>, u32, f64)>,
+    cleanup: Vec<(Vec<P2>, u32, f64, bool)>,
 }
 
 impl Cuts<'_> {
@@ -885,7 +917,7 @@ impl Cuts<'_> {
             Some(s) => {
                 self.w.rout(p, true, t - s, false, crc, &tool, dia);
                 if self.opts.onion.cleanup {
-                    self.cleanup.push((p.to_vec(), crc, t));
+                    self.cleanup.push((p.to_vec(), crc, t, self.w.ring));
                 }
             }
             None => self.w.rout(p, true, t, true, crc, &tool, dia),
@@ -901,9 +933,11 @@ impl Cuts<'_> {
         let (tool, dia) = (self.opts.router_tool.clone(), self.opts.router_dia);
         let step = std::mem::replace(&mut self.w.pass_depth, 0.0);
         self.w.mark("skin cleanup");
-        for (p, crc, t) in std::mem::take(&mut self.cleanup) {
+        for (p, crc, t, ring) in std::mem::take(&mut self.cleanup) {
+            self.w.ring = ring;
             self.w.rout(&p, true, t, true, crc, &tool, dia);
         }
+        self.w.ring = false;
         self.w.pass_depth = step;
     }
 
@@ -917,7 +951,7 @@ impl Cuts<'_> {
         if step == Step::Drill {
             self.w.mark("drilled holes");
         }
-        for op in ops.iter().filter(|o| step == Step::Drill && o["kind"] == "bore") {
+        for op in ops.iter().filter(|o| step == Step::Drill && o["kind"] == "bore" && big_hole(o, self.opts).is_none()) {
             if op["face"] != "ref" {
                 self.skip(name, op);
                 continue;
@@ -961,6 +995,10 @@ impl Cuts<'_> {
                 mouth.reverse();
             }
             let through = op["through"] == true;
+            // an opening right through is cut round its edge with the holes, once
+            if through && !is_slot(&mouth, dia) && also_a_hole(panel, &mouth) {
+                continue;
+            }
             let depth = if through { t } else { op["depth"].as_f64().unwrap_or(0.0) };
             let mapped: Vec<P2> = mouth.iter().map(|&p| place.map(p)).collect();
             self.w.mark(if narrow_groove(&mouth).is_some() { "grooves" } else if through { "cut-outs" } else { "pockets" });
@@ -1042,6 +1080,7 @@ impl Cuts<'_> {
                 _ => {
                     if through {
                         let skin = self.skin(panel, true);
+                        self.loose(name, &mapped, false, skin);
                         self.through(&mapped, depth, CRC_LEFT, skin);
                     } else {
                         self.w.rout(&mapped, true, depth, false, CRC_LEFT, &tool, dia);
@@ -1059,9 +1098,20 @@ impl Cuts<'_> {
             return;
         }
         self.w.mark("cut-outs");
-        for hole in panel["holes"].as_array().into_iter().flatten() {
-            let mut h = pts(hole);
-            if h.len() < 3 {
+        // the openings, then the round holes too big to drill
+        let holes = panel["holes"].as_array().into_iter().flatten().map(|h| (pts(h), false));
+        let round = (ops.iter()).filter_map(|o| big_hole(o, self.opts)).map(|(c, d)| (circle_ring(c, d), true));
+        let all: Vec<(Vec<P2>, bool)> = holes.chain(round).collect();
+        for (mut h, round) in all {
+            if h.len() < 3 || cut_as_slot(panel, &h, dia) {
+                continue;
+            }
+            // compensation cannot put the router inside an opening narrower than itself
+            if crate::gcode::offset(&ccw_ring(&h), -dia / 2.0).is_none() {
+                self.skipped.push(format!(
+                    "NOT CUT  {name}: cut-out near {} is narrower than the Ø{} router",
+                    fmt_pt(place.map(h[0])), num(dia)
+                ));
                 continue;
             }
             // clockwise: the hole's inside is on the right
@@ -1070,8 +1120,17 @@ impl Cuts<'_> {
             }
             let mapped: Vec<P2> = h.iter().map(|&p| place.map(p)).collect();
             let skin = self.skin(panel, true);
+            self.loose(name, &mapped, round, skin);
+            self.w.ring = round;
             self.through(&mapped, t, CRC_RIGHT, skin);
+            self.w.ring = false;
         }
+    }
+
+    /// Lists a cut-out (`ring`, on the sheet) whose middle comes loose.
+    fn loose(&mut self, name: &str, ring: &[P2], round: bool, skin: Option<f64>) {
+        let line = loose_middle(name, ring, self.opts.router_dia, round, skin.is_some(), self.opts.onion.cleanup);
+        self.skipped.extend(line);
     }
 
     /// Which step a pocket is cut in: with the grooves when it is a straight groove for the saw or
@@ -1431,6 +1490,101 @@ pub(crate) fn groove_passes(a: P2, b: P2, width: f64, d: f64) -> Vec<(P2, P2)> {
             (m(a), m(b))
         })
         .collect()
+}
+
+fn ccw_ring(p: &[P2]) -> Vec<P2> {
+    let mut p = p.to_vec();
+    if area2(&p) < 0.0 {
+        p.reverse();
+    }
+    p
+}
+
+/// The largest drill taken to exist, mm: a 35 mm cup bit is the biggest common boring bit.
+pub(crate) const DRILL_MAX: f64 = 35.0;
+
+/// What a line about a cut-out whose middle comes loose opens with. It is a warning to review.
+pub(crate) const LOOSE: &str = "LOOSE CUT-OUT";
+
+/// A round hole right through that is too big to drill, as (centre, diameter): it is routed
+/// round its edge like any cut-out. A size named in the bore map is drilled as the map says.
+pub(crate) fn big_hole(op: &Value, tools: &Opts) -> Option<(P2, f64)> {
+    if op["kind"] != "bore" || op["face"] != "ref" || op["through"] != true {
+        return None;
+    }
+    let dia = op["diameter"].as_f64()?;
+    let mapped = tools.bore_map.iter().any(|m| (m.0 - dia).abs() < 0.05);
+    (dia > DRILL_MAX + 0.05 && !mapped).then(|| pt(&op["center"]).map(|c| (c, dia))).flatten()
+}
+
+/// A circle as a clockwise ring, its chords within 0.05 mm of it.
+pub(crate) fn circle_ring(c: P2, dia: f64) -> Vec<P2> {
+    let r = dia / 2.0;
+    let n = (std::f64::consts::PI / (1.0 - 0.05 / r).acos()).ceil().max(24.0) as usize;
+    (0..n)
+        .map(|k| {
+            let a = -std::f64::consts::TAU * k as f64 / n as f64;
+            [c[0] + r * a.cos(), c[1] + r * a.sin()]
+        })
+        .collect()
+}
+
+/// Whether routing round the inside of `ring` with a `dia` router leaves a piece in the middle:
+/// some point of it lies farther from the edge than the router is wide.
+fn leaves_middle(ring: &[P2], dia: f64) -> bool {
+    let lo = |i: usize| ring.iter().map(|p| p[i]).fold(f64::MAX, f64::min);
+    let hi = |i: usize| ring.iter().map(|p| p[i]).fold(f64::MIN, f64::max);
+    let (x0, y0, x1, y1) = (lo(0), lo(1), hi(0), hi(1));
+    let step = (dia / 4.0).max(1.0);
+    let steps = |from: f64, to: f64| (1..).map(move |k| from + k as f64 * step).take_while(move |v| *v < to);
+    x1 - x0 > 2.0 * dia && y1 - y0 > 2.0 * dia && steps(x0, x1).any(|x| {
+        steps(y0, y1).any(|y| crate::floors::inside([x, y], ring) && crate::floors::to_ring([x, y], ring) > dia + 0.05)
+    })
+}
+
+/// The line about a cut-out (`ring`, on the sheet) whose middle comes loose: with no skin under
+/// it, or when the cleanup pass cuts the skin away. `None` when it is held, or nothing is left.
+pub(crate) fn loose_middle(name: &str, ring: &[P2], dia: f64, round: bool, skin: bool, cleanup: bool) -> Option<String> {
+    if (skin && !cleanup) || !leaves_middle(ring, dia) {
+        return None;
+    }
+    let lo = |i: usize| ring.iter().map(|p| p[i]).fold(f64::MAX, f64::min);
+    let hi = |i: usize| ring.iter().map(|p| p[i]).fold(f64::MIN, f64::max);
+    let size = if round {
+        format!("Ø{}", num_short(hi(0) - lo(0)))
+    } else {
+        format!("{} x {}", num_short(hi(0) - lo(0)), num_short(hi(1) - lo(1)))
+    };
+    let why = if skin { "in the onion skin's cleanup pass" } else { "as it is cut: no onion skin holds it" };
+    let at = fmt_pt([(lo(0) + hi(0)) / 2.0, (lo(1) + hi(1)) / 2.0]);
+    Some(format!("{LOOSE}  {name}: the middle of the {size} cut-out at {at} comes loose {why}"))
+}
+
+/// Whether two rings are the same opening.
+pub(crate) fn same_ring(a: &[P2], b: &[P2]) -> bool {
+    let size = area2(a).abs();
+    (size - area2(b).abs()).abs() < 0.01 * size && a.iter().all(|q| crate::floors::to_ring(*q, b) < 0.05)
+}
+
+/// An opening right through a board is read twice: as one of its `holes`, and as a through pocket.
+/// It is cut once. A straight slot no wider than the main router is cut by the pocket, down its
+/// middle (with a groove router when it is narrower); every other opening is cut round its edge
+/// as a hole.
+pub(crate) fn is_slot(mouth: &[P2], dia: f64) -> bool {
+    narrow_groove(mouth).is_some_and(|(_, _, width)| width <= dia + 0.01)
+}
+
+/// Whether `panel` lists the through pocket `mouth` among its holes too.
+pub(crate) fn also_a_hole(panel: &Value, mouth: &[P2]) -> bool {
+    panel["holes"].as_array().into_iter().flatten().any(|h| same_ring(&pts(h), mouth))
+}
+
+/// Whether the hole `h` of `panel` is a slot its through pocket cuts.
+pub(crate) fn cut_as_slot(panel: &Value, h: &[P2], dia: f64) -> bool {
+    panel["ops"].as_array().into_iter().flatten()
+        .filter(|o| o["kind"] == "pocket" && o["face"] == "ref" && o["through"] == true)
+        .map(|o| pts(&o["outline"]))
+        .any(|mouth| same_ring(h, &mouth) && is_slot(&mouth, dia))
 }
 
 /// A rectangle's two short-side midpoints and its width, when it is a rectangle.
@@ -2037,6 +2191,70 @@ mod tests {
         assert!(crate::post::Post::notes(&BiesseCix, &opts).contains("Onion skin"));
     }
 
+    /// A board with one opening right through it, read as flatten reads it: a hole and a
+    /// through pocket with the same outline.
+    fn opening(ring: &[[i64; 2]]) -> Value {
+        let mut p = side();
+        let n = ring.len() as f64;
+        let c = [ring.iter().map(|q| q[0]).sum::<i64>() as f64 / n, ring.iter().map(|q| q[1]).sum::<i64>() as f64 / n];
+        p["holes"] = json!([ring]);
+        p["ops"] = json!([{"kind": "pocket", "face": "ref", "center": [c[0], c[1], 0], "depth": 18.0,
+            "through": true, "axis": [0, 0, 1], "outline": ring}]);
+        p
+    }
+
+    const WINDOW: [[i64; 2]; 4] = [[100, 100], [300, 100], [300, 250], [100, 250]];
+    const SLOT: [[i64; 2]; 4] = [[100, 100], [300, 100], [300, 108], [100, 108]];
+
+    #[test]
+    fn a_rectangular_cut_out_is_routed_round_once_and_not_cleared() {
+        use crate::tooling::SkinOn;
+        let p = opening(&WINDOW);
+        let opts = Opts { router_dia: 10.0, ..Opts::default() };
+        let (cix, _) = panel_cix(&p, &opts);
+        // only the loop round the window, compensated: no passes down the middle (CRC 0)
+        assert_eq!(values(&cix, "CRC"), ["2"]);
+        assert_eq!(values(routs(&cix)[0], "ZE")[0], "30.8270");
+        // with a skin, nothing goes through: 18 - 0.5 from 12.7 above
+        let opts = Opts { router_dia: 10.0, ..skinned(SkinOn::Both, false) };
+        let (cix, _) = panel_cix(&p, &opts);
+        assert_eq!(values(&cix, "CRC"), ["2"]);
+        assert_eq!(values(routs(&cix)[0], "ZE")[0], "30.2000");
+        assert!(!cix.contains("30.8270"));
+    }
+
+    #[test]
+    fn an_l_shaped_cut_out_is_routed_round_once() {
+        let p = opening(&[[100, 100], [300, 100], [300, 200], [200, 200], [200, 300], [100, 300]]);
+        let (cix, _) = panel_cix(&p, &Opts { router_dia: 10.0, ..Opts::default() });
+        assert_eq!(values(&cix, "CRC"), ["2"]);
+    }
+
+    #[test]
+    fn a_through_slot_is_cut_down_its_middle_and_not_round_its_edge() {
+        let p = opening(&SLOT);
+        // narrower than the router, with a bit that fits: that bit's passes only
+        let opts = Opts { router_dia: 10.0, groove_tools: vec![("G6".into(), 6.0)], ..Opts::default() };
+        let (cix, _) = panel_cix(&p, &opts);
+        assert_eq!(values(&cix, "CRC"), ["0", "0"]);
+        assert!(values(&cix, "TNM").iter().all(|t| t.contains("G6")));
+        // as wide as the router: one pass of it
+        let (cix, _) = panel_cix(&p, &Opts { router_dia: 8.0, ..Opts::default() });
+        assert_eq!(values(&cix, "CRC"), ["0"]);
+        // no bit fits: nothing is cut, and it is said once
+        let (cix, skipped) = panel_cix(&p, &Opts { router_dia: 10.0, ..Opts::default() });
+        assert!(routs(&cix).is_empty());
+        assert_eq!(skipped.iter().filter(|s| s.starts_with("NOT CUT")).count(), 1, "{skipped:?}");
+    }
+
+    #[test]
+    fn a_shaped_opening_narrower_than_the_router_is_not_cut() {
+        let p = opening(&[[100, 100], [300, 100], [300, 108], [108, 108], [108, 300], [100, 300]]);
+        let (cix, skipped) = panel_cix(&p, &Opts { router_dia: 10.0, ..Opts::default() });
+        assert!(routs(&cix).is_empty());
+        assert!(skipped.iter().any(|s| s.contains("NOT CUT") && s.contains("narrower")), "{skipped:?}");
+    }
+
     #[test]
     fn on_a_sheet_every_cleanup_comes_after_every_outline() {
         let sheet = json!({"index": 1, "material": "Birch plywood", "thickness": 18.0, "parts": [
@@ -2550,5 +2768,73 @@ ID=\"ca68af6b-43ec-486a-af61-f591dc6abcf9\" Label=\"\">\r\n      <Parameters>\r\
         assert!(x.starts_with(want), "{x}");
         assert_eq!(x.matches("<ProgramWorklistItem ").count(), 2);
         assert!(x.ends_with("    </ProgramWorklistItem>\r\n  </RowCollection>\r\n</Worklist>\r\n"));
+    }
+
+    use crate::tooling::SkinOn;
+
+    /// A board with one round hole right through, `dia` across.
+    fn round_hole(dia: f64) -> Value {
+        let mut p = side();
+        p["ops"] = json!([{"kind": "bore", "face": "ref", "center": [350, 250, 0], "diameter": dia, "depth": 18.0,
+            "through": true, "axis": [0, 0, 1]}]);
+        p
+    }
+
+    #[test]
+    fn a_round_hole_too_big_to_drill_is_routed_round_its_edge() {
+        let opts = Opts { router_dia: 10.0, ..Opts::default() };
+        let (cix, skipped) = panel_cix(&round_hole(200.0), &opts);
+        assert!(!cix.contains("NAME=BG\n"), "no drill bore");
+        assert_eq!(values(&cix, "CRC"), ["2"]);
+        // round a circle of 200 about (350, 250), through, ramping down and up over many sides
+        let r = routs(&cix)[0];
+        for (x, y) in values(r, "XE").iter().zip(values(r, "YE")) {
+            let d = (x.parse::<f64>().unwrap() - 350.0).hypot(y.parse::<f64>().unwrap() - 250.0);
+            assert!((d - 100.0).abs() < 0.06, "{d}");
+        }
+        let ze: Vec<f64> = values(r, "ZE").iter().map(|z| z.parse().unwrap()).collect();
+        assert!(ze.iter().all(|z| *z < 7.0), "no plunge: {ze:?}");
+        assert!((ze.iter().filter(|z| **z > 0.0).sum::<f64>() - 30.827).abs() < 0.01);
+        assert!(ze.iter().sum::<f64>().abs() < 0.01);
+        assert_eq!(skipped.iter().filter(|s| s.starts_with(LOOSE) && s.contains("Ø200")).count(), 1, "{skipped:?}");
+        // the skin holds it: stops short, and nothing to say
+        let (cix, skipped) = panel_cix(&round_hole(200.0), &Opts { router_dia: 10.0, ..skinned(SkinOn::Both, false) });
+        let down: f64 = values(routs(&cix)[0], "ZE").iter().map(|z| z.parse::<f64>().unwrap().max(0.0)).sum();
+        assert!((down - 30.2).abs() < 0.01, "{down}");
+        assert!(!skipped.iter().any(|s| s.starts_with(LOOSE)), "{skipped:?}");
+        // the cleanup lets it go again, at full depth
+        let (cix, skipped) = panel_cix(&round_hole(200.0), &Opts { router_dia: 10.0, ..skinned(SkinOn::Both, true) });
+        assert_eq!(routs(&cix).len(), 2);
+        assert!(values(routs(&cix)[1], "ZE").iter().all(|z| z.parse::<f64>().unwrap() < 7.0));
+        assert_eq!(skipped.iter().filter(|s| s.starts_with(LOOSE) && s.contains("cleanup")).count(), 1, "{skipped:?}");
+    }
+
+    #[test]
+    fn drills_cups_and_mapped_bores_are_still_drilled() {
+        for dia in [5.0, 35.0] {
+            let (cix, _) = panel_cix(&round_hole(dia), &Opts::default());
+            assert_eq!(cix.matches("NAME=BG\n").count(), 1);
+            assert!(routs(&cix).is_empty());
+        }
+        let opts = Opts { bore_map: vec![(40.0, 40.0)], ..Opts::default() };
+        let (cix, _) = panel_cix(&round_hole(40.0), &opts);
+        assert_eq!(cix.matches("NAME=BG\n").count(), 1);
+        assert!(routs(&cix).is_empty());
+        // a blind 50 mm recess is as it was
+        let mut p = round_hole(50.0);
+        p["ops"][0]["through"] = json!(false);
+        p["ops"][0]["depth"] = json!(10.0);
+        assert_eq!(panel_cix(&p, &Opts::default()).0.matches("NAME=BG\n").count(), 1);
+    }
+
+    #[test]
+    fn only_a_cut_out_with_something_left_in_the_middle_is_listed_as_loose() {
+        let opts = Opts { router_dia: 10.0, ..Opts::default() };
+        let loose = |p: &Value| panel_cix(p, &opts).1.into_iter().filter(|s| s.starts_with(LOOSE)).collect::<Vec<_>>();
+        let window = loose(&opening(&WINDOW));
+        assert_eq!(window.len(), 1);
+        assert!(window[0].contains("200 x 150"), "{window:?}");
+        // the router takes all of an opening 18 wide
+        assert!(loose(&opening(&[[100, 100], [300, 100], [300, 118], [100, 118]])).is_empty());
     }
 }

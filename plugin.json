@@ -1,7 +1,7 @@
 {
   "id": "cutwork",
   "name": "Cutwork",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "Turns a cabinet model into cut sheets: flat parts, nested sheets, G-code or Biesse CIX, nest sheets and labels.",
   "capabilities": [
     "commands@0.2",

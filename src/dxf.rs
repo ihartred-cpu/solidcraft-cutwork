@@ -112,6 +112,10 @@ impl Drawing {
             return;
         }
         let through = op["through"] == true;
+        // already drawn with the holes
+        if through && crate::cix::also_a_hole(panel, &mouth) {
+            return;
+        }
         let islands: Vec<Vec<P2>> = op["islands"].as_array().into_iter().flatten().map(pts).collect();
         let engraved = !panel["kerf"].is_object() && crate::carve::engraving(op, d).is_some();
         let layer = if through {
@@ -369,6 +373,17 @@ mod tests {
         for x in ["-152.9500", "152.9500"] {
             assert!(text.contains(&format!("8\nPOCKET_D6\n10\n{x}\n")), "{x}: {text}");
         }
+    }
+
+    #[test]
+    fn a_cut_out_is_drawn_once() {
+        let ring = json!([[50.0, 50.0], [150.0, 50.0], [150.0, 120.0], [50.0, 120.0]]);
+        let mut p = panel();
+        p["holes"] = json!([ring]);
+        p["ops"] = json!([{"kind": "pocket", "face": "ref", "depth": 18.0, "through": true, "outline": ring}]);
+        let (text, _) = Dxf.panel(&p, &tools()).unwrap();
+        // on the INSIDE layer, one shape
+        assert_eq!(text.matches("POLYLINE\n8\nINSIDE_D18").count(), 1, "{text}");
     }
 
     #[test]
