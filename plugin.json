@@ -1,7 +1,7 @@
 {
   "id": "cutwork",
   "name": "Cutwork",
-  "version": "0.15.1",
+  "version": "0.17.0",
   "description": "Turns a cabinet model into cut sheets: flat parts, nested sheets, G-code or Biesse CIX, nest sheets and labels.",
   "capabilities": [
     "commands@0.2",
@@ -1018,11 +1018,33 @@
               "description": "The router's name in the machine's tool table (TNM). Empty leaves it out.",
               "default": ""
             },
+            "router_cut_length": {
+              "type": "number",
+              "title": "Router cutting length",
+              "description": "In mm: the length of the cutting edge, not of the whole tool. A job that would cut deeper writes no files. 0: not checked.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 500
+            },
+            "tool_positions": {
+              "type": "integer",
+              "title": "Tool positions",
+              "description": "How many tools your machine can hold: 1 for a single spindle, or the places in your tool changer (go on, brag). At 1 the groove router boxes are put away, at 2 the second one; what was in them is kept but not used. A job that needs more tools is still written, with a warning that lists them. 0: not counted, everything shows.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 999
+            },
             "groove1_tool": {
               "type": "string",
               "title": "Groove router 1: name",
               "description": "A smaller router for grooves narrower than the main one. A groove is cut with the largest router not wider than it; narrower than every router, it is left out and listed in report.txt. Plain G-code uses these only for case back grooves. Its name in the machine's tool table (TNM); for G-code, any short name of your own. Leave the name empty and the diameter 0 if there is none.",
-              "default": ""
+              "default": "",
+              "x-solidcraft-visible-when": {
+                "not": {
+                  "field": "tool_positions",
+                  "eq": 1
+                }
+              }
             },
             "groove1_dia": {
               "type": "number",
@@ -1030,13 +1052,28 @@
               "description": "In mm, measured off the bit. 0 when there is no such router.",
               "default": 0,
               "minimum": 0,
-              "maximum": 50
+              "maximum": 50,
+              "x-solidcraft-visible-when": {
+                "not": {
+                  "field": "tool_positions",
+                  "eq": 1
+                }
+              }
             },
             "groove2_tool": {
               "type": "string",
               "title": "Groove router 2: name",
               "description": "A second, usually smaller, groove router. Its name in the machine's tool table (TNM); for G-code, any short name of your own. Leave the name empty and the diameter 0 if there is none.",
-              "default": ""
+              "default": "",
+              "x-solidcraft-visible-when": {
+                "not": {
+                  "field": "tool_positions",
+                  "in": [
+                    1,
+                    2
+                  ]
+                }
+              }
             },
             "groove2_dia": {
               "type": "number",
@@ -1044,13 +1081,32 @@
               "description": "In mm, measured off the bit. 0 when there is no such router.",
               "default": 0,
               "minimum": 0,
-              "maximum": 50
+              "maximum": 50,
+              "x-solidcraft-visible-when": {
+                "not": {
+                  "field": "tool_positions",
+                  "in": [
+                    1,
+                    2
+                  ]
+                }
+              }
+            },
+            "has_vbit": {
+              "type": "boolean",
+              "title": "V-bit",
+              "description": "For mitred ends, V-carving and fine engraving. No V-bit? Untick. Unticked, its boxes are put away: what was in them is kept, and no V-bit is used.",
+              "default": true
             },
             "v_tool": {
               "type": "string",
               "title": "V tool",
               "description": "The V-bit's name in the machine's tool table, for mitred ends (the toe kick skin), V-carving, and engraving fine shallow numbers and lines no flat tool gets into. Empty writes no V cuts: mitred ends are routed square and listed, and a Biesse job with faces to V-carve stops.",
-              "default": ""
+              "default": "",
+              "x-solidcraft-visible-when": {
+                "field": "has_vbit",
+                "eq": true
+              }
             },
             "v_angle": {
               "type": "number",
@@ -1058,7 +1114,11 @@
               "description": "The V-bit's included angle in degrees: 90 cuts a 45 degree mitre. Sign bits are often 60 or 90.",
               "default": 90,
               "minimum": 10,
-              "maximum": 170
+              "maximum": 170,
+              "x-solidcraft-visible-when": {
+                "field": "has_vbit",
+                "eq": true
+              }
             },
             "v_extra": {
               "type": "number",
@@ -1066,7 +1126,11 @@
               "description": "How far the V-bit's tip goes below the board, in mm, so the mitre is cut clean through. The line moves out to match.",
               "default": 0.3,
               "minimum": 0,
-              "maximum": 3
+              "maximum": 3,
+              "x-solidcraft-visible-when": {
+                "field": "has_vbit",
+                "eq": true
+              }
             },
             "v_dia": {
               "type": "number",
@@ -1074,7 +1138,11 @@
               "description": "In mm. With the angle, how deep a V-carve can go: wider lettering than the bit reaches gets a flat floor.",
               "default": 12.7,
               "minimum": 1,
-              "maximum": 100
+              "maximum": 100,
+              "x-solidcraft-visible-when": {
+                "field": "has_vbit",
+                "eq": true
+              }
             },
             "carve_depth": {
               "type": "number",
@@ -1082,7 +1150,11 @@
               "description": "The deepest a V-carve goes, in mm. Where lettering is wide enough to go deeper, the floor is flat: the router clears what it fits into and the V-bit does the rest. 0: as deep as the bit reaches, never closer than 1 mm to the bottom face.",
               "default": 0,
               "minimum": 0,
-              "maximum": 50
+              "maximum": 50,
+              "x-solidcraft-visible-when": {
+                "field": "has_vbit",
+                "eq": true
+              }
             },
             "carve_feed": {
               "type": "number",
@@ -1090,7 +1162,11 @@
               "description": "Cutting feed of the V-bit in mm/min, for G-code and ISO lines. A Biesse ROUT cuts at the tool's own feed.",
               "default": 2500,
               "minimum": 1,
-              "maximum": 50000
+              "maximum": 50000,
+              "x-solidcraft-visible-when": {
+                "field": "has_vbit",
+                "eq": true
+              }
             },
             "carve_motion": {
               "type": "string",
@@ -1100,7 +1176,11 @@
                 "native",
                 "iso"
               ],
-              "default": "native"
+              "default": "native",
+              "x-solidcraft-visible-when": {
+                "field": "has_vbit",
+                "eq": true
+              }
             },
             "bore_map": {
               "type": "string",
@@ -1474,12 +1554,21 @@
               "description": "Only for a third groove router or more (scripts may list every one here). NAME:DIA in mm, comma separated, for example GR4:4,GR3:3.",
               "default": "",
               "x-solidcraft-section": "More groove routers",
-              "x-solidcraft-section-open": false
+              "x-solidcraft-section-open": false,
+              "x-solidcraft-visible-when": {
+                "not": {
+                  "field": "tool_positions",
+                  "in": [
+                    1,
+                    2
+                  ]
+                }
+              }
             },
             "limit_depth": {
               "type": "string",
               "title": "Deepest cut per tool",
-              "description": "The most each tool can cut down, in mm: its cutting length, not its overall length. As router=26, drill=30, groove6.35=20, vbit=12, saw=90, foldsaw=90, foldhead=30. A tool left out is reported as NOT CHECKED.",
+              "description": "The most each tool can cut down, in mm: its cutting length, not its overall length. The main router has its own box, Router cutting length, up with its name. As drill=30, groove6.35=20, vbit=12, saw=90, foldsaw=90, foldhead=30. A tool left out is reported as NOT CHECKED.",
               "default": "",
               "x-solidcraft-section": "Safety limits"
             },
@@ -1487,8 +1576,7 @@
               "type": "string",
               "title": "Maximum rpm per tool",
               "description": "Off the tool or blade, as router=18000, saw=4500. Only a speed the program itself sets can be checked; other speeds come from the machine and are reported as NOT CHECKED.",
-              "default": "",
-              "x-solidcraft-section": "Safety limits"
+              "default": ""
             },
             "limit_x": {
               "type": "number",
@@ -1496,8 +1584,7 @@
               "description": "How far the tool's centre can go from the sheet's zero along X, in mm, as the program counts X. 0: not checked.",
               "default": 0,
               "minimum": 0,
-              "maximum": 20000,
-              "x-solidcraft-section": "Safety limits"
+              "maximum": 20000
             },
             "limit_x_back": {
               "type": "number",
@@ -1505,8 +1592,7 @@
               "description": "How far it can go the other side of X0, in mm. Used with Travel along X.",
               "default": 0,
               "minimum": 0,
-              "maximum": 2000,
-              "x-solidcraft-section": "Safety limits"
+              "maximum": 2000
             },
             "limit_y": {
               "type": "number",
@@ -1514,8 +1600,7 @@
               "description": "How far the tool's centre can go from the sheet's zero along Y, in mm. 0: not checked.",
               "default": 0,
               "minimum": 0,
-              "maximum": 20000,
-              "x-solidcraft-section": "Safety limits"
+              "maximum": 20000
             },
             "limit_y_back": {
               "type": "number",
@@ -1523,8 +1608,7 @@
               "description": "How far it can go the other side of Y0, in mm. Used with Travel along Y.",
               "default": 0,
               "minimum": 0,
-              "maximum": 2000,
-              "x-solidcraft-section": "Safety limits"
+              "maximum": 2000
             },
             "limit_z": {
               "type": "number",
@@ -1532,8 +1616,7 @@
               "description": "The highest the tool tip may be sent, in mm above the spoilboard, with the longest tool in. 0: not checked.",
               "default": 0,
               "minimum": 0,
-              "maximum": 3000,
-              "x-solidcraft-section": "Safety limits"
+              "maximum": 3000
             },
             "limit_below": {
               "type": "number",
@@ -1541,8 +1624,7 @@
               "description": "No cut may go farther than this below the bottom of the board, in mm. 0: not checked.",
               "default": 0,
               "minimum": 0,
-              "maximum": 50,
-              "x-solidcraft-section": "Safety limits"
+              "maximum": 50
             },
             "save_tooling": {
               "type": "boolean",
@@ -1791,6 +1873,38 @@
               "x-solidcraft-visible-when": {
                 "field": "cut_by",
                 "eq": "router"
+              }
+            },
+            "use_offcuts": {
+              "type": "boolean",
+              "title": "Use offcuts",
+              "description": "Fill the leftover pieces listed in the offcut file before opening new sheets (router nesting only). Each takes parts of its own material and thickness and gets its own program, nest sheet and labels. Needs read access to the output folder (Preferences > Plugins).",
+              "default": false,
+              "x-solidcraft-visible-when": {
+                "field": "cut_by",
+                "eq": "router"
+              }
+            },
+            "offcut_file": {
+              "type": "string",
+              "title": "Offcut list",
+              "description": "A CSV in the output folder, first line id,length,width,thickness,material (qty if wanted). Length runs along the grain and is loaded along X. Bare sizes are in the Units set in Machine setup; mm or in may follow a number.",
+              "default": "offcuts.csv",
+              "x-solidcraft-visible-when": {
+                "field": "use_offcuts",
+                "eq": true
+              }
+            },
+            "offcut_margin": {
+              "type": "number",
+              "title": "Offcut edge trim",
+              "description": "Kept clear at every edge of an offcut, in mm, since its edges are not clean. The Edge trim is used when it is larger.",
+              "default": 12.7,
+              "minimum": 0,
+              "maximum": 200,
+              "x-solidcraft-visible-when": {
+                "field": "use_offcuts",
+                "eq": true
               }
             },
             "kerf": {

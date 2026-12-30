@@ -12,6 +12,7 @@ mod kerf;
 mod mesh;
 mod model;
 mod nest;
+mod offcut;
 mod review;
 mod slablabs;
 mod slots;
@@ -871,6 +872,18 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     // slots are checked against, and relieved for, the router that cuts them
     let mut params = params.clone();
     params["router_dia"] = json!(tools.router_dia);
+    // the offcuts on the rack, only when asked: a read the folder does not allow ends the run
+    if let Some(o) = params.as_object_mut() {
+        o.remove("offcuts_list");
+    }
+    if params["use_offcuts"].as_bool().unwrap_or(false) && params["layout"].as_str().unwrap_or("sheets") == "sheets" {
+        let file = params["offcut_file"].as_str().map(str::trim).filter(|f| !f.is_empty()).unwrap_or(offcut::FILE).to_string();
+        let bytes = read(&file)?.ok_or_else(|| {
+            format!("{file} was not read: put it in the output folder, and allow the plugin to read that folder")
+        })?;
+        let list = offcut::parse(&bytes, &file, params["units"] != "mm")?;
+        params["offcuts_list"] = list.iter().map(offcut::Offcut::to_json).collect();
+    }
     let params = &params;
     // the cut paths drawn as solids: the sheets' programs are then made with each kind of cut
     // named, kept for the picture, and written to the machine's files without the names
@@ -891,6 +904,7 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
         programs: Vec::new(),
         kept: 0,
         parts: Vec::new(),
+        stock: [0.0, 0.0],
     };
     // the job's name, put on the front of every file
     let job = params["job"].as_str().unwrap_or("").trim();
@@ -984,6 +998,13 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
             Some(n) => format!("{message}. {n} safety check{} NOT DONE (see report.txt)", if n == 1 { "" } else { "s" }),
             None => format!("{message}. Safety checks NOT DONE (see report.txt)"),
         };
+    }
+    // more tools than the machine holds: a warning, said up front
+    let short = written.iter().filter(|f| f.0.ends_with("report.txt")).find_map(|f| {
+        String::from_utf8_lossy(&f.1).lines().find(|l| l.starts_with(safety::SHORT)).map(String::from)
+    });
+    if let Some(line) = short {
+        message = format!("{line}. {message}");
     }
     if params[setup::FROM].is_string() {
         message = format!("{message}. {} from the machine setup", setup::router_line(&tools));
@@ -1911,6 +1932,22 @@ mod tests {
         }
     }
 
+    /// SolidCraft starts a new dropdown at every field that names a section, so only the first
+    /// field of each group may name it.
+    #[test]
+    fn each_form_section_is_named_once() {
+        let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+        for entry in manifest["runtime"]["entries"].as_array().unwrap() {
+            let mut seen = Vec::new();
+            for (key, field) in entry["input_schema"]["properties"].as_object().into_iter().flatten() {
+                if let Some(title) = field["x-solidcraft-section"].as_str().filter(|t| !t.is_empty()) {
+                    assert!(!seen.contains(&title), "{}: {key} opens `{title}` again", entry["name"]);
+                    seen.push(title);
+                }
+            }
+        }
+    }
+
     #[test]
     fn no_setup_writes_nothing_unless_no_programs_are_made() {
         let e = setup_job(None, &json!({"post": "gcode"}), false).unwrap_err();
@@ -1997,6 +2034,91 @@ mod tests {
         let (saved, _) = setup::save(&json!({"groove_tools": "T9:9"}), Some(&saved), &mut none, &mut nowhere).unwrap();
         let t = tooling::Tooling::from_options(&Value::Object(setup::saved_values(Some(&saved)))).unwrap();
         assert_eq!(t.groove_tools, vec![("T9".to_string(), 9.0)]);
+    }
+
+    #[test]
+    fn a_job_needing_more_tools_than_the_machine_holds_is_warned_not_refused() {
+        {
+            // this board takes one bit in G-code: a one spindle router has room for it
+            let mut saved = machine();
+            saved["tool_positions"] = json!(1);
+            let (out, files) = setup_job(Some(&saved), &json!({"post": "gcode", "review": "critical_only"}), false).unwrap();
+            assert!(!out["message"].as_str().unwrap().contains("TOOLS:"), "{out}");
+            assert!(files.iter().any(|f| f.0 == "report.txt" && f.1.contains("Tool positions: 1 of 1 used: R11 Ø11.2 mm router")), "{files:?}");
+        }
+        for (post, what) in [("biesse-cix", "R11 (Ø11.2)")] {
+            let job = json!({"post": post, "review": "critical_only"});
+            let run = |positions: u64| {
+                let mut saved = machine();
+                saved["tool_positions"] = json!(positions);
+                let (out, files) = setup_job(Some(&saved), &job, false).unwrap();
+                let report = files.iter().find(|f| f.0 == "report.txt").unwrap().1.clone();
+                let programs: Vec<_> = files.into_iter().filter(|f| f.0 != "report.txt").collect();
+                (out["message"].as_str().unwrap().to_string(), report, programs)
+            };
+            let (unchecked, plain, programs) = run(0);
+            assert!(!unchecked.contains("TOOLS:") && !plain.contains("Tool positions"), "{plain}");
+            let (short, report, same) = run(1);
+            assert!(short.starts_with("TOOLS: this job wants ") && short.contains(what), "{post} {short}");
+            assert!(report.contains("and your machine holds 1"), "{report}");
+            assert_eq!(programs, same, "{post}: the warning changes no machine file");
+            let (fine, report, _) = run(40);
+            assert!(!fine.contains("TOOLS:") && report.contains(" of 40 used"), "{report}");
+        }
+    }
+
+    #[test]
+    fn what_the_form_puts_away_is_kept_and_not_used() {
+        let tools = |v: Value| tooling::Tooling::from_options(&v).unwrap();
+        let base = json!({"v_tool": "V90", "groove1_tool": "A", "groove1_dia": 6, "groove2_tool": "B", "groove2_dia": 4, "groove_tools": "C:3"});
+        let with = |k: &str, v: Value| {
+            let mut s = base.clone();
+            s[k] = v;
+            tools(s)
+        };
+        assert_eq!(tools(base.clone()).v_tool, "V90");
+        assert_eq!(with("has_vbit", json!(false)).v_tool, "");
+        assert_eq!(with("has_vbit", json!(true)).v_tool, "V90");
+        for (positions, used) in [(0, 3), (1, 0), (2, 1), (3, 3), (14, 3)] {
+            assert_eq!(with("tool_positions", json!(positions)).groove_tools.len(), used, "{positions}");
+        }
+        // a setup from before the tick shows it ticked, and one that unticks it keeps the name
+        let mut none = |_: &str| Ok(None);
+        let mut nowhere = |_: &str, _: &[u8]| -> Result<(), String> { Ok(()) };
+        assert_eq!(setup::hook(Some(r#"{"v_tool": "V90"}"#))["has_vbit"], json!({"default": true}));
+        let (saved, _) = setup::save(&json!({"router_dia": 11.2, "v_tool": "V90"}), None, &mut none, &mut nowhere).unwrap();
+        let (saved, out) = setup::save(&json!({"has_vbit": false, "tool_positions": 1, "groove1_tool": "A", "groove1_dia": 6}), Some(&saved), &mut none, &mut nowhere).unwrap();
+        assert!(out["message"].as_str().unwrap().contains("saved but not used: A."), "{out}");
+        assert_eq!(setup::saved_values(Some(&saved))["v_tool"], "V90");
+        // carving with no V-bit says so before anything is made
+        let e = setup_job(Some(&serde_json::from_str(&saved).unwrap()), &json!({"post": "gcode", "carve_faces": [{"body": "Side"}]}), false).unwrap_err();
+        assert!(e.contains("V-bit is not ticked"), "{e}");
+    }
+
+    #[test]
+    fn the_routers_cutting_length_is_one_number_wherever_it_was_typed() {
+        let mut none = |_: &str| Ok(None);
+        let mut nowhere = |_: &str, _: &[u8]| -> Result<(), String> { Ok(()) };
+        // a setup from before the box: the list's router= moves into it
+        let old = json!({"router_dia": 11.2, "limit_depth": "router=26, saw=90"}).to_string();
+        let shown = setup::hook(Some(&old));
+        assert_eq!((&shown["router_cut_length"]["default"], &shown["limit_depth"]["default"]), (&json!(26.0), &json!("saw=90")));
+        // two different lengths are refused, the same one twice is not
+        let form = |list: &str| json!({"router_cut_length": 26, "limit_depth": list});
+        let e = setup::save(&form("router=30"), Some(&old), &mut none, &mut nowhere);
+        assert!(e.unwrap_err().contains("says 26 mm and Deepest cut per tool says router=30"));
+        setup::save(&form("router=26"), Some(&old), &mut none, &mut nowhere).unwrap();
+        // a script that knows only the list still changes it
+        let (saved, _) = setup::save(&form("saw=90"), Some(&old), &mut none, &mut nowhere).unwrap();
+        let (saved, _) = setup::save(&json!({"limit_depth": "router=40"}), Some(&saved), &mut none, &mut nowhere).unwrap();
+        assert_eq!(setup::hook(Some(&saved))["router_cut_length"]["default"], 40.0);
+        // and it stops a job that cuts deeper, as the list did
+        for saved in [json!({"router_cut_length": 10}), json!({"limit_depth": "router=10"})] {
+            let mut all = machine();
+            all.as_object_mut().unwrap().extend(saved.as_object().unwrap().clone());
+            let e = setup_job(Some(&all), &json!({"post": "gcode", "review": "critical_only"}), false).unwrap_err();
+            assert!(e.contains("10 mm"), "{e}");
+        }
     }
 
     #[test]
@@ -2088,6 +2210,76 @@ mod tests {
 
     fn report_of(wrote: &[(String, String)]) -> &str {
         &wrote.iter().find(|(n, _)| n == "report.txt").expect("report.txt written").1
+    }
+
+    /// Two 600 x 300 MDF 18 boards written with `list` as offcuts.csv.
+    fn offcut_run(mut form: Value, list: &str) -> (Result<Value, String>, Vec<(String, String)>) {
+        form["use_offcuts"] = json!(true);
+        cix_run_with(form, offcut::FILE, Some(list.as_bytes().to_vec()))
+    }
+
+    const HEAD: &str = "id,length,width,thickness,material\n";
+
+    #[test]
+    fn a_part_goes_on_an_offcut_of_its_own_material_with_its_own_program() {
+        let list = format!("{HEAD}A,700mm,350mm,18mm,MDF\nB,900mm,900mm,12mm,MDF\nC,900mm,900mm,18mm,Ply\n");
+        let (out, wrote) = offcut_run(json!({"units": "mm"}), &list);
+        out.unwrap();
+        let cix: Vec<&(String, String)> = wrote.iter().filter(|f| f.0.ends_with(".cix")).collect();
+        let names: Vec<&str> = cix.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(names, ["Offcut01_A_MDF_18.cix", "Sheet02_MDF_18.cix"]);
+        assert!(cix[0].1.contains("LPX=700") && cix[0].1.contains("LPY=350"), "{}", cix[0].1);
+        assert!(cix[1].1.contains("LPX=2438.4"), "the other part is on a full sheet");
+        let report = report_of(&wrote);
+        assert!(report.contains("OFFCUT A, 700 x 350 mm: load the piece marked A, its 700 mm side along X"), "{report}");
+        assert!(report.contains("used: A.") && report.contains("not used: B (12 MDF): no part in this job"), "{report}");
+        assert!(report.contains("not used: C (18 Ply)") && report.contains("to copy into the list (mm): 18 MDF"), "{report}");
+        assert!(file(&wrote, "nest_sheets.html").contains("<b>OFFCUT A</b>"));
+        let labels = file(&wrote, "labels.html");
+        assert!(labels.contains("OFFCUT A #1") && labels.contains("S2 #1"), "{labels}");
+    }
+
+    #[test]
+    fn offcuts_keep_their_trim_and_the_grain() {
+        // 600 x 300 needs 625.4 x 325.4 with the offcut's 12.7 trim, though the sheet's trim is 10
+        let (out, wrote) = offcut_run(json!({}), &format!("{HEAD}A,625mm,400mm,18mm,MDF\n"));
+        out.unwrap();
+        assert!(report_of(&wrote).contains("none used"), "{}", report_of(&wrote));
+        // the trim asked for
+        let (out, wrote) = offcut_run(json!({"offcut_margin": 10.0}), &format!("{HEAD}A,625mm,400mm,18mm,MDF\n"));
+        out.unwrap();
+        assert!(wrote.iter().any(|f| f.0.starts_with("Offcut01_A")));
+        // both on one piece, and no new sheet at all
+        let (out, wrote) = offcut_run(json!({}), &format!("{HEAD}A,700mm,700mm,18mm,MDF\n"));
+        out.unwrap();
+        let cix: Vec<&str> = wrote.iter().map(|f| f.0.as_str()).filter(|n| n.ends_with(".cix")).collect();
+        assert_eq!(cix, ["Offcut01_A_MDF_18.cix"]);
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_trusted_stops_the_files() {
+        let (out, wrote) = offcut_run(json!({}), &format!("{HEAD}A,wide,700,18,MDF\n"));
+        assert!(out.unwrap_err().contains("line 2"));
+        assert!(wrote.is_empty());
+        let (out, wrote) = cix_run_with(json!({"use_offcuts": true}), "other.csv", None);
+        assert!(out.unwrap_err().contains("offcuts.csv was not read"));
+        assert!(wrote.is_empty());
+        let (out, _) = offcut_run(json!({"cut_by": "saw"}), &format!("{HEAD}A,48,48,18mm,MDF\n"));
+        assert!(out.unwrap_err().contains("router only"));
+        // unticked, the file is never read
+        let mut run = board_with_face([0.0, 0.0, 1.0]);
+        let mut never = |_: &str| -> Result<Option<Vec<u8>>, String> { panic!("read without use_offcuts") };
+        write_cix(&json!({"post": "gcode", "router_dia": 6.35}), &mut run, &mut never, &mut |_, _| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn offcuts_reach_every_post() {
+        for post in ["gcode", "dxf", "none"] {
+            let (out, wrote) = offcut_run(json!({"post": post, "router_dia": 6.35}), &format!("{HEAD}A,30,30,18mm,MDF\n"));
+            out.unwrap();
+            assert!(report_of(&wrote).contains("load the piece marked A"), "{post}");
+            assert_eq!(wrote.iter().any(|f| f.0.starts_with("Offcut01_A_MDF_18.")), post != "none", "{post}");
+        }
     }
 
     #[test]
@@ -2605,7 +2797,7 @@ mod carve_e2e {
         let none = tooling::Tooling { v_tool: String::new(), ..tools };
         for notes in [gcode::panel_nc(panel, &none, &nc).unwrap().1, cix::panel_cix(panel, &none).1] {
             assert!(notes.iter().any(|n| n.starts_with("NOT CUT") && (n.contains("0.6 wide") || n.contains("0.6000 wide"))), "{notes:?}");
-            assert!(notes.iter().any(|n| n.contains("name the V-bit in V tool")), "{notes:?}");
+            assert!(notes.iter().any(|n| n.contains("tick V-bit in Machine setup and name it")), "{notes:?}");
         }
     }
 }

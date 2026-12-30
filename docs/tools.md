@@ -10,6 +10,14 @@ Measure the bit that is in the machine with calipers, and type that number. Don'
 
 Type the number as measured, decimals and all. After saving, read the message: it names the router's size (`Router: Ø11.2 mm`) and lists anything that changed since the last save.
 
+## The V-bit
+
+**V-bit** starts ticked, with the name, angle, size and V-carving boxes under it. No V-bit? Untick it: the boxes are put away, what was in them is kept, but nothing is V-cut: mitred ends are routed square, and a job with faces to V-carve stops and tells you why.
+
+## Router cutting length
+
+Type the length of the router's cutting edge in **Router cutting length**, beside its name. A job that would cut deeper writes no files (see [Safety checks](safety.md)). This is not the tool's overall length: that lives on the machine, in its tool table, or comes from setting Z0.
+
 ## Tool names
 
 - **Biesse:** the machine picks a tool by its name, so type each name exactly as the machine's own tool table (in bSolid) spells it.
@@ -21,7 +29,7 @@ Which names can stay empty:
 |---|---|
 | Router tool | No name is written. Fine for G-code. For Biesse, type it. |
 | Groove router 1 and 2 | No such router. A groove router needs both a name and a size. |
-| V tool | No V cuts: mitred ends are cut square, and nothing is V-carved. |
+| V tool | For Biesse, no V cuts: type the name. Fine for G-code. |
 | Saw blade | No sawing: every groove is routed. |
 
 ## The groove routers
@@ -52,6 +60,14 @@ An 18 mm dado is cut with `D12COMP` in two passes side by side. A 6 mm groove is
 | Groove router 1: name, diameter | `eighth`, 3.175 |
 
 Parts are cut out with the 1/4 in bit. A 1/8 in back fits in a case back groove cut with the 1/8 in bit. When a job needs both bits, choose **G-code bit changes** too, so the second bit is never run with the first one's height (see [G-code](gcode.md)).
+
+## Tool positions
+
+**Tool positions** is how many tools your machine can hold: 1 for a single spindle, or the number of places in your tool changer. Leave it at 0 and nothing is checked.
+
+The count also tidies the form. At 1 the groove router boxes are put away, and at 2 the second one. What you had typed in them is kept, but not used. If you have one spindle and still want a groove bit for case backs, which you change by hand, set the count to 2 or leave it at 0.
+
+When a job needs more tools than that, the files are still written, and the message and `report.txt` open with `TOOLS:` and the list, so you know what to load or swap. On G-code every bit counts, drills too. On Biesse the drill block is not counted, but a saw blade and a folding head are, even if yours live outside the changer. DXF files name no tools, so they are not counted.
 
 ## A groove narrower than every bit
 

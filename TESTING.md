@@ -1,6 +1,6 @@
 # Testing
 
-What has been cut, what has only been simulated, and what hasn't been tried. As of 29 December 2026, version 0.15.1.
+What has been cut, what has only been simulated, and what hasn't been tried. As of 30 December 2026, version 0.17.0.
 
 The automated tests check the files Cutwork writes. They don't prove a machine cuts them right.
 If something isn't listed as cut, treat it as never cut: simulate it, air-cut it, then try scrap.
@@ -19,6 +19,7 @@ If something isn't listed as cut, treat it as never cut: simulate it, air-cut it
 | Installing and running | 0.14.1, app window | Not cut. |
 | Writing CIX and G-code files | 0.15.1, SolidCraft's command line | The files were read back. None was simulated or cut. |
 | The safety checks, passing and refusing test boards | 0.15.1, SolidCraft's command line | Not compared with a real machine's travel or tool data, or with a real job. |
+| **Tool positions**, the **V-bit** tick and the warning about too many tools | 0.17.0, SolidCraft's command line | Boxes showing and hiding was not seen in the app window. |
 
 ## Simulated or tried in other software, not cut
 
@@ -51,6 +52,7 @@ Nothing below has been cut. None of the Biesse items has been recorded as simula
 - G-code pecked drilling, tabs, onion skin and each bit change method on a real controller
 - The CamCraft tool library on a machine
 - Printed nest sheets and labels on a real job
+- Cutting from an offcut: loading it, holding it on the table and the 12.7 mm edge trim. Offcut jobs have only been run in SolidCraft's command line.
 
 **Parts from other plugins**
 - A sign with raised letters made by Sign Maker

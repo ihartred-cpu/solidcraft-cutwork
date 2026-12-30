@@ -674,6 +674,8 @@ pub struct Wanted {
     pub kept: usize,
     /// The names of the parts on every sheet, to stand the picture clear of the model.
     pub parts: Vec<String>,
+    /// The largest sheet of the job, length and width: offcuts are smaller than the rest.
+    pub stock: [f64; 2],
 }
 
 const NO_PROGRAM: &str = "no program";
@@ -765,7 +767,8 @@ pub fn show(wanted: &Wanted, params: &Value, run: Run) -> Result<Picture, String
             };
             // in the row Nest in model draws this sheet in, to the right of it
             let [length, width, _] = cuts.stock;
-            let at = [lo_x + length + gap, lo_y - gap - width - sheet.saturating_sub(1) as f64 * (width + gap)];
+            let [widest, pitch] = [length.max(wanted.stock[0]), width.max(wanted.stock[1])];
+            let at = [lo_x + widest + gap, lo_y - gap - width - sheet.saturating_sub(1) as f64 * (pitch + gap)];
             let (files, drew) = solids(&cuts, *sheet, at);
             if meshes.len() + files.len() > FILES_MOST {
                 return Err(TOO_MUCH);
@@ -1004,7 +1007,7 @@ mod tests {
 
     /// Draws the same program for each of `sheets`, with `wanted` as Sheet to show.
     fn picture(wanted: u64, sheets: &[u64], nc: &str) -> Picture {
-        let mut w = Wanted { sheet: wanted, post: "gcode", tools: tools(), programs: Vec::new(), kept: 0, parts: vec!["Side".into()] };
+        let mut w = Wanted { sheet: wanted, post: "gcode", tools: tools(), programs: Vec::new(), kept: 0, parts: vec!["Side".into()], stock: [0.0, 0.0] };
         for &k in sheets {
             w.take(k, Some(nc));
         }

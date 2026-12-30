@@ -137,8 +137,8 @@ fn not_cut(out: &Value, layout: &str, saw: bool, panels: &[Value], post: &dyn Po
         }
     };
     if layout == "sheets" && !saw {
-        let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
         for sheet in out["sheets"].as_array().into_iter().flatten() {
+            let size = crate::nest::size_of(out, sheet);
             let program = post.sheet(sheet, size, panels, tools)?;
             add(program.1.clone());
             made.push_back(program);
@@ -197,6 +197,12 @@ pub fn files(
     let review = crate::review::with(review, cannot);
     crate::review::gate(&review, options)?;
     if let Some(wanted) = wanted.as_deref_mut() {
+        // the rows are spaced for the largest sheet, so an offcut's picture never lies on another
+        for sheet in out["sheets"].as_array().into_iter().flatten() {
+            let size = crate::nest::size_of(&out, sheet);
+            let job = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
+            wanted.stock = [0, 1].map(|k| wanted.stock[k].max(size[k]).max(job[k]));
+        }
         wanted.parts = panels
             .iter()
             .flat_map(|p| match p["members"].as_array() {
@@ -285,14 +291,16 @@ pub fn files(
         }
     };
     if layout == "sheets" {
-        let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
         let mut by_hand: Vec<Option<String>> = Vec::new();
         let mut times: Vec<Option<(f64, String)>> = Vec::new();
         for sheet in out["sheets"].as_array().into_iter().flatten() {
             let material = sheet["material"].as_str().unwrap_or("");
-            let lead = if saw.is_some() { "Saw" } else { "Sheet" };
+            let size = crate::nest::size_of(&out, sheet);
+            let offcut = sheet["offcut"]["id"].as_str();
+            let lead = if saw.is_some() { "Saw" } else if offcut.is_some() { "Offcut" } else { "Sheet" };
+            let mark = offcut.map(|id| format!("{id}_")).unwrap_or_default();
             let stem = unique(
-                file_stem(&format!("{lead}{:02}_{}_{}", sheet["index"].as_u64().unwrap_or(0), material, num_short(sheet["thickness"].as_f64().unwrap_or(0.0)))),
+                file_stem(&format!("{lead}{:02}_{mark}{}_{}", sheet["index"].as_u64().unwrap_or(0), material, num_short(sheet["thickness"].as_f64().unwrap_or(0.0)))),
                 &mut taken,
             );
             let names: Vec<&str> = sheet["parts"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str()).collect();
@@ -311,7 +319,7 @@ pub fn files(
                         }
                         _ => named(&stem),
                     };
-                    labels.push(crate::paper::Label { panel: name.to_string(), program, number: k + 1, sheet: sheet["index"].as_u64().unwrap_or(0) });
+                    labels.push(crate::paper::Label { panel: name.to_string(), program, number: k + 1, sheet: sheet["index"].as_u64().unwrap_or(0), offcut: None });
                 }
                 programs.push(named(&stem));
                 continue;
@@ -331,11 +339,19 @@ pub fn files(
                     program: if uncut.contains(name) { NOT_CUT_OUT.to_string() } else { named(&stem) },
                     number: k + 1,
                     sheet: sheet["index"].as_u64().unwrap_or(0),
+                    offcut: offcut.map(String::from),
                 });
             }
             programs.push(if written { named(&stem) } else { NO_PROGRAM.to_string() });
             let head = if written { file_name(&named(&stem)) } else { format!("{NO_PROGRAM} for {} (nothing on it can be cut)", named(&stem)) };
             let _ = writeln!(report, "{head}  {} parts: {}", names.len(), names.join(", "));
+            if let Some(id) = offcut {
+                let _ = writeln!(
+                    report,
+                    "    OFFCUT {id}, {} x {} mm: load the piece marked {id}, its {} mm side along X",
+                    num_short(size[0]), num_short(size[1]), num_short(size[0])
+                );
+            }
             if !uncut.is_empty() {
                 let _ = writeln!(report, "    {} of {} parts are {NOT_CUT_OUT}: {}", uncut.len(), names.len(), uncut.join(", "));
             }
@@ -385,10 +401,31 @@ pub fn files(
             files.push(("saw_cuts.csv".into(), crate::paper::saw_cuts_csv(&out, &programs).into_bytes()));
             files.push(("saw_parts.csv".into(), crate::paper::saw_parts_csv(&out, &programs, &panels, &paper_opts).into_bytes()));
         }
+        if out["offcuts"].is_object() {
+            let list = |v: &Value| v.as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+            let used = list(&out["offcuts"]["used"]);
+            let margin = options["offcut_margin"].as_f64().unwrap_or(crate::offcut::MARGIN).max(out["sheet"]["margin"].as_f64().unwrap_or(0.0));
+            let _ = writeln!(report, "\nOffcuts ({} mm kept clear at every edge):", num_short(margin));
+            if used.is_empty() {
+                let _ = writeln!(report, "  none used");
+            } else {
+                let _ = writeln!(report, "  used: {used}. Cross them off the list once they are cut; Cutwork does not change it.");
+            }
+            for u in out["offcuts"]["unused"].as_array().into_iter().flatten() {
+                let _ = writeln!(report, "  not used: {} ({} {}): {}", u["id"].as_str().unwrap_or("?"), num_short(u["thickness"].as_f64().unwrap_or(0.0)), u["material"].as_str().unwrap_or(""), u["why"].as_str().unwrap_or(""));
+            }
+            let stock: Vec<String> = out["offcuts"]["job_stock"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| format!("{} {}", num_short(s["thickness"].as_f64().unwrap_or(0.0)), s["material"].as_str().unwrap_or("(no material)")))
+                .collect();
+            let _ = writeln!(report, "  this job's materials, to copy into the list (mm): {}", stock.join("; "));
+        }
         for u in out["unplaced"].as_array().into_iter().flatten() {
             let _ = writeln!(report, "NOT NESTED  {}: {}", u["id"].as_str().unwrap_or("?"), u["reason"].as_str().unwrap_or(""));
             if let Some(id) = u["id"].as_str() {
-                labels.push(crate::paper::Label { panel: id.into(), program: "NOT NESTED".into(), number: 0, sheet: 0 });
+                labels.push(crate::paper::Label { panel: id.into(), program: "NOT NESTED".into(), number: 0, sheet: 0, offcut: None });
             }
         }
         if paperwork {
@@ -400,7 +437,7 @@ pub fn files(
         for panel in &panels {
             let name = panel["name"].as_str().unwrap_or("panel");
             let stem = unique(file_stem(name), &mut taken);
-            labels.push(crate::paper::Label { panel: name.into(), program: named(&stem), number: 0, sheet: 0 });
+            labels.push(crate::paper::Label { panel: name.into(), program: named(&stem), number: 0, sheet: 0, offcut: None });
             let (text, skipped) = post.panel(panel, tools)?;
             let _ = writeln!(report, "{}  {name}{}", listed(&stem, &text), if panel["flipped"] == true { "  (turned over)" } else { "" });
             note(&mut report, &skipped);
@@ -462,6 +499,8 @@ pub fn files(
         let by_hand: Vec<String> = saw.iter().map(|_| "the beam saw's cuts: they are a pattern, not a machine program".into()).collect();
         let checked = crate::safety::check(&programs, ext, tools, post.below(), &limits, &by_hand)?;
         report.insert_str(checks_at, &checked.report);
+        let positions = options["tool_positions"].as_u64().unwrap_or(0);
+        report.insert_str(checks_at, &crate::safety::positions_line(&programs, ext, positions));
     }
     files.push(("report.txt".into(), report.into_bytes()));
     Ok(files)

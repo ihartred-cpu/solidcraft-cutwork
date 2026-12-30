@@ -25,7 +25,8 @@ In **Machine setup**, under **Safety limits**. All in mm. Read them off your mac
 | **Room behind X0 / Y0** | The same, the other side of zero | How far past zero it can go. 0 means not at all |
 | **Highest above the spoilboard** | The program's heights | With the longest tool in |
 | **Deepest into the spoilboard** | How far below the board any cut goes | A little more than your through cuts |
-| **Deepest cut per tool** | Each tool's depth, such as `router=26, drill=30, saw=90` | The tool's cutting length, not its overall length |
+| **Router cutting length** (up beside the router's name) | The main router's, such as 26 | The length of the cutting edge, not of the whole tool |
+| **Deepest cut per tool** | Each other tool's depth, such as `drill=30, saw=90` | The tool's cutting length, not its overall length. `router=` still works here; if it and the box above differ, nothing is written |
 | **Maximum rpm per tool** | Speeds the program sets, such as `router=18000, foldhead=5000` | Off the tool or blade |
 
 The tools are `router`, `vbit`, `saw`, `foldsaw`, `foldhead`, `drill` and `groove`. Give one size with its diameter,

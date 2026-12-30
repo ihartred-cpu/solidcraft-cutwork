@@ -1166,7 +1166,7 @@ impl Plan {
             if !tools.v_tool.is_empty() {
                 return;
             }
-            let hint = "Fine shallow cuts (numbers, lines) can be engraved: name the V-bit in V tool".to_string();
+            let hint = "Fine shallow cuts (numbers, lines) can be engraved: tick V-bit in Machine setup and name it".to_string();
             if !self.skipped.contains(&hint) {
                 self.skipped.push(hint);
             }

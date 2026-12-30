@@ -753,7 +753,7 @@ impl Cuts<'_> {
                 continue;
             }
             if self.opts.v_tool.is_empty() {
-                self.skipped.push(format!("NOT V-CUT  {name}: mitre at {at}: no V tool named. End routed square"));
+                self.skipped.push(format!("NOT V-CUT  {name}: mitre at {at}: no V-bit named. End routed square"));
                 continue;
             }
             let half = self.opts.v_angle / 2.0;
@@ -973,7 +973,7 @@ impl Cuts<'_> {
                 continue;
             }
             if self.opts.v_tool.is_empty() {
-                self.skipped.push(format!("NOT CUT: {line}: no V tool is named"));
+                self.skipped.push(format!("NOT CUT: {line}: no V-bit is named (tick V-bit in Machine setup)"));
                 continue;
             }
             // the V closes only when it is as wide as the boards turn
@@ -1099,7 +1099,7 @@ impl Cuts<'_> {
                 if !self.opts.v_tool.is_empty() {
                     continue;
                 }
-                let hint = "Fine shallow cuts (numbers, lines) can be engraved: name the V-bit in V tool".to_string();
+                let hint = "Fine shallow cuts (numbers, lines) can be engraved: tick V-bit in Machine setup and name it".to_string();
                 if !self.skipped.contains(&hint) {
                     self.skipped.push(hint);
                 }
@@ -1319,7 +1319,7 @@ impl Cuts<'_> {
         }
         let name = panel["name"].as_str().unwrap_or("?");
         if self.opts.v_tool.is_empty() {
-            self.skipped.push(format!("NOT CUT  {name}: V-carving needs the V-bit's name in V tool"));
+            self.skipped.push(format!("NOT CUT  {name}: V-carving needs a V-bit: tick V-bit in Machine setup and name it"));
             return placed(runs);
         }
         let t = panel["thickness"].as_f64().unwrap_or(0.0);

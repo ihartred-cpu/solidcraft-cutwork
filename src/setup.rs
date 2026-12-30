@@ -65,6 +65,17 @@ const GROOVE_FIELDS: [&str; 4] = ["groove1_tool", "groove1_dia", "groove2_tool",
 /// `groove_tools` has the first two moved into their own fields.
 fn shown_values(saved: Option<&str>) -> Map<String, Value> {
     let mut values = saved_values(saved);
+    // a V-bit named before there was a tick for it is one the machine has
+    if !values.contains_key("has_vbit") && values.get("v_tool").and_then(Value::as_str).is_some_and(|t| !t.trim().is_empty()) {
+        values.insert("has_vbit".into(), json!(true));
+    }
+    // the router's cutting length typed in the list before it had a box
+    let boxed = values.get("router_cut_length").and_then(Value::as_f64).is_some_and(|v| v > 0.0);
+    let listed = values.get("limit_depth").and_then(Value::as_str).and_then(crate::safety::split_router);
+    if let (false, Some((length, rest))) = (boxed, listed) {
+        values.insert("router_cut_length".into(), json!(length));
+        values.insert("limit_depth".into(), json!(rest));
+    }
     if GROOVE_FIELDS.iter().any(|k| values.contains_key(*k)) {
         return values;
     }
@@ -108,6 +119,12 @@ pub fn save(params: &Value, saved: Option<&str>, read: tooling::Read, write: cra
             after.insert(k.clone(), v.clone());
         }
     }
+    // a script that gives a router length in the list alone means that one
+    if params.get("router_cut_length").is_none()
+        && params.get("limit_depth").and_then(Value::as_str).and_then(crate::safety::split_router).is_some()
+    {
+        after.remove("router_cut_length");
+    }
     drop_unsized(&mut after);
     let settings = Value::Object(after.clone());
     let text = |k: &str| settings[k].as_str().unwrap_or("").trim().to_string();
@@ -117,6 +134,7 @@ pub fn save(params: &Value, saved: Option<&str>, read: tooling::Read, write: cra
     // every setting a run would refuse is refused now
     let mut tools = Tooling::from_options(&settings)?;
     let opts = crate::gcode::Opts::from_options(&settings)?;
+    crate::safety::Limits::from_options(&settings)?;
     crate::safety::Limits::from_options(&settings)?;
     let mut notes = Vec::new();
     let mut sized = after.contains_key("router_dia");
@@ -181,6 +199,10 @@ pub fn save(params: &Value, saved: Option<&str>, read: tooling::Read, write: cra
     for n in &notes {
         message.push_str(&format!(" {n}."));
     }
+    let away = tooling::grooves_put_away(&settings);
+    if !away.is_empty() {
+        message.push_str(&format!(" Tool positions keeps these saved but not used: {}.", away.join(", ")));
+    }
     if !written.is_empty() {
         message.push_str(&format!(" Also wrote {} to the output folder.", written.join(", ")));
     }
@@ -228,6 +250,11 @@ pub fn write_machine_files(
         } else {
             "No machine setup yet, so the router's size is not known: run Cutwork > Machine setup once, then Write machine files again. If you keep a tooling.json, turn on Use tooling file there".into()
         });
+    }
+    let carving = settings["carve_faces"].as_array().is_some_and(|f| !f.is_empty())
+        || settings["carve_faces"].as_str().is_some_and(|f| !f.trim().is_empty());
+    if !none && carving && settings["has_vbit"] == false {
+        return Err("Faces to V-carve are picked, and V-bit is not ticked in Machine setup: tick it and name the bit, or clear Faces to V-carve".into());
     }
     crate::write_cix(&settings, run, read, write)
 }

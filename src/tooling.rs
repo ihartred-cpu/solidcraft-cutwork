@@ -271,7 +271,8 @@ fn form_grooves(options: &Value) -> Result<Vec<(String, f64)>, String> {
     let text = |k: &str| options[k].as_str().unwrap_or("").trim().to_string();
     let sized_later = !text("camtools_file").is_empty();
     let mut out: Vec<(String, f64)> = Vec::new();
-    for n in 1..=2 {
+    let shown = groove_boxes(options);
+    for n in 1..=shown.min(2) {
         let name = text(&format!("groove{n}_tool"));
         let dia = options[format!("groove{n}_dia").as_str()].as_f64().unwrap_or(0.0);
         if name.is_empty() {
@@ -288,12 +289,30 @@ fn form_grooves(options: &Value) -> Result<Vec<(String, f64)>, String> {
             ));
         }
     }
-    for tool in parse_groove_tools(&text("groove_tools"), sized_later)? {
+    let more = if shown > 2 { text("groove_tools") } else { String::new() };
+    for tool in parse_groove_tools(&more, sized_later)? {
         if !out.contains(&tool) {
             out.push(tool);
         }
     }
     Ok(out)
+}
+
+/// How many groove router boxes a machine holding `tool_positions` tools shows: none at 1, one at
+/// 2, and at 3 the two boxes and the list, as when the tools are not counted (0).
+fn groove_boxes(options: &Value) -> u64 {
+    match options["tool_positions"].as_u64() {
+        Some(n @ 1..=2) => n - 1,
+        _ => 3,
+    }
+}
+
+/// The groove routers saved but put away by the tool position count, for the report.
+pub(crate) fn grooves_put_away(options: &Value) -> Vec<String> {
+    let mut all = options.clone();
+    all["tool_positions"] = Value::Null;
+    let used = form_grooves(options).unwrap_or_default();
+    form_grooves(&all).unwrap_or_default().into_iter().filter(|t| !used.contains(t)).map(|t| t.0).collect()
 }
 
 /// The first two of a `groove_tools` list as the form's own name and diameter fields, and the
@@ -334,7 +353,8 @@ impl Tooling {
             router_tool: text("router_tool"),
             router_dia: options["router_dia"].as_f64().unwrap_or(12.7),
             groove_tools: form_grooves(options)?,
-            v_tool: text("v_tool"),
+            // unticked in Machine setup: the name is kept there, and no V-bit is used
+            v_tool: if options["has_vbit"] == false { String::new() } else { text("v_tool") },
             v_angle: options["v_angle"].as_f64().unwrap_or(90.0),
             v_extra: options["v_extra"].as_f64().unwrap_or(0.3).max(0.0),
             v_dia: options["v_dia"].as_f64().filter(|d| *d > 0.0).unwrap_or(12.7),

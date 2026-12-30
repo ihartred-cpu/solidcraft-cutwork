@@ -45,6 +45,9 @@ A script or agent sets it with `cutwork.setup` (settings it leaves out keep thei
 - `router_tool`, default empty: the main router's name in your machine's tool table (CIX `TNM`). Empty leaves it out.
 - `groove1_tool`, `groove1_dia`, `groove2_tool`, `groove2_dia`: two smaller routers for grooves, a name and a diameter each. A groove narrower than the main router and every groove router is left out and listed as `NOT CUT`. Plain G-code uses them only for case back grooves; everything else it cuts with the main router.
 - `groove_tools` (**More groove routers**), default empty: any others, as `NAME:DIA` (for example `T4:4,T3:3`), comma separated. A script that gives this alone gives every groove router.
+- `tool_positions` (**Tool positions**), default 0 (not checked): how many tools the machine holds. A job that needs more is written, with a warning listing its tools.
+- `has_vbit` (**V-bit**), default on: unticked, the V-bit settings are kept but not used. A setting the form has put away (V-bit unticked, or `tool_positions` 1 or 2) is ignored when a script sends it, so send `has_vbit` or `tool_positions` with it.
+- `router_cut_length` (**Router cutting length**), default 0: the router's cutting length, checked like `router=` in `limit_depth`.
 - `v_tool`, `v_angle` (90), `v_extra` (0.3): the V-bit for mitred ends, its included angle, and how far its tip goes below the board. Empty `v_tool` writes no V cuts.
 - `carve_faces` (**Faces to V-carve**, on the job forms), with `v_dia`, `carve_depth`, `carve_feed` and `carve_motion`: see [V-carving](v-carving.md).
 - `saw_tool`, `saw_kerf` (4), `saw_dia` (120): a saw blade for edge-to-edge grooves (Biesse CIX post only). Empty routes every groove.
@@ -132,6 +135,31 @@ It is an `edit` command only because SolidCraft does not let read-only commands 
 - **Notes** (bent parts left out because **Kerf bent parts** is off, cladding strips, a whole sheet used as it comes) are only reported.
 
 `review` (**Review**), default `acknowledge`; `critical_only` writes warnings into `report.txt` without stopping. `report.txt` opens with the review either way.
+
+## Offcuts
+
+Turn on **Use offcuts** (Write machine files, router nesting) and Cutwork fills your leftover pieces before it opens new
+sheets. List them in `offcuts.csv` in the output folder:
+
+```
+id,length,width,thickness,material,qty
+A,48,24 1/4,3/4,Birch plywood
+B,600mm,400mm,18mm,MDF,2
+```
+
+- **id** is the mark written on the piece. With `qty` the pieces are `B-1`, `B-2`.
+- **length** runs along the grain. Load it along X, from the same stops as a full sheet.
+- A bare size is in the **Units** set in Machine setup; `mm` or `in` may follow it, and fractions read as `24 1/4`.
+- **material** is the material's name in SolidCraft. `report.txt` lists the job's names and thicknesses to copy from.
+- **Offcut edge trim** (12.7 mm) is kept clear at every edge. The **Edge trim** is used when it is larger.
+
+A part goes only on an offcut of its own material and thickness. The smallest pieces are filled first. Each one used
+gets its own program (`Offcut01_A_...`), a nest sheet that says which piece to load, and labels marked `OFFCUT A #1`.
+Cutwork does not change the list: cross a piece off once it is cut. A line it cannot read stops the run.
+
+Check that the piece is at least as big as you listed it, lies flat and is held. A small piece may not hold on a vacuum
+table. The **Nest parts** previews do not read the list, so they show full sheets only, and with offcuts in use the rows
+**Show cut paths** draws no longer match the sheets **Nest in model** drew.
 
 ## Sheet sizing
 

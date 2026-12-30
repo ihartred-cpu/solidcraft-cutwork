@@ -10,6 +10,7 @@
 //! nesting, where a part may turn half way round and keep its grain). `to_sheet` maps a point of
 //! the part's laid-flat frame onto the sheet, for the CIX writer.
 
+use crate::offcut::Offcut;
 use serde_json::{json, Value};
 
 const EPS: f64 = 1e-6;
@@ -279,25 +280,83 @@ fn area_of(part: &Part, outline: &[[f64; 2]]) -> f64 {
     }
 }
 
+/// The parts of one material and thickness.
+struct Group {
+    material: Value,
+    thickness: f64,
+    parts: Vec<Part>,
+    outlines: Vec<Vec<[f64; 2]>>,
+    origins: Vec<(String, [f64; 2])>,
+}
+
+/// A part is shaped when its outline fills less of its box than a rectangle does.
+fn is_shaped(p: &Part, outline: &[[f64; 2]]) -> bool {
+    outline.len() >= 3 && area_of(p, outline) < 0.999 * p.length * p.width
+}
+
+fn shapes_of(parts: &[Part], outlines: &[Vec<[f64; 2]>]) -> Vec<crate::shape::ShapePart> {
+    parts
+        .iter()
+        .zip(outlines)
+        .map(|(p, o)| {
+            let outline = if o.len() >= 3 { o.clone() } else { vec![[0.0, 0.0], [p.length, 0.0], [p.length, p.width], [0.0, p.width]] };
+            crate::shape::ShapePart { id: p.id.clone(), outline, turn: p.turn }
+        })
+        .collect()
+}
+
+/// One sheet of `g` as `nest` gives it, `area` mm² of stock under its placements.
+fn sheet_json_of(g: &Group, placed: &[Placement], index: usize, area: f64) -> Value {
+    let used: f64 = placed
+        .iter()
+        .map(|p| {
+            let k = g.parts.iter().position(|q| q.id == p.id);
+            k.map_or(p.length * p.width, |k| area_of(&g.parts[k], &g.outlines[k]))
+        })
+        .sum();
+    let parts: Vec<Value> = placed
+        .iter()
+        .map(|p| {
+            let origin = g.origins.iter().find(|(id, _)| *id == p.id).map_or([0.0, 0.0], |o| o.1);
+            json!({"id": p.id, "x": round3(p.x), "y": round3(p.y), "rotation": p.rotation,
+                   "length": round3(p.length), "width": round3(p.width),
+                   "origin": origin.map(round3)})
+        })
+        .collect();
+    json!({
+        "index": index, "material": g.material, "thickness": g.thickness,
+        "used": round3(if area > 0.0 { used / area } else { 0.0 }), "parts": parts,
+    })
+}
+
 /// Nests `flatten`'s output: its panels grouped by material and thickness, each group on its own
 /// sheets. A group with a shaped part is nested both by boxes and by true shape (when
 /// `true_shape`), and the better is kept. The laid panels come back too, so one run gives a CIX
 /// writer all it needs.
+///
+/// `offcuts`, with the trim to keep clear at their edges, are filled before new sheets (router
+/// only): the smallest first, each as full as the parts of its material and thickness make it.
 #[cfg(test)]
 pub fn nest_flat(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool) -> Value {
-    nest_flat_by(laid, sheet, rotate, true_shape, None)
+    nest_flat_by(laid, sheet, rotate, true_shape, None, (&[], 0.0))
+}
+
+/// A nested sheet's length and width: its own when it is an offcut, else the job's sheet.
+pub fn size_of(out: &Value, sheet: &Value) -> [f64; 2] {
+    let of = |k: usize, name: &str| sheet["size"][k].as_f64().or_else(|| out["sheet"][name].as_f64()).unwrap_or(0.0);
+    [of(0, "length"), of(1, "width")]
 }
 
 /// `nest_flat`, or with `saw` the rip-cut patterns a beam saw follows (`saw::nest`): every
 /// part by its box, each sheet with its cuts. A shaped part is cut to its box and warned of.
-pub fn nest_flat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool, saw: Option<&crate::saw::Saw>) -> Value {
-    struct Group {
-        material: Value,
-        thickness: f64,
-        parts: Vec<Part>,
-        outlines: Vec<Vec<[f64; 2]>>,
-        origins: Vec<(String, [f64; 2])>,
-    }
+pub fn nest_flat_by(
+    laid: &Value,
+    sheet: &Sheet,
+    rotate: bool,
+    true_shape: bool,
+    saw: Option<&crate::saw::Saw>,
+    offcuts: (&[Offcut], f64),
+) -> Value {
     let mut groups: Vec<Group> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let mut unplaced: Vec<Value> = Vec::new();
@@ -324,20 +383,69 @@ pub fn nest_flat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool,
     let area = sheet.length * sheet.width;
     let mut sheets: Vec<Value> = Vec::new();
     let mut shaped_groups = 0;
+    let (offcuts, offcut_margin) = offcuts;
+    // the offcuts smallest first, to use up the small ones; each is loaded once
+    let mut rack: Vec<usize> = (0..offcuts.len()).collect();
+    rack.sort_by(|&a, &b| (offcuts[a].length * offcuts[a].width).total_cmp(&(offcuts[b].length * offcuts[b].width)));
+    let mut used_offcuts = vec![false; offcuts.len()];
     for g in &groups {
+        let mut parts = g.parts.clone();
+        let mut outlines = g.outlines.clone();
+        for &n in &rack {
+            let stock = &offcuts[n];
+            if used_offcuts[n] || parts.is_empty() || !stock.takes(&g.material, g.thickness) {
+                continue;
+            }
+            let on = Sheet { length: stock.length, width: stock.width, margin: offcut_margin.max(sheet.margin), spacing: sheet.spacing };
+            if !(on.length > 2.0 * on.margin && on.width > 2.0 * on.margin) {
+                continue;
+            }
+            let covered = |placed: &[Placement]| -> f64 {
+                placed.iter().filter_map(|p| parts.iter().position(|q| q.id == p.id)).map(|k| area_of(&parts[k], &outlines[k])).sum()
+            };
+            let mut placed = nest(&parts, &on).sheets.into_iter().next().unwrap_or_default();
+            let mut by_shape = false;
+            if true_shape && parts.iter().zip(&outlines).any(|(p, o)| is_shaped(p, &crate::shape::fill(o))) {
+                match crate::shape::nest(&shapes_of(&parts, &outlines), &on) {
+                    Ok(n) => {
+                        let shaped = n.sheets.into_iter().next().unwrap_or_default();
+                        if covered(&shaped) > covered(&placed) + EPS {
+                            (placed, by_shape) = (shaped, true);
+                        }
+                    }
+                    Err(e) => warnings.push(format!("true-shape nesting failed its check ({e}): nested by boxes")),
+                }
+            }
+            if placed.is_empty() {
+                continue;
+            }
+            used_offcuts[n] = true;
+            shaped_groups += usize::from(by_shape);
+            let mut out = sheet_json_of(g, &placed, sheets.len() + 1, stock.length * stock.width);
+            out["size"] = json!([stock.length, stock.width]);
+            out["offcut"] = json!({"id": stock.id, "margin": on.margin});
+            sheets.push(out);
+            for k in (0..parts.len()).rev() {
+                if placed.iter().any(|p| p.id == parts[k].id) {
+                    parts.remove(k);
+                    outlines.remove(k);
+                }
+            }
+        }
+        if parts.is_empty() {
+            continue;
+        }
         let mut cuts_of: Vec<Option<(Vec<crate::saw::Cut>, bool)>> = Vec::new();
-        // a part is shaped when its outline fills less of its box than a rectangle does
-        let is_shaped = |p: &Part, o: &Vec<[f64; 2]>| o.len() >= 3 && area_of(p, o) < 0.999 * p.length * p.width;
         // true-shape nesting fills shallow dents, so a part with only those is a box to it
-        let shaped = g.parts.iter().zip(&g.outlines).any(|(p, o)| is_shaped(p, &crate::shape::fill(o)));
+        let shaped = parts.iter().zip(&outlines).any(|(p, o)| is_shaped(p, &crate::shape::fill(o)));
         let (mut placed_sheets, mut left) = match saw {
             Some(saw) => {
-                for (p, o) in g.parts.iter().zip(&g.outlines) {
+                for (p, o) in parts.iter().zip(&outlines) {
                     if is_shaped(p, o) {
                         warnings.push(format!("{}: shaped, cut to its box on the saw; its shape is left for the CNC", p.id));
                     }
                 }
-                let n = crate::saw::nest(&g.parts, saw);
+                let n = crate::saw::nest(&parts, saw);
                 let mut placed = Vec::new();
                 for s in n.sheets {
                     cuts_of.push(Some((s.cuts, s.rip_along)));
@@ -346,20 +454,12 @@ pub fn nest_flat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool,
                 (placed, n.unplaced)
             }
             None => {
-                let boxes = nest(&g.parts, sheet);
+                let boxes = nest(&parts, sheet);
                 (boxes.sheets, boxes.unplaced)
             }
         };
         if saw.is_none() && true_shape && shaped {
-            let shapes: Vec<crate::shape::ShapePart> = g
-                .parts
-                .iter()
-                .zip(&g.outlines)
-                .map(|(p, o)| {
-                    let outline = if o.len() >= 3 { o.clone() } else { vec![[0.0, 0.0], [p.length, 0.0], [p.length, p.width], [0.0, p.width]] };
-                    crate::shape::ShapePart { id: p.id.clone(), outline, turn: p.turn }
-                })
-                .collect();
+            let shapes = shapes_of(&parts, &outlines);
             match crate::shape::nest(&shapes, sheet) {
                 Ok(n) if crate::shape::cost(&n.sheets, n.unplaced.len()) < crate::shape::cost(&placed_sheets, left.len()) => {
                     shaped_groups += 1;
@@ -380,26 +480,7 @@ pub fn nest_flat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool,
             unplaced.push(json!({"id": id, "material": g.material, "thickness": g.thickness, "reason": why}));
         }
         for (k, placed) in placed_sheets.into_iter().enumerate() {
-            let used: f64 = placed
-                .iter()
-                .map(|p| {
-                    let k = g.parts.iter().position(|q| q.id == p.id);
-                    k.map_or(p.length * p.width, |k| area_of(&g.parts[k], &g.outlines[k]))
-                })
-                .sum();
-            let parts: Vec<Value> = placed
-                .iter()
-                .map(|p| {
-                    let origin = g.origins.iter().find(|(id, _)| *id == p.id).map_or([0.0, 0.0], |o| o.1);
-                    json!({"id": p.id, "x": round3(p.x), "y": round3(p.y), "rotation": p.rotation,
-                           "length": round3(p.length), "width": round3(p.width),
-                           "origin": origin.map(round3)})
-                })
-                .collect();
-            let mut out = json!({
-                "index": sheets.len() + 1, "material": g.material, "thickness": g.thickness,
-                "used": round3(if area > 0.0 { used / area } else { 0.0 }), "parts": parts,
-            });
+            let mut out = sheet_json_of(g, &placed, sheets.len() + 1, area);
             if let Some(Some((cuts, along))) = cuts_of.get(k) {
                 out["rip"] = json!(if *along { "along" } else { "across" });
                 out["cuts"] = cuts
@@ -427,14 +508,34 @@ pub fn nest_flat_by(laid: &Value, sheet: &Sheet, rotate: bool, true_shape: bool,
         sheet_json["kerf"] = json!(saw.kerf);
         sheet_json["saw_levels"] = json!(saw.levels);
     }
-    json!({
+    let mut result = json!({
         "count": sheets.len(),
         "method": if saw.is_some() { "saw" } else { "router" },
         "sheet": sheet_json,
         "sheets": sheets, "unplaced": unplaced, "warnings": warnings, "true_shape_groups": shaped_groups,
         "panels": laid["panels"], "failed": laid["failed"], "bent": laid["bent"],
         "left_out": laid["left_out"], "notes": laid["notes"], "checks": laid["checks"], "message": message,
-    })
+    });
+    if !offcuts.is_empty() {
+        let mut used = Vec::new();
+        let mut unused = Vec::new();
+        for (n, o) in offcuts.iter().enumerate() {
+            if used_offcuts[n] {
+                used.push(json!(o.id));
+            } else {
+                let matched = groups.iter().any(|g| o.takes(&g.material, g.thickness));
+                let why = if matched { "nothing left to cut fits on it" } else { "no part in this job has its material and thickness" };
+                unused.push(json!({"id": o.id, "material": o.material, "thickness": o.thickness, "why": why}));
+            }
+        }
+        if !used.is_empty() {
+            let note = format!(", {} of them offcuts", used.len());
+            result["message"] = json!(result["message"].as_str().unwrap_or("").replacen(" sheets", &format!(" sheets{note}"), 1));
+        }
+        let stock: Vec<Value> = groups.iter().map(|g| json!({"material": g.material, "thickness": g.thickness})).collect();
+        result["offcuts"] = json!({"used": used, "unused": unused, "job_stock": stock});
+    }
+    result
 }
 
 /// Automatic sheet sizing: the sheet asked for, grown just enough that every part fits inside its
@@ -534,7 +635,13 @@ pub fn entry(params: &Value, run: crate::Run) -> Result<Value, String> {
         s.length = sheet.length;
         s.width = sheet.width;
     }
-    let mut out = nest_flat_by(&laid, &sheet, rotate, params["true_shape"].as_bool().unwrap_or(true), saw.as_ref());
+    // the offcut list, read and checked by `write_cix`
+    let offcuts: Vec<Offcut> = params["offcuts_list"].as_array().into_iter().flatten().filter_map(Offcut::from_json).collect();
+    if !offcuts.is_empty() && saw.is_some() {
+        return Err("Offcuts are nested for the router only: turn off Use offcuts, or cut by router".into());
+    }
+    let margin = params["offcut_margin"].as_f64().unwrap_or(crate::offcut::MARGIN);
+    let mut out = nest_flat_by(&laid, &sheet, rotate, params["true_shape"].as_bool().unwrap_or(true), saw.as_ref(), (&offcuts, margin));
     out["sheet"]["sizing"] = json!(if automatic { "automatic" } else { "fixed" });
     if (sheet.length, sheet.width) != (asked.length, asked.width) {
         out["sheet"]["requested"] = json!([asked.length, asked.width]);

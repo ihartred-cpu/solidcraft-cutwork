@@ -19,6 +19,7 @@ a label for every part. It can also write DXF sheets for another CAM program.
 - **Nests them on sheets.** Groups boards by material and thickness and keeps the grain running the right way.
   Curved and angled parts tuck into each other.
 - **Shows you the sheets.** Draws them beside the model, with a copy of every part where it will be cut.
+- **Uses up offcuts.** List your leftover pieces and it fills them first, each with its own program and labels.
 - **Writes the machine files.** One program per sheet, for a G-code router or a Biesse Rover. For a beam saw, it
   makes rip patterns instead. For another CAM program, it writes each sheet as a DXF.
 - **Prints the paperwork.** A nest sheet per program, a label per part, and a report of anything it left out.

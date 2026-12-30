@@ -60,6 +60,8 @@ pub struct Label {
     pub number: usize,
     /// The sheet's index; 0 for none.
     pub sheet: u64,
+    /// The mark on the offcut it is cut from, when it is not a new sheet.
+    pub offcut: Option<String>,
 }
 
 fn esc(s: &str) -> String {
@@ -241,7 +243,6 @@ td.i { width: 0.45in; padding: 0; }
 pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts) -> String {
     let u = o.units;
     let sheets: Vec<&Value> = out["sheets"].as_array().into_iter().flatten().collect();
-    let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
     let mut h = String::from("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Nest sheets");
     if !o.job.is_empty() {
         let _ = write!(h, " – {}", esc(&o.job));
@@ -259,6 +260,7 @@ pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts)
                 (pl, p)
             })
             .collect();
+        let size = nest::size_of(out, sheet);
         let material = sheet["material"].as_str().unwrap_or("");
         let t = sheet["thickness"].as_f64().unwrap_or(0.0);
         let used = sheet["used"].as_f64().unwrap_or(0.0);
@@ -278,6 +280,13 @@ pub fn nest_sheets(out: &Value, programs: &[String], panels: &[Value], o: &Opts)
             "Sheet <b>{}</b> of {}<br><b>{}</b> · {} thick<br>Sheet {} × {} · {} parts · {:.0}% used</div></div>\n",
             i + 1, sheets.len(), esc(material), len(t, u), len(size[0], u), len(size[1], u), parts.len(), used * 100.0
         );
+        if let Some(id) = sheet["offcut"]["id"].as_str() {
+            let _ = writeln!(
+                h,
+                "<div class=\"byhand\"><b>OFFCUT {0}</b>: load the piece marked <b>{0}</b>, its {1} side (with the grain) along X. Check it is flat, {1} × {2} or larger, and held.</div>",
+                esc(id), len(size[0], u), len(size[1], u)
+            );
+        }
         if let Some(time) = sheet["run_time"].as_str() {
             let _ = writeln!(h, "<div class=\"time\">Cut time {}. Moves only, no tool changes or loading.</div>", esc(time));
         }
@@ -741,7 +750,10 @@ pub fn labels(items: &[Label], panels: &[Value], o: &Opts) -> String {
         );
         let place = match (it.sheet, it.number) {
             (0, _) | (_, 0) => String::new(),
-            (s, n) => format!("S{s} #{n}"),
+            (s, n) => match &it.offcut {
+                Some(id) => format!("OFFCUT {} #{n}", esc(id)),
+                None => format!("S{s} #{n}"),
+            },
         };
         let _ = write!(s, "<div class=\"prog\"><span>{}</span><span>{place}</span></div>", esc(&it.program));
         s.push_str("</div>\n");
@@ -805,8 +817,8 @@ mod tests {
 
     #[test]
     fn a_label_per_part_with_program_and_place() {
-        let items = [Label { panel: "Base Side L".into(), program: "Sheet01_X".into(), number: 3, sheet: 1 },
-                     Label { panel: "Missing".into(), program: "P".into(), number: 1, sheet: 1 }];
+        let items = [Label { panel: "Base Side L".into(), program: "Sheet01_X".into(), number: 3, sheet: 1, offcut: None },
+                     Label { panel: "Missing".into(), program: "P".into(), number: 1, sheet: 1, offcut: None }];
         let h = labels(&items, &[panel()], &Opts::default());
         assert_eq!(h.matches("class=\"label\"").count(), 1);
         assert!(h.contains("@page { size: 2in 2in; margin: 0; }"));

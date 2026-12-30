@@ -66,6 +66,18 @@ fn pairs(text: &str, what: &str) -> Result<Vec<(String, f64)>, String> {
     Ok(out)
 }
 
+/// A Deepest cut per tool list with its `router=` taken out: that length, and the rest of the
+/// list. `None` when it names no router length that reads.
+pub(crate) fn split_router(list: &str) -> Option<(f64, String)> {
+    let found = pairs(list, "").ok()?.into_iter().find(|p| p.0 == "router")?.1;
+    let rest: Vec<&str> = list
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|i| !i.is_empty() && !i.split_once('=').is_some_and(|p| p.0.trim().eq_ignore_ascii_case("router")))
+        .collect();
+    Some((found, rest.join(", ")))
+}
+
 fn limit_of<'a>(list: &'a [(String, f64)], key: &str) -> Option<f64> {
     let family = key.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     list.iter().find(|l| l.0 == key).or_else(|| list.iter().find(|l| l.0 == family)).map(|l| l.1)
@@ -81,6 +93,21 @@ impl Limits {
             }
         };
         let some = |v: f64| (v > 0.0).then_some(v);
+        let mut depth = pairs(o["limit_depth"].as_str().unwrap_or(""), "Deepest cut per tool")?;
+        // the router's has a box of its own; the list may still say it, but not something else
+        let length = num("router_cut_length", "Router cutting length")?;
+        if length > 0.0 {
+            match depth.iter().find(|d| d.0 == "router") {
+                Some(d) if (d.1 - length).abs() > EPS => {
+                    return Err(format!(
+                        "Router cutting length says {} mm and Deepest cut per tool says router={}: take one of them out in Machine setup",
+                        num_short(length), num_short(d.1)
+                    ));
+                }
+                Some(_) => {}
+                None => depth.push(("router".into(), length)),
+            }
+        }
         Ok(Limits {
             x: some(num("limit_x", "Travel along X")?),
             y: some(num("limit_y", "Travel along Y")?),
@@ -88,7 +115,7 @@ impl Limits {
             y_back: num("limit_y_back", "Room behind Y0")?,
             z: some(num("limit_z", "Highest above the spoilboard")?),
             below: some(num("limit_below", "Deepest into the spoilboard")?),
-            depth: pairs(o["limit_depth"].as_str().unwrap_or(""), "Deepest cut per tool")?,
+            depth,
             rpm: pairs(o["limit_rpm"].as_str().unwrap_or(""), "Maximum rpm per tool")?,
         })
     }
@@ -244,6 +271,76 @@ fn read_gcode(nc: &str) -> Result<Read, String> {
         return Err("its stock line was not found".into());
     }
     Ok(r)
+}
+
+/// How a line of report.txt about too many tools opens.
+pub const SHORT: &str = "TOOLS:";
+
+/// Every tool the written programs call for, in the order first called. G-code lists them in its
+/// comments, drills among them; a CIX names them in its routs and saw cuts, and its bores are left
+/// to the drill block, which takes no tool position.
+pub fn tools_called(programs: &[(String, String)], ext: &str) -> Vec<String> {
+    // (what tells one tool from another, what it is called in the report)
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut add = |key: &str, label: String| {
+        if !found.iter().any(|f| f.0 == key) {
+            found.push((key.to_string(), label));
+        }
+    };
+    for (_, text) in programs {
+        if ext == "nc" {
+            for list in text.lines().filter_map(|l| l.trim().strip_prefix("(Tools in order: ")?.strip_suffix(')')) {
+                for item in list.split(", ") {
+                    // "T3 name Ø6 mm groove router": the number is the program's own
+                    let tool = item.split_once(' ').map_or(item, |t| t.1);
+                    add(tool, tool.to_string());
+                }
+            }
+        } else if ext == "cix" {
+            let (mut name, mut tnm, mut dia) = ("", "", None);
+            for line in text.lines().map(str::trim) {
+                if line == "BEGIN MACRO" {
+                    (name, tnm, dia) = ("", "", None);
+                } else if let Some(n) = line.strip_prefix("NAME=") {
+                    name = n;
+                } else if let Some(v) = line.strip_prefix("PARAM,NAME=TNM,VALUE=") {
+                    tnm = v.trim_matches('"');
+                } else if let Some(v) = line.strip_prefix("PARAM,NAME=DIA,VALUE=") {
+                    dia = v.parse::<f64>().ok();
+                } else if line == "END MACRO" && matches!(name, "ROUT" | "CUT_GEO") {
+                    let size = dia.filter(|_| name == "ROUT").map(|d| format!("Ø{}", num_short(d)));
+                    match (tnm, size) {
+                        ("", Some(size)) => add(&size, format!("a {size} mm router with no name")),
+                        ("", None) => {}
+                        (tnm, Some(size)) => add(tnm, format!("{tnm} ({size})")),
+                        (tnm, None) => add(tnm, tnm.to_string()),
+                    }
+                }
+            }
+        }
+    }
+    found.into_iter().map(|f| f.1).collect()
+}
+
+/// What report.txt says of the job's tools against the `positions` the machine holds: nothing when
+/// `positions` is 0, a line starting [`SHORT`] when the job needs more.
+pub fn positions_line(programs: &[(String, String)], ext: &str, positions: u64) -> String {
+    if positions == 0 || programs.is_empty() {
+        return String::new();
+    }
+    if !matches!(ext, "nc" | "cix") {
+        return format!("Tool positions: not counted, a {} file names no tools.\n\n", ext.to_uppercase());
+    }
+    let called = tools_called(programs, ext);
+    let n = called.len() as u64;
+    let s = if n == 1 { "" } else { "s" };
+    let block = if ext == "cix" { " (the drill block not counted)" } else { "" };
+    let list = called.join(", ");
+    if n > positions {
+        format!("{SHORT} this job wants {n} tool{s} and your machine holds {positions}{block}, so plan on swapping: {list}\n\n")
+    } else {
+        format!("Tool positions: {n} of {positions} used{block}: {list}\n\n")
+    }
 }
 
 /// Which tool a CIX macro's `TNM` and `DIA` stand for.
@@ -815,5 +912,24 @@ mod tests {
         assert!(e.contains("drill8 cuts 20.1 mm deep"), "{e}");
         let e = cix(&[("BG", "X=10 Y=10 DP=25 DIA=8")], json!({})).unwrap_err();
         assert!(e.contains("never means to pass"), "{e}");
+    }
+
+    #[test]
+    fn each_tool_counts_once_whatever_the_sheet_and_bores_take_no_position() {
+        let nc = |list: &str| ("a.nc".to_string(), format!("(Sheet)\n(Tools in order: {list})\n"));
+        let programs = [nc("T1 Ø10 mm router, T2 Ø5 mm drill"), nc("T3 Ø10 mm router, T1 Ø8 mm drill")];
+        assert_eq!(tools_called(&programs, "nc"), ["Ø10 mm router", "Ø5 mm drill", "Ø8 mm drill"]);
+        let mac = |name: &str, params: &str| format!("BEGIN MACRO\n\tNAME={name}\n{params}END MACRO\n");
+        let p = |k: &str, v: &str| format!("\tPARAM,NAME={k},VALUE={v}\n");
+        let cix = mac("BG", &p("DIA", "5"))
+            + &mac("ROUT", &(p("TNM", "\"R11\"") + &p("DIA", "11.2000")))
+            + &mac("ROUT", &(p("TNM", "\"R11\"") + &p("DIA", "11.2000")))
+            + &mac("ROUT", &p("DIA", "6.0000"))
+            + &mac("CUT_GEO", &p("TNM", "\"SAW\""));
+        let programs = [("a.cix".to_string(), cix.clone()), ("b.cix".to_string(), cix)];
+        assert_eq!(tools_called(&programs, "cix"), ["R11 (Ø11.2)", "a Ø6 mm router with no name", "SAW"]);
+        assert!(positions_line(&programs, "cix", 2).starts_with("TOOLS: this job wants 3 tools and your machine holds 2"));
+        assert!(positions_line(&programs, "cix", 3).starts_with("Tool positions: 3 of 3 used"));
+        assert_eq!(positions_line(&programs, "cix", 0), "");
     }
 }
