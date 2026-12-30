@@ -119,6 +119,20 @@ impl Limits {
             rpm: pairs(o["limit_rpm"].as_str().unwrap_or(""), "Maximum rpm per tool")?,
         })
     }
+
+    /// With the groove saw's limits given to the fold saw too, where they are one blade under one
+    /// name and the fold saw has none of its own.
+    fn shared(&self, tools: &Tooling) -> Limits {
+        let mut l = self.clone();
+        if !tools.saw_tool.is_empty() && tools.saw_tool == tools.fold_saw.tool {
+            for list in [&mut l.depth, &mut l.rpm] {
+                if let (None, Some(v)) = (limit_of(list, "foldsaw"), limit_of(list, "saw")) {
+                    list.push(("foldsaw".into(), v));
+                }
+            }
+        }
+        l
+    }
 }
 
 /// One move of a program: `[x, y, height above the top face]` in mm.
@@ -467,8 +481,12 @@ fn read_cix(text: &str, tools: &Tooling) -> Result<Read, String> {
                         r.not_read("a saw or folding head cut".into());
                         continue;
                     };
-                    let tool = cix_tool(word("TNM"), 0.0, tools);
                     let tilt = get("AZ").unwrap_or(0.0).abs();
+                    let mut tool = cix_tool(word("TNM"), 0.0, tools);
+                    // one blade can be both saws, under one name: only the fold's cuts are tilted
+                    if tool == "saw" && tilt > EPS && tools.saw_tool == tools.fold_saw.tool {
+                        tool = "foldsaw".into();
+                    }
                     // a tilted cut's line is at the bottom face, and its DP is up from there
                     let depth = if tilt > EPS { lpz + dp } else { dp };
                     let (dia, along_blade) = match tool.as_str() {
@@ -574,6 +592,7 @@ fn at(p: P2) -> String {
 /// the post's settings mean a through cut to go below the board (G-code's Through cuts below).
 /// `Err` when anything is wrong: then no file may be written.
 pub fn check(programs: &[(String, String)], ext: &str, tools: &Tooling, below: f64, limits: &Limits, also: &[String]) -> Result<Checked, String> {
+    let limits = &limits.shared(tools);
     let mut problems = Problems::default();
     let mut unread: Vec<String> = also.to_vec();
     // per tool: the deepest it cuts; the speeds the programs set; the tools left to the machine
@@ -872,6 +891,10 @@ mod tests {
     }
 
     fn cix(macros: &[(&str, &str)], limits: Value) -> Result<String, String> {
+        cix_with(&cix_tools(), macros, limits)
+    }
+
+    fn cix_with(tools: &Tooling, macros: &[(&str, &str)], limits: Value) -> Result<String, String> {
         let mut text = String::from("LPX=1000\nLPY=500\nLPZ=20\n");
         for (name, params) in macros {
             text.push_str(&format!("BEGIN MACRO\nNAME={name}\n"));
@@ -882,7 +905,7 @@ mod tests {
             text.push_str("END MACRO\n");
         }
         let limits = Limits::from_options(&limits).unwrap();
-        check(&[("a.cix".into(), text)], "cix", &cix_tools(), 0.0, &limits, &[]).map(|c| c.report)
+        check(&[("a.cix".into(), text)], "cix", tools, 0.0, &limits, &[]).map(|c| c.report)
     }
 
     const SAW: &[(&str, &str)] = &[
@@ -898,6 +921,28 @@ mod tests {
         assert!(r.contains("NOT CHECKED  speed of saw") && r.contains("5-axis head"), "{r}");
         let e = cix(SAW, json!({"limit_x": 930})).unwrap_err();
         assert!(e.contains("saw goes to X939.19"), "{e}");
+    }
+
+    #[test]
+    fn a_tilted_cut_is_the_fold_saws_even_when_both_saws_are_one_blade() {
+        let one = Tooling { fold_saw: crate::tooling::FoldSaw { tool: "S".into(), dia: 200.0, kerf: 3.0 }, ..cix_tools() };
+        let tilted = |limits: Value| {
+            let mut macros = SAW.to_vec();
+            macros[4].1 = "GID=\"G1\" DP=-2 AZ=45 TNM=\"S\"";
+            cix_with(&one, &macros, limits)
+        };
+        // 18 mm deep at 45 degrees is 25.46 mm along the blade, so it runs 66.67 mm past each end
+        let r = tilted(json!({"limit_x": 970, "limit_depth": "saw=60"})).unwrap();
+        assert!(r.contains("foldsaw cuts 25.46 mm deep, within its 60 mm") && !r.contains("no limit entered: foldsaw"), "{r}");
+        let e = tilted(json!({"limit_x": 960})).unwrap_err();
+        assert!(e.contains("foldsaw goes to X966.6"), "{e}");
+        // its reach is along the blade, and a limit of its own wins over the shared one
+        let e = tilted(json!({"limit_depth": "saw=20"})).unwrap_err();
+        assert!(e.contains("foldsaw must reach 25.46 mm along its tilted blade"), "{e}");
+        assert!(tilted(json!({"limit_depth": "saw=60, foldsaw=20"})).is_err());
+        // the same blade standing upright is still the groove saw
+        let r = cix_with(&one, SAW, json!({"limit_depth": "saw=60"})).unwrap();
+        assert!(r.contains("saw cuts 8 mm deep, within its 60 mm") && !r.contains("foldsaw"), "{r}");
     }
 
     #[test]
