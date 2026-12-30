@@ -23,6 +23,7 @@ a label for every part. It can also write DXF sheets for another CAM program.
   makes rip patterns instead. For another CAM program, it writes each sheet as a DXF.
 - **Prints the paperwork.** A nest sheet per program, a label per part, and a report of anything it left out.
 - **Stops before a bad cut.** If a part doesn't fit or a cut can't be made, it tells you before it writes a file.
+  It also reads each program back for [safety problems](docs/safety.md), and says what it could not check.
 
 It works best with [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork), SolidCraft's free cabinet
 plugin, because Woodwork names each part and Cutwork reads the grain and edge banding from those names. Any other
@@ -135,6 +136,8 @@ shape into layers.
   logos and fine lines with a V-bit.
 - [Kerf bending](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/kerf-bending.md): settings, and why to try a
   scrap first.
+- [Safety checks](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/safety.md): what is read back before
+  anything is written, and the limits to enter.
 - [What it can't do yet](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/limits.md)
 - [Testing](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/TESTING.md): what has been cut, what has only been simulated, and what to test next.
 - [Working on the code](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/building.md): building it, and the

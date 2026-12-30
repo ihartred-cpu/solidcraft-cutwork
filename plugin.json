@@ -1,7 +1,7 @@
 {
   "id": "cutwork",
   "name": "Cutwork",
-  "version": "0.14.1",
+  "version": "0.15.1",
   "description": "Turns a cabinet model into cut sheets: flat parts, nested sheets, G-code or Biesse CIX, nest sheets and labels.",
   "capabilities": [
     "commands@0.2",
@@ -1476,6 +1476,74 @@
               "x-solidcraft-section": "More groove routers",
               "x-solidcraft-section-open": false
             },
+            "limit_depth": {
+              "type": "string",
+              "title": "Deepest cut per tool",
+              "description": "The most each tool can cut down, in mm: its cutting length, not its overall length. As router=26, drill=30, groove6.35=20, vbit=12, saw=90, foldsaw=90, foldhead=30. A tool left out is reported as NOT CHECKED.",
+              "default": "",
+              "x-solidcraft-section": "Safety limits"
+            },
+            "limit_rpm": {
+              "type": "string",
+              "title": "Maximum rpm per tool",
+              "description": "Off the tool or blade, as router=18000, saw=4500. Only a speed the program itself sets can be checked; other speeds come from the machine and are reported as NOT CHECKED.",
+              "default": "",
+              "x-solidcraft-section": "Safety limits"
+            },
+            "limit_x": {
+              "type": "number",
+              "title": "Travel along X",
+              "description": "How far the tool's centre can go from the sheet's zero along X, in mm, as the program counts X. 0: not checked.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 20000,
+              "x-solidcraft-section": "Safety limits"
+            },
+            "limit_x_back": {
+              "type": "number",
+              "title": "Room behind X0",
+              "description": "How far it can go the other side of X0, in mm. Used with Travel along X.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 2000,
+              "x-solidcraft-section": "Safety limits"
+            },
+            "limit_y": {
+              "type": "number",
+              "title": "Travel along Y",
+              "description": "How far the tool's centre can go from the sheet's zero along Y, in mm. 0: not checked.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 20000,
+              "x-solidcraft-section": "Safety limits"
+            },
+            "limit_y_back": {
+              "type": "number",
+              "title": "Room behind Y0",
+              "description": "How far it can go the other side of Y0, in mm. Used with Travel along Y.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 2000,
+              "x-solidcraft-section": "Safety limits"
+            },
+            "limit_z": {
+              "type": "number",
+              "title": "Highest above the spoilboard",
+              "description": "The highest the tool tip may be sent, in mm above the spoilboard, with the longest tool in. 0: not checked.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 3000,
+              "x-solidcraft-section": "Safety limits"
+            },
+            "limit_below": {
+              "type": "number",
+              "title": "Deepest into the spoilboard",
+              "description": "No cut may go farther than this below the bottom of the board, in mm. 0: not checked.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 50,
+              "x-solidcraft-section": "Safety limits"
+            },
             "save_tooling": {
               "type": "boolean",
               "title": "Also save tooling.json",
@@ -1939,7 +2007,7 @@
           }
         ],
         "input_schema": {
-          "x-solidcraft-icon": "icons/cix.svg",
+          "x-solidcraft-icon": "icons/paths.svg",
           "type": "object",
           "description": "Puts the cut paths made by the last Write machine files run with Show cut paths ticked into the design, beside the model. Delete the TOOLPATH components when done.",
           "required": [],

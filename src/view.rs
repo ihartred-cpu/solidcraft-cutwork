@@ -223,7 +223,7 @@ pub fn read_gcode(nc: &str) -> Cuts {
 }
 
 /// Points along the arc from `a` to `b` round `c`, both ends given; `a == b` is a full circle.
-fn arc(a: P2, b: P2, c: P2, ccw: bool, step: f64) -> Vec<P2> {
+pub(crate) fn arc(a: P2, b: P2, c: P2, ccw: bool, step: f64) -> Vec<P2> {
     let r = (a[0] - c[0]).hypot(a[1] - c[1]);
     let a0 = (a[1] - c[1]).atan2(a[0] - c[0]);
     let mut sweep = (b[1] - c[1]).atan2(b[0] - c[0]) - a0;
@@ -390,7 +390,7 @@ pub fn read_cix(text: &str, tools: &CixTools) -> Cuts {
 
 /// The tool's centre for a path the machine compensates: each move `d` to the right of travel
 /// (left when negative), inner corners trimmed to where the sides meet, outer ones rolled round.
-fn compensated(path: &[[f64; 3]], d: f64) -> Vec<[f64; 3]> {
+pub(crate) fn compensated(path: &[[f64; 3]], d: f64) -> Vec<[f64; 3]> {
     let pts: Vec<[f64; 3]> = path.iter().copied().fold(Vec::new(), |mut v: Vec<[f64; 3]>, p| {
         if v.last().is_none_or(|q| (p[0] - q[0]).hypot(p[1] - q[1]) > 1e-6) {
             v.push(p);

@@ -34,6 +34,10 @@ pub trait Post {
     fn cuts(&self, _program: &str) -> bool {
         true
     }
+    /// How far below the board the post's own settings mean a through cut to go, mm (`safety`).
+    fn below(&self) -> f64 {
+        0.0
+    }
     /// Files beside the programs, from (file name, program text) in order, named for `job`.
     fn job_files(&self, _programs: &[(String, String)], _params: &Value, _job: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
         Ok(Vec::new())
@@ -167,6 +171,8 @@ pub fn files(
     // the gap nest keeps between parts; a panel per program nests nothing, the saw's kerf is no router
     let spacing = if layout == "sheets" && saw.is_none() { Some(crate::nest::sheet_of(options)?.spacing) } else { None };
     check_spacing(spacing, post, tools, source)?;
+    // a mistyped limit is refused before anything is worked out
+    let limits = crate::safety::Limits::from_options(options)?;
     let mut out = match layout {
         "sheets" => crate::nest::entry(options, run)?,
         "panels" => crate::execute("flatten", options, run)?,
@@ -237,6 +243,8 @@ pub fn files(
     }
     report.push('\n');
     report.push_str(&crate::review::report(&review, options));
+    // where the safety checks go, once the programs they read exist
+    let checks_at = report.len();
     let file_name = |stem: &str| match post.ext() {
         Some(ext) => format!("{stem}.{ext}"),
         None => stem.to_string(),
@@ -443,6 +451,17 @@ pub fn files(
     }
     if paperwork {
         files.push(("labels.html".into(), crate::paper::labels(&labels, &panels, &paper_opts).into_bytes()));
+    }
+    // every program is read back and checked before any file is given out to be written
+    if let Some(ext) = post.ext() {
+        let programs: Vec<(String, String)> = files
+            .iter()
+            .filter(|(n, _)| n.ends_with(&format!(".{ext}")))
+            .map(|(n, b)| (n.clone(), String::from_utf8_lossy(b).into_owned()))
+            .collect();
+        let by_hand: Vec<String> = saw.iter().map(|_| "the beam saw's cuts: they are a pattern, not a machine program".into()).collect();
+        let checked = crate::safety::check(&programs, ext, tools, post.below(), &limits, &by_hand)?;
+        report.insert_str(checks_at, &checked.report);
     }
     files.push(("report.txt".into(), report.into_bytes()));
     Ok(files)

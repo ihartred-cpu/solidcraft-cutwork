@@ -1,6 +1,6 @@
 # Testing
 
-What has been cut, what has only been simulated, and what hasn't been tried. As of 29 December 2026, version 0.14.1.
+What has been cut, what has only been simulated, and what hasn't been tried. As of 29 December 2026, version 0.15.1.
 
 The automated tests check the files Cutwork writes. They don't prove a machine cuts them right.
 If something isn't listed as cut, treat it as never cut: simulate it, air-cut it, then try scrap.
@@ -15,8 +15,10 @@ If something isn't listed as cut, treat it as never cut: simulate it, air-cut it
 
 | What | Version | Limits |
 |---|---|---|
-| Installing, **Machine setup**, writing G-code files, **Show cut paths** on every sheet | 0.14.0, app window (SolidCraft 0.77.0) | 0.14.1 has not been tried in the app window. |
-| Writing CIX and G-code files | 0.14.1, SolidCraft's command line | The files were read back. None was simulated or cut. |
+| Installing, **Machine setup**, writing G-code files, **Show cut paths** on every sheet | 0.14.0, app window (SolidCraft 0.77.0) | Not cut. |
+| Installing and running | 0.14.1, app window | Not cut. |
+| Writing CIX and G-code files | 0.15.1, SolidCraft's command line | The files were read back. None was simulated or cut. |
+| The safety checks, passing and refusing test boards | 0.15.1, SolidCraft's command line | Not compared with a real machine's travel or tool data, or with a real job. |
 
 ## Simulated or tried in other software, not cut
 
@@ -32,6 +34,7 @@ Nothing below has been cut. None of the Biesse items has been recorded as simula
 
 **Biesse CIX**
 - Grooves, cut as centreline passes
+- The ramps into short cuts (round small cut-outs, short pocket passes, deep V-bit starts)
 - Saw blade grooves
 - V cuts for mitred ends
 - Stepped passes and drill pecks (`VTR`)

@@ -158,6 +158,8 @@ struct Writer {
     marks: bool,
     /// The closed rout being written is a circle: it ramps round it.
     ring: bool,
+    /// Where open routs too short to ramp into were left out.
+    short: Vec<P2>,
 }
 
 /// How many passes of at most `step` take `depth`: 1 when `step` is 0.
@@ -181,7 +183,7 @@ impl Writer {
         out.push_str("        FCN=1.0000\n");
         let _ = writeln!(out, "        ORLST={}", quoted(ORIGIN));
         out.push_str("        SIMMETRY=0\n        UNIQUE=1\nEND MAINDATA\n\n\n");
-        Writer { out, id: 1000, pass_depth: 0.0, peck_depth: 0.0, marks: false, ring: false }
+        Writer { out, id: 1000, pass_depth: 0.0, peck_depth: 0.0, marks: false, ring: false, short: Vec::new() }
     }
 
     /// Takes the router pass and drill peck depths from the tooling.
@@ -245,6 +247,10 @@ impl Writer {
         if p.len() < 2 {
             return;
         }
+        if !closed && p.windows(2).map(|w| len2d(w[0], w[1])).sum::<f64>() < RAMP_MIN {
+            self.short.push(p[0]);
+            return;
+        }
         let depth = if through { depth + ROUT_THROUGH } else { depth };
         let vtr = passes(depth, self.pass_depth);
         let (start, moves, dp) = if closed && self.ring { ramped_ring(p, depth, dia) } else { ramped(p, closed, depth, dia) };
@@ -278,6 +284,7 @@ impl Writer {
         if p.len() < 2 {
             return;
         }
+        let p = &*eased(p);
         // never DP=0: the Rover does not take it as "at the face"
         let start = p[0][2].max(0.02);
         let mut at = start;
@@ -318,6 +325,7 @@ impl Writer {
         }
         let mut lines = vec!["G179".to_string(), format!("G00 Z{}", num(CLEAR))];
         for run in rest {
+            let run = eased(run);
             lines.push(format!("G00 X{} Y{}", num(run[0][0]), num(run[0][1])));
             lines.push(format!("G01 Z{} F{}", num(-run[0][2]), num((feed / 4.0).round())));
             lines.extend(run[1..].iter().map(|q| format!("G01 X{} Y{} Z{} F{}", num(q[0]), num(q[1]), num(-q[2]), num(feed))));
@@ -454,12 +462,17 @@ fn len2d(a: P2, b: P2) -> f64 {
     (b[0] - a[0]).hypot(b[1] - a[1])
 }
 
+/// The shortest open rout that can be ramped into, mm: a shorter one is left out and listed.
+const RAMP_MIN: f64 = 1.0;
+
 /// How a rout `depth` deep runs, as the Rover's own programs do: it starts `CLEAR` above the top
 /// face (`DP`) and each move changes the depth by its `ZE`. Returns the start, the moves and `DP`.
-/// - closed: down a 1:2 ramp onto the middle of the longest side, round, on past the middle by
-///   one tool width, and up the same ramp; a short side gets a steeper ramp;
+/// No move goes down steeper than 1:2, however short the path's sides are.
+/// - closed: down a ramp onto the middle of the longest side, round, on past the middle by one
+///   tool width, and up the same ramp; a longest side too short for that ramps round the ring;
 /// - open (always on the line, `CRC` 0): down a ramp along the first segment and back to the start,
-///   along the path, and up a ramp back along the last segment.
+///   along the path, and up a ramp back along the last segment; an end segment too short for that
+///   ramps out along the path and back, as often as it takes.
 fn ramped(p: &[P2], closed: bool, depth: f64, dia: f64) -> (P2, Vec<(P2, f64)>, f64) {
     let h = depth + CLEAR;
     if closed {
@@ -469,7 +482,27 @@ fn ramped(p: &[P2], closed: bool, depth: f64, dia: f64) -> (P2, Vec<(P2, f64)>, 
         let half = len2d(a, b) / 2.0;
         let mid = along(a, b, half);
         let over = dia.min(half / 2.0).max(0.0);
-        let ramp = (2.0 * h).min(half - over);
+        if half - over < 2.0 * h {
+            // the ring from a ramp's length before that middle, so it is at depth on it
+            let mut ring = vec![mid];
+            ring.extend((1..=n).map(|k| p[(i + k) % n]));
+            let total: f64 = (0..ring.len()).map(|k| len2d(ring[k], ring[(k + 1) % ring.len()])).sum();
+            let back = (2.0 * h) % total;
+            let mut at = total;
+            for k in (0..ring.len()).rev() {
+                let (from, to) = (ring[k], ring[(k + 1) % ring.len()]);
+                let l = len2d(from, to);
+                at -= l;
+                if at <= total - back + 1e-9 {
+                    let start = along(from, to, total - back - at);
+                    let mut turned = vec![start];
+                    turned.extend((1..=ring.len()).map(|j| ring[(k + j) % ring.len()]));
+                    return ramped_ring(&turned, depth, dia);
+                }
+            }
+            return ramped_ring(&ring, depth, dia);
+        }
+        let ramp = 2.0 * h;
         let mut moves = vec![(mid, h)];
         // round from the side's end back to its start
         moves.extend((1..=n).map(|k| (p[(i + k) % n], 0.0)));
@@ -481,21 +514,60 @@ fn ramped(p: &[P2], closed: bool, depth: f64, dia: f64) -> (P2, Vec<(P2, f64)>, 
         return (along(a, b, half - ramp), moves, -CLEAR);
     }
     let last = p.len() - 1;
-    let ramp_in = (2.0 * h).min(len2d(p[0], p[1]));
-    let ramp_out = (2.0 * h).min(len2d(p[last - 1], p[last]));
-    let mut moves = vec![(along(p[0], p[1], ramp_in), h), (p[0], 0.0)];
+    let full = 2.0 * h;
+    let mut moves = if len2d(p[0], p[1]) >= full {
+        vec![(along(p[0], p[1], full), h), (p[0], 0.0)]
+    } else {
+        out_and_back(p, h)
+    };
     moves.extend(p[1..].iter().map(|&e| (e, 0.0)));
-    moves.push((along(p[last], p[last - 1], ramp_out), -h));
+    if len2d(p[last - 1], p[last]) >= full {
+        moves.push((along(p[last], p[last - 1], full), -h));
+    } else {
+        let back: Vec<P2> = p.iter().rev().copied().collect();
+        moves.extend(out_and_back(&back, h).into_iter().map(|(q, z)| (q, -z)));
+    }
     (p[0], moves, -CLEAR)
 }
 
-/// A circle's rout: its sides are too short to ramp along one, so it goes down a 1:2 ramp
-/// round the circle, once round at depth from there, on by one tool width and up as gently.
+/// The moves that go `h` down from `p[0]` and end on it: out along the path and back, often enough
+/// that the whole way is at least `2 h`.
+fn out_and_back(p: &[P2], h: f64) -> Vec<(P2, f64)> {
+    let total: f64 = p.windows(2).map(|w| len2d(w[0], w[1])).sum();
+    let l = (2.0 * h).min(total);
+    let reps = (h / l).ceil().max(1.0) as usize;
+    let mut out = vec![p[0]];
+    let mut at = 0.0;
+    for w in p.windows(2) {
+        let d = len2d(w[0], w[1]);
+        if at + d >= l {
+            out.push(along(w[0], w[1], l - at));
+            break;
+        }
+        out.push(w[1]);
+        at += d;
+    }
+    let way = 2.0 * l * reps as f64;
+    let mut moves = Vec::new();
+    for _ in 0..reps {
+        for i in 1..out.len() {
+            moves.push((out[i], h * len2d(out[i - 1], out[i]) / way));
+        }
+        for i in (0..out.len() - 1).rev() {
+            moves.push((out[i], h * len2d(out[i + 1], out[i]) / way));
+        }
+    }
+    moves
+}
+
+/// A rout round a ring too short-sided to ramp along one side: down a 1:2 ramp round the ring
+/// from `p[0]`, once round at depth from there, on by one tool width and up as gently.
 fn ramped_ring(p: &[P2], depth: f64, dia: f64) -> (P2, Vec<(P2, f64)>, f64) {
     let h = depth + CLEAR;
     let n = p.len();
     let total: f64 = (0..n).map(|i| len2d(p[i], p[(i + 1) % n])).sum();
-    let ramp = (2.0 * h).min(total / 2.0);
+    // longer than the ring on a small one: it goes round more than once
+    let ramp = 2.0 * h;
     let over = dia.min(total / 4.0);
     // the moves along the ring from `from` to `to` mm, each with its share of `dz`
     let walk = |from: f64, to: f64, dz: f64| {
@@ -517,6 +589,52 @@ fn ramped_ring(p: &[P2], depth: f64, dia: f64) -> (P2, Vec<(P2, f64)>, f64) {
     moves.extend(walk(ramp, ramp + total + over, 0.0));
     moves.extend(walk(ramp + total + over, 2.0 * ramp + total + over, -h));
     (p[0], moves, -CLEAR)
+}
+
+/// A V-bit run that starts deep, led into: from the face down a 1:2 ramp out along the run and
+/// back, never deeper than the run itself goes there, so nothing outside the drawn shape is cut.
+/// A run that starts shallow, or a dot (whose plunge is the cut), is left as it is.
+fn eased(run: &[carve::P3]) -> std::borrow::Cow<'_, [carve::P3]> {
+    let d = run.first().map_or(0.0, |p| p[2]);
+    let total: f64 = run.windows(2).map(|w| len2d([w[0][0], w[0][1]], [w[1][0], w[1][1]])).sum();
+    if d <= 0.5 || total < 0.5 {
+        return run.into();
+    }
+    let l = d.min(total);
+    let reps = (d / l).ceil().max(1.0) as usize;
+    // out along the run for `l`, in steps of no more than 1 mm so its depth is followed closely
+    let mut out = vec![run[0]];
+    let mut at = 0.0;
+    for w in run.windows(2) {
+        let len = len2d([w[0][0], w[0][1]], [w[1][0], w[1][1]]);
+        let end = len.min(l - at);
+        let steps = end.ceil().max(1.0) as usize;
+        for k in 1..=steps {
+            let f = end * k as f64 / steps as f64 / len.max(1e-9);
+            out.push([0, 1, 2].map(|j| w[0][j] + (w[1][j] - w[0][j]) * f));
+        }
+        at += len;
+        if at >= l - 1e-9 {
+            break;
+        }
+    }
+    let way = 2.0 * l * reps as f64;
+    let mut gone = 0.0;
+    let mut here = run[0];
+    let mut led = vec![[run[0][0], run[0][1], 0.02]];
+    for _ in 0..reps {
+        for &q in out[1..].iter().chain(out[..out.len() - 1].iter().rev()) {
+            gone += len2d([here[0], here[1]], [q[0], q[1]]);
+            here = q;
+            led.push([q[0], q[1], q[2].min(d * gone / way).max(0.02)]);
+        }
+    }
+    // the last of the lead is back on the first point: down to its depth, then the run
+    if (led[led.len() - 1][2] - d).abs() > 1e-6 {
+        led.push(run[0]);
+    }
+    led.extend_from_slice(&run[1..]);
+    led.into()
 }
 
 /// The order a sheet's inside cuts run in, as Cabinet Vision programs have it: every
@@ -927,6 +1045,9 @@ impl Cuts<'_> {
     /// The onion skin's cleanup: one pass round every skinned rout at full depth (no `VTR`),
     /// after the parts it holds are cut (small parts before the larger ones, see `sheet_cix`).
     fn finish(&mut self) {
+        for at in std::mem::take(&mut self.w.short) {
+            self.skipped.push(format!("NOT CUT  a cut under {} mm long at {} is too short to ramp into", num_short(RAMP_MIN), fmt_pt(at)));
+        }
         if self.cleanup.is_empty() {
             return;
         }
@@ -2166,27 +2287,27 @@ mod tests {
         let (cix, _) = panel_cix(&shaped(), &skinned(SkinOn::Both, false));
         assert_eq!(cix.matches("NAME=ROUT\n").count(), 2);
         for r in routs(&cix) {
-            assert_eq!(values(r, "ZE")[0], "30.2000");
+            assert_eq!(deepest_ze(r), "30.2000");
         }
         // with the cleanup: the cut-out, the outline, then both again at full depth in one pass
         let opts = Opts { pass_depth: 6.0, ..skinned(SkinOn::Both, true) };
         let (cix, _) = panel_cix(&shaped(), &opts);
         let r = routs(&cix);
         assert_eq!(r.len(), 4);
-        let first_ze: Vec<String> = r.iter().map(|m| values(m, "ZE")[0].clone()).collect();
+        let first_ze: Vec<String> = r.iter().map(|m| deepest_ze(m)).collect();
         assert_eq!(first_ze, ["30.2000", "30.2000", "30.8270", "30.8270"]);
         let vtr: Vec<Option<String>> = r.iter().map(|m| values(m.split("NAME=START_POINT").next().unwrap(), "VTR").pop()).collect();
         assert_eq!(vtr, [Some("3".into()), Some("3".into()), None, None]);
         assert_eq!(values(&cix, "CRC"), ["2", "2", "2", "2"]);
         // outlines only: the cut-out goes through
         let (cix, _) = panel_cix(&shaped(), &skinned(SkinOn::Outlines, false));
-        let ze: Vec<String> = routs(&cix).iter().map(|m| values(m, "ZE")[0].clone()).collect();
+        let ze: Vec<String> = routs(&cix).iter().map(|m| deepest_ze(m)).collect();
         assert_eq!(ze, ["30.8270", "30.2000"]);
         // too thick for the board: through, and listed once
         let mut thick = skinned(SkinOn::Both, false);
         thick.onion.thickness = 20.0;
         let (cix, skipped) = panel_cix(&shaped(), &thick);
-        assert!(routs(&cix).iter().all(|m| values(m, "ZE")[0] == "30.8270"));
+        assert!(routs(&cix).iter().all(|m| deepest_ze(m) == "30.8270"));
         assert_eq!(skipped.iter().filter(|s| s.contains("onion skin 20 mm")).count(), 1, "{skipped:?}");
         assert!(crate::post::Post::notes(&BiesseCix, &opts).contains("Onion skin"));
     }
@@ -2261,7 +2382,7 @@ mod tests {
             {"id": "Base Side L", "x": 10.0, "y": 10.0, "rotation": 0, "length": 700.0, "width": 500.0, "origin": [0.0, 0.0]},
             {"id": "Base Side L", "x": 722.0, "y": 10.0, "rotation": 90, "length": 500.0, "width": 700.0, "origin": [0.0, 0.0]}]});
         let (cix, _) = sheet_cix(&sheet, [2800.0, 2070.0], &[shaped()], &skinned(crate::tooling::SkinOn::Both, true)).unwrap();
-        let ze: Vec<String> = routs(&cix).iter().map(|m| values(m, "ZE")[0].clone()).collect();
+        let ze: Vec<String> = routs(&cix).iter().map(|m| deepest_ze(m)).collect();
         assert_eq!(ze.len(), 8);
         assert!(ze[..4].iter().all(|z| z == "30.2000") && ze[4..].iter().all(|z| z == "30.8270"), "{ze:?}");
     }
@@ -2836,5 +2957,101 @@ ID=\"ca68af6b-43ec-486a-af61-f591dc6abcf9\" Label=\"\">\r\n      <Parameters>\r\
         assert!(window[0].contains("200 x 150"), "{window:?}");
         // the router takes all of an opening 18 wide
         assert!(loose(&opening(&[[100, 100], [300, 100], [300, 118], [100, 118]])).is_empty());
+    }
+
+    /// The farthest a rout goes below where it starts: its `ZE`s added up as they run.
+    fn deepest_ze(rout: &str) -> String {
+        let (mut at, mut most) = (0.0f64, 0.0f64);
+        for z in values(rout, "ZE") {
+            at += z.parse::<f64>().unwrap();
+            most = most.max(at);
+        }
+        format!("{:.4}", (most * 1000.0).round() / 1000.0)
+    }
+
+    /// The steepest a written ROUT goes down, as a slope, and the height it ends at.
+    fn slopes(start: P2, moves: &[(P2, f64)], dp: f64) -> (f64, f64, f64) {
+        let (mut at, mut z, mut steep, mut most) = (start, dp, 0.0f64, dp);
+        for &(to, dz) in moves {
+            if dz > 1e-9 {
+                steep = steep.max(dz / len2d(at, to));
+            }
+            z += dz;
+            most = most.max(z);
+            at = to;
+        }
+        (steep, z, most)
+    }
+
+    fn assert_ramped(p: &[P2], closed: bool, depth: f64) {
+        for dia in [3.175, 11.2] {
+            let (start, moves, dp) = ramped(p, closed, depth, dia);
+            let (steep, end, most) = slopes(start, &moves, dp);
+            assert!(steep <= 0.5 + 1e-6, "slope {steep} for {p:?} closed {closed} depth {depth}");
+            assert!((end - dp).abs() < 1e-6, "ends where it started, {end}");
+            assert!((most - depth).abs() < 1e-6, "reaches {most}, not {depth}");
+        }
+    }
+
+    #[test]
+    fn no_rout_goes_down_steeper_than_one_in_two_however_short_its_sides() {
+        let ring = |r: f64, n: usize| -> Vec<P2> {
+            (0..n).map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / n as f64;
+                [r * a.cos(), r * a.sin()]
+            }).collect()
+        };
+        let open: [Vec<P2>; 6] = [
+            // a short first segment, a short last one, both, and runs shorter than the ramp
+            vec![[0.0, 0.0], [0.25, 0.0], [300.0, 0.0]],
+            vec![[0.0, 0.0], [300.0, 0.0], [300.0, 0.25]],
+            vec![[0.0, 0.0], [0.2, 0.1], [40.0, 0.0], [40.2, 0.1]],
+            vec![[0.0, 0.0], [12.0, 0.0]],
+            vec![[0.0, 0.0], [1.0, 0.0]],
+            vec![[0.0, 0.0], [700.0, 0.0]],
+        ];
+        for depth in [2.0, 6.0, 19.177] {
+            for p in &open {
+                assert_ramped(p, false, depth);
+            }
+            // small squares, a long thin one, and curves made of short sides
+            for p in [vec![[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+                      vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]],
+                      vec![[0.0, 0.0], [130.0, 0.0], [130.0, 12.0], [0.0, 12.0]],
+                      vec![[0.0, 0.0], [700.0, 0.0], [700.0, 500.0], [0.0, 500.0]],
+                      ring(8.0, 90), ring(200.0, 720)] {
+                assert_ramped(&p, true, depth);
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_too_short_to_ramp_into_is_left_out_and_listed() {
+        let mut w = Writer::new(1000.0, 500.0, 18.0, "Ply");
+        w.rout(&[[5.0, 5.0], [5.4, 5.0]], false, 6.0, false, 0, "E6", 6.0);
+        assert_eq!(w.short, [[5.0, 5.0]]);
+        assert!(!w.out.contains("NAME=ROUT"));
+    }
+
+    #[test]
+    fn a_v_bit_run_that_starts_deep_is_led_in_down_the_run() {
+        // starts 6 deep, rising to the surface: the lead follows it, never deeper than the run
+        let run = [[0.0, 0.0, 6.0], [30.0, 0.0, 6.0], [36.0, 0.0, 0.0]];
+        let led = eased(&run);
+        assert!(led[0][2] < 0.05, "starts at the face");
+        assert!(led.ends_with(&run[1..]));
+        for w in led.windows(2) {
+            let (dz, dxy) = (w[1][2] - w[0][2], len2d([w[0][0], w[0][1]], [w[1][0], w[1][1]]));
+            assert!(dz <= 0.5 * dxy + 1e-6, "{w:?}");
+            assert!(w[1][2] <= 6.0 + 1e-9);
+        }
+        // a shorter run than the lead goes out and back as often as it takes
+        let short = [[0.0, 0.0, 6.0], [2.0, 0.0, 6.0]];
+        let led = eased(&short);
+        assert!(led.windows(2).all(|w| w[1][2] - w[0][2] <= 0.5 * (w[1][0] - w[0][0]).abs() + 1e-6));
+        // a shallow start and a dot are left alone
+        for run in [vec![[0.0, 0.0, 0.1], [30.0, 0.0, 6.0]], vec![[0.0, 0.0, 6.0], [0.01, 0.0, 6.0]]] {
+            assert_eq!(eased(&run).as_ref(), run.as_slice());
+        }
     }
 }

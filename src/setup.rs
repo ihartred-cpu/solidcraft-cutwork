@@ -117,6 +117,7 @@ pub fn save(params: &Value, saved: Option<&str>, read: tooling::Read, write: cra
     // every setting a run would refuse is refused now
     let mut tools = Tooling::from_options(&settings)?;
     let opts = crate::gcode::Opts::from_options(&settings)?;
+    crate::safety::Limits::from_options(&settings)?;
     let mut notes = Vec::new();
     let mut sized = after.contains_key("router_dia");
     if use_file && !file.is_empty() {

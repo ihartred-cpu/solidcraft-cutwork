@@ -1618,6 +1618,10 @@ impl crate::post::Post for GCode {
         s
     }
 
+    fn below(&self) -> f64 {
+        self.0.cut_below
+    }
+
     fn cuts(&self, program: &str) -> bool {
         program.lines().any(|l| ["G1 ", "G2 ", "G3 "].iter().any(|g| l.starts_with(g)))
     }

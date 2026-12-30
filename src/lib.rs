@@ -22,6 +22,7 @@ pub mod gcode;
 pub mod dxf;
 pub mod post;
 mod role;
+pub mod safety;
 mod section;
 pub mod setup;
 mod shape;
@@ -973,6 +974,17 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     if empty > 0 {
         message = format!("{empty} NO PROGRAM (nothing could be cut): {message}");
     }
+    // what was not checked is said in the message too, so silence never reads as a pass
+    let unchecked = written.iter().filter(|f| f.0.ends_with("report.txt")).find_map(|f| {
+        String::from_utf8_lossy(&f.1).lines().find(|l| l.starts_with(safety::HEAD) && l.contains("NOT DONE")).map(String::from)
+    });
+    if let Some(line) = unchecked {
+        let n = line.split_whitespace().nth(2).and_then(|n| n.parse::<u32>().ok());
+        message = match n {
+            Some(n) => format!("{message}. {n} safety check{} NOT DONE (see report.txt)", if n == 1 { "" } else { "s" }),
+            None => format!("{message}. Safety checks NOT DONE (see report.txt)"),
+        };
+    }
     if params[setup::FROM].is_string() {
         message = format!("{message}. {} from the machine setup", setup::router_line(&tools));
     }
@@ -1819,6 +1831,32 @@ mod tests {
         assert!(out["message"].as_str().unwrap().contains("1 NC files"));
         let mut write = |_: &str, _: &[u8]| Ok(());
         assert!(write_cix(&json!({"post": "gcode", "gcode_units": "cubits"}), &mut run, &mut no_file(), &mut write).unwrap_err().contains("mm or inch"));
+    }
+
+    #[test]
+    fn a_safety_limit_stops_every_file_and_a_passing_job_keeps_its_programs() {
+        for post in ["gcode", "biesse-cix"] {
+            let job = json!({"post": post, "review": "critical_only"});
+            let mut plain = machine();
+            plain.as_object_mut().unwrap().extend(job.as_object().unwrap().clone());
+            let mut limited = plain.clone();
+            limited["limit_x"] = json!(5000);
+            limited["limit_y"] = json!(3000);
+            limited["limit_x_back"] = json!(100);
+            limited["limit_y_back"] = json!(100);
+            let (_, before) = setup_job(None, &plain, true).unwrap();
+            let (out, after) = setup_job(None, &limited, true).unwrap();
+            let programs = |f: &[(String, String)]| f.iter().filter(|x| !x.0.ends_with("report.txt")).cloned().collect::<Vec<_>>();
+            assert_eq!(programs(&before), programs(&after), "{post}");
+            assert!(out["message"].as_str().unwrap().contains("NOT DONE (see report.txt)"), "{out}");
+            let report = &after.iter().find(|f| f.0 == "report.txt").unwrap().1;
+            assert!(report.contains("SAFETY CHECKS: ") && report.contains("NOT CHECKED  tool reach"), "{report}");
+            // from the machine setup, too narrow: nothing at all is written
+            let mut saved = machine();
+            saved["limit_x"] = json!(100);
+            let e = setup_job(Some(&saved), &job, false).unwrap_err();
+            assert!(e.contains("safety problem") && e.contains("outside the travel"), "{e}");
+        }
     }
 
     /// The cabinet side of `edge_cuts_job`, written by `write_machine_files` with `saved` as the
