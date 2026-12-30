@@ -30,7 +30,8 @@ In **Machine setup**, under **Safety limits**. All in mm. Read them off your mac
 | **Maximum rpm per tool** | Speeds the program sets, such as `router=18000, foldhead=5000` | Off the tool or blade |
 
 The tools are `router`, `vbit`, `saw`, `foldsaw`, `foldhead`, `drill` and `groove`. Give one size with its diameter,
-such as `drill35=30` or `groove6.35=12`. These go by the job the tool does: **change them when you change the tool.**
+such as `drill35=30` or `groove6.35=12`. If one blade cuts both grooves and folds under one name, `saw` covers
+`foldsaw` too, unless you give `foldsaw` its own. These go by the job the tool does: **change them when you change the tool.**
 
 ## Reading report.txt
 
