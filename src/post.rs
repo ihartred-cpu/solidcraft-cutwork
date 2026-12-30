@@ -149,7 +149,8 @@ fn not_cut(out: &Value, layout: &str, saw: bool, panels: &[Value], post: &dyn Po
 /// The job's files, as (file name, bytes): a program per sheet (`layout` `sheets`, nested by the
 /// plugin's own `nest`) or per panel (`panels`), the paperwork and `report.txt`, which opens with
 /// the post's notes, then the tooling (from `source`) and the part spacing. Refuses a nest whose
-/// spacing is narrower than the router before anything is laid flat (`check_spacing`).
+/// spacing is narrower than the router before anything is laid flat (`check_spacing`). The names
+/// returned are without `lead`, which the caller puts on them.
 pub fn files(
     options: &Value,
     run: crate::Run,
@@ -157,6 +158,7 @@ pub fn files(
     tools: &Tooling,
     source: &Source,
     wanted: Option<&mut crate::view::Wanted>,
+    lead: &str,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let layout = options["layout"].as_str().unwrap_or("sheets");
     // sheets cut on the beam saw: the router only bores and shapes each part, a program per part
@@ -180,7 +182,12 @@ pub fn files(
     // what this post cannot cut with these tools is only known once it has tried: a groove
     // narrower than every router must be read before the files are written, not found after
     let mut made = VecDeque::new();
-    let review = crate::review::with(review, not_cut(&out, layout, saw.is_some(), &panels, post, tools, &mut made)?);
+    let cannot = not_cut(&out, layout, saw.is_some(), &panels, post, tools, &mut made)?;
+    // stop here, before the rest of the run's processing is spent on a plan that is short
+    if crate::carve::gave_up() {
+        return Err(crate::carve::TOO_BIG.into());
+    }
+    let review = crate::review::with(review, cannot);
     crate::review::gate(&review, options)?;
     // the sheet to be drawn, as its program says it: the same call the file is written by
     if let (Some(wanted), "sheets", None) = (wanted, layout, &saw) {
@@ -251,10 +258,13 @@ pub fn files(
     let warnings_of = |v: &Value| -> Vec<String> {
         v["warnings"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).map(String::from).collect()
     };
+    // `lead` goes on the front of every file the caller writes (the job's name), so the operator
+    // must read it wherever a program is named: the report, the nest sheets and the labels
+    let named = |stem: &str| format!("{lead}{stem}");
     // what the report calls a program, or the run of them it was written as
     let listed = |stem: &str, text: &str| match text.split(crate::gcode::NEXT_FILE).count() {
-        1 => file_name(stem),
-        n => format!("{} to {} (run in order, set Z0 before each)", file_name(&format!("{stem}_1of{n}")), file_name(&format!("{stem}_{n}of{n}"))),
+        1 => file_name(&named(stem)),
+        n => format!("{} to {} (run in order, set Z0 before each)", file_name(&named(&format!("{stem}_1of{n}"))), file_name(&named(&format!("{stem}_{n}of{n}")))),
     };
     let push = |files: &mut Vec<(String, Vec<u8>)>, stem: &str, text: String| {
         if post.ext().is_some() {
@@ -283,7 +293,7 @@ pub fn files(
             let names: Vec<&str> = sheet["parts"].as_array().into_iter().flatten().filter_map(|p| p["id"].as_str()).collect();
             if saw.is_some() {
                 // the pattern is the saw's; each part's own program follows
-                let _ = writeln!(report, "{stem} (saw pattern)  {} parts: {}", names.len(), names.join(", "));
+                let _ = writeln!(report, "{} (saw pattern)  {} parts: {}", named(&stem), names.len(), names.join(", "));
                 for (k, name) in names.iter().enumerate() {
                     let program = match (post.ext(), panels.iter().find(|p| p["name"] == *name)) {
                         (Some(_), Some(panel)) => {
@@ -292,13 +302,13 @@ pub fn files(
                             let _ = writeln!(report, "  {}  {name}{}", listed(&pstem, &text), if panel["flipped"] == true { "  (turned over)" } else { "" });
                             note(&mut report, &skipped);
                             push(&mut files, &pstem, text);
-                            pstem
+                            named(&pstem)
                         }
-                        _ => stem.clone(),
+                        _ => named(&stem),
                     };
                     labels.push(crate::paper::Label { panel: name.to_string(), program, number: k + 1, sheet: sheet["index"].as_u64().unwrap_or(0) });
                 }
-                programs.push(stem.clone());
+                programs.push(named(&stem));
                 continue;
             }
             let (text, skipped) = match made.pop_front() {
@@ -310,13 +320,13 @@ pub fn files(
             for (k, name) in names.iter().enumerate() {
                 labels.push(crate::paper::Label {
                     panel: name.to_string(),
-                    program: if uncut.contains(name) { NOT_CUT_OUT.to_string() } else { stem.clone() },
+                    program: if uncut.contains(name) { NOT_CUT_OUT.to_string() } else { named(&stem) },
                     number: k + 1,
                     sheet: sheet["index"].as_u64().unwrap_or(0),
                 });
             }
-            programs.push(if written { stem.clone() } else { NO_PROGRAM.to_string() });
-            let head = if written { file_name(&stem) } else { format!("{NO_PROGRAM} for {stem} (nothing on it can be cut)") };
+            programs.push(if written { named(&stem) } else { NO_PROGRAM.to_string() });
+            let head = if written { file_name(&named(&stem)) } else { format!("{NO_PROGRAM} for {} (nothing on it can be cut)", named(&stem)) };
             let _ = writeln!(report, "{head}  {} parts: {}", names.len(), names.join(", "));
             if !uncut.is_empty() {
                 let _ = writeln!(report, "    {} of {} parts are {NOT_CUT_OUT}: {}", uncut.len(), names.len(), uncut.join(", "));
@@ -335,6 +345,7 @@ pub fn files(
             }
             if text.contains(crate::gcode::NEXT_FILE) {
                 let n = text.split(crate::gcode::NEXT_FILE).count();
+                let stem = named(&stem);
                 lines.push(format!("{n} PROGRAMS, {stem}_1of{n} to {n}of{n}: run in order, set Z0 for each bit"));
                 let _ = writeln!(report, "    written as {n} programs, one per bit, {stem}_1of{n} to {stem}_{n}of{n}: run in order, set Z0 before each");
             }
@@ -381,7 +392,7 @@ pub fn files(
         for panel in &panels {
             let name = panel["name"].as_str().unwrap_or("panel");
             let stem = unique(file_stem(name), &mut taken);
-            labels.push(crate::paper::Label { panel: name.into(), program: stem.clone(), number: 0, sheet: 0 });
+            labels.push(crate::paper::Label { panel: name.into(), program: named(&stem), number: 0, sheet: 0 });
             let (text, skipped) = post.panel(panel, tools)?;
             let _ = writeln!(report, "{}  {name}{}", listed(&stem, &text), if panel["flipped"] == true { "  (turned over)" } else { "" });
             note(&mut report, &skipped);

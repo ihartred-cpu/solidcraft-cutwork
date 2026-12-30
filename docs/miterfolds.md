@@ -2,6 +2,8 @@
 
 Boards that meet at a miter in the model (a waterfall end, a boxed post) can be cut as one piece and folded. Turn on **Fold mitered boards** and Cutwork finds them by themselves, lays them out as one flat piece with fold lines, and nests that piece when it fits the sheet. **No fold from Cutwork has been cut on a machine yet: fold a scrap of the same board first.**
 
+![A nest sheet with three boards laid out as one piece with two fold lines](images/miterfold.png)
+
 - **What is joined.** Two boards whose mitered faces lie on each other in the model (within 0.2 mm, both edges of the miter), of the same material and thickness. Any angle, and boards of different lengths.
 - **What stays apart.** Boards stay separate mitered parts when the one piece would be bigger than the sheet inside its edge trim, would overlap itself, would leave two boards too close for the router to cut apart, would turn the grain at the fold, or would need a fold cut from the other face. As many boards as fit are still joined, longest miters first. The report says why each of the others was left.
 - **Boxes.** A closed box has one corner that cannot be folded. Its shortest corner is left open, and both its edges stay mitered.

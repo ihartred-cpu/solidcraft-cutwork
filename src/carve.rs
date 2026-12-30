@@ -102,7 +102,7 @@ impl Cutters {
 }
 
 /// What carving one panel takes.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Plan {
     /// The router's runs over flat floors (open), and once round each (closed), at `floor` deep.
     pub clear: Vec<Vec<P2>>,
@@ -127,59 +127,154 @@ const RING: f64 = 0.3;
 const MIN_OBJECT_ANGLE: f64 = 40.0;
 /// How far a simplified stroke may stray, mm.
 const TOLERANCE: f64 = 0.03;
+/// The cells a side of the blocks a floor's distances are worked out in.
+const BLOCK: usize = 4;
+/// The shortest piece of a run that `settle` splits further, mm.
+const SHORTEST: f64 = 0.15;
+/// The longest a side is left in `Sides`, mm.
+const PIECE: f64 = 2.0;
 
-/// The mouth's sides, bucketed, so the nearest one is found without trying them all.
+/// The mouth's sides in a tree of boxes, so the nearest one is found without trying them all,
+/// however far off it is.
 struct Sides {
-    cell: f64,
-    at: HashMap<(i64, i64), Vec<[P2; 2]>>,
+    pieces: Vec<[P2; 2]>,
+    /// Boxes round runs of `pieces`: low corner, high corner, then the run (`from`, `to`) or,
+    /// for a box of two boxes, where the second is (the first follows it) and `to` = 0.
+    boxes: Vec<([f64; 4], usize, usize)>,
 }
 
+/// The most sides in a box that is not split again.
+const LEAF: usize = 6;
+
 impl Sides {
-    fn new(r: &Region, cell: f64) -> Sides {
-        let mut at: HashMap<(i64, i64), Vec<[P2; 2]>> = HashMap::new();
-        let c = |v: f64| (v / cell).floor() as i64;
+    fn new(r: &Region) -> Sides {
+        let mut pieces = Vec::new();
         for ring in r.rings() {
             let n = ring.len();
             for i in 0..n {
                 let (a, b) = (ring[i], ring[(i + 1) % n]);
-                // long sides are cut up so each piece sits in few buckets
-                let k = ((b[0] - a[0]).hypot(b[1] - a[1]) / cell).ceil().max(1.0) as usize;
+                // long sides are cut up so the boxes stay small
+                let k = ((b[0] - a[0]).hypot(b[1] - a[1]) / PIECE).ceil().max(1.0) as usize;
                 for j in 0..k {
                     let lerp = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-                    let (p, q) = (lerp(j as f64 / k as f64), lerp((j + 1) as f64 / k as f64));
-                    for x in c(p[0].min(q[0]))..=c(p[0].max(q[0])) {
-                        for y in c(p[1].min(q[1]))..=c(p[1].max(q[1])) {
-                            at.entry((x, y)).or_default().push([p, q]);
-                        }
-                    }
+                    pieces.push([lerp(j as f64 / k as f64), lerp((j + 1) as f64 / k as f64)]);
                 }
             }
         }
-        Sides { cell, at }
+        let mut sides = Sides { pieces, boxes: Vec::new() };
+        sides.split(0, sides.pieces.len());
+        sides
+    }
+
+    fn split(&mut self, from: usize, to: usize) {
+        let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for q in self.pieces[from..to].iter().flatten() {
+            b = [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])];
+        }
+        let at = self.boxes.len();
+        self.boxes.push((b, from, to));
+        if to - from <= LEAF {
+            return;
+        }
+        let axis = usize::from(b[3] - b[1] > b[2] - b[0]);
+        let mid = (from + to) / 2;
+        self.pieces[from..to].select_nth_unstable_by(mid - from, |p, q| (p[0][axis] + p[1][axis]).total_cmp(&(q[0][axis] + q[1][axis])));
+        self.split(from, mid);
+        let second = self.boxes.len();
+        self.split(mid, to);
+        self.boxes[at] = (b, second, 0);
     }
 
     /// How far `p` is from the nearest side, up to `reach`.
     fn near(&self, p: P2, reach: f64) -> f64 {
-        let c = |v: f64| (v / self.cell).floor() as i64;
-        let (x, y) = (c(p[0]), c(p[1]));
+        // a box no nearer than this cannot hold a nearer side (a hair over, for rounding)
+        let away = |b: &[f64; 4]| {
+            let dx = (b[0] - p[0]).max(p[0] - b[2]).max(0.0);
+            let dy = (b[1] - p[1]).max(p[1] - b[3]).max(0.0);
+            (dx * dx + dy * dy) * (1.0 - 1e-9)
+        };
         let mut best = reach;
-        let mut k = 0i64;
-        loop {
-            for dx in -k..=k {
-                for dy in -k..=k {
-                    if dx.abs() != k && dy.abs() != k {
-                        continue;
-                    }
-                    for s in self.at.get(&(x + dx, y + dy)).into_iter().flatten() {
-                        best = best.min(to_segment(p, s[0], s[1]));
+        let mut todo = [(0usize, 0.0f64); 64];
+        let mut n = 1;
+        while n > 0 {
+            n -= 1;
+            let (at, d) = todo[n];
+            if d >= best * best {
+                continue;
+            }
+            let (_, from, to) = self.boxes[at];
+            if to > 0 {
+                for &[a, b] in &self.pieces[from..to] {
+                    // most are too far off to matter, which needs no square root to tell
+                    if away_from(p, a, b) < best * best {
+                        best = best.min(to_segment(p, a, b));
                     }
                 }
+                continue;
             }
-            if best <= k as f64 * self.cell {
-                return best;
-            }
-            k += 1;
+            let (a, b) = ((at + 1, away(&self.boxes[at + 1].0)), (from, away(&self.boxes[from].0)));
+            // the nearer box last, so it is looked in first
+            let (far, close) = if a.1 < b.1 { (b, a) } else { (a, b) };
+            todo[n] = far;
+            todo[n + 1] = close;
+            n += 2;
         }
+        best
+    }
+}
+
+/// The square of how far `p` is from the segment `a`-`b`, a hair under for rounding.
+fn away_from(p: P2, a: P2, b: P2) -> f64 {
+    let (x, y, u, v) = (b[0] - a[0], b[1] - a[1], p[0] - a[0], p[1] - a[1]);
+    let l2 = x * x + y * y;
+    let k = if l2 == 0.0 { 0.0 } else { ((u * x + v * y) / l2).clamp(0.0, 1.0) };
+    let (dx, dy) = (u - k * x, v - k * y);
+    (dx * dx + dy * dy) * (1.0 - 1e-9)
+}
+
+/// `Region::holds` for many points: the sides filed by the height they span, so a point is only
+/// tried against those level with it.
+struct Inside {
+    low: f64,
+    band: f64,
+    /// Per band: (ring, side's two ends).
+    bands: Vec<Vec<(usize, P2, P2)>>,
+    rings: usize,
+}
+
+impl Inside {
+    fn new(r: &Region) -> Inside {
+        let (low, high) = r.rings().flatten().fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p[1]), a.1.max(p[1])));
+        let count: usize = r.rings().map(Vec::len).sum();
+        let n = (count / 4).clamp(1, 4096);
+        let band = ((high - low) / n as f64).max(1e-9);
+        let mut bands = vec![Vec::new(); n];
+        for (g, ring) in r.rings().enumerate() {
+            let len = ring.len();
+            for i in 0..len {
+                let (a, b) = (ring[i], ring[(i + len - 1) % len]);
+                let at = |y: f64| (((y - low) / band) as usize).min(n - 1);
+                for list in &mut bands[at(a[1].min(b[1]))..=at(a[1].max(b[1]))] {
+                    list.push((g, a, b));
+                }
+            }
+        }
+        Inside { low, band, bands, rings: r.holes.len() + 1 }
+    }
+
+    fn holds(&self, p: P2, odd: &mut Vec<bool>) -> bool {
+        let at = (p[1] - self.low) / self.band;
+        if at < -1.0 || at > self.bands.len() as f64 + 1.0 {
+            return false;
+        }
+        odd.clear();
+        odd.resize(self.rings, false);
+        for &(g, a, b) in &self.bands[(at.max(0.0) as usize).min(self.bands.len() - 1)] {
+            if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+                odd[g] = !odd[g];
+            }
+        }
+        odd[0] && !odd[1..].iter().any(|&h| h)
     }
 }
 
@@ -204,7 +299,11 @@ fn axis(r: &Region, sides: &Sides) -> Vec<Vec<P3>> {
         let count = pts.len() - start;
         on.extend((0..count).map(|j| (g, j, count)));
     }
+    if !spend(pts.len() as f64 * PER_SAMPLE) {
+        return Vec::new();
+    }
     let tri = delaunator::triangulate(&pts);
+    let (within, mut odd) = (Inside::new(r), Vec::new());
     let centres: Vec<Option<(P2, f64)>> = tri
         .triangles
         .chunks(3)
@@ -218,7 +317,7 @@ fn axis(r: &Region, sides: &Sides) -> Vec<Vec<P3>> {
             let ux = (cy * (bx * bx + by * by) - by * (cx * cx + cy * cy)) / d;
             let uy = (bx * (cx * cx + cy * cy) - cx * (bx * bx + by * by)) / d;
             let p = [a.x + ux, a.y + uy];
-            r.holds(p).then(|| (p, ux.hypot(uy)))
+            within.holds(p, &mut odd).then(|| (p, ux.hypot(uy)))
         })
         .collect();
     // centres closer than a hundredth are one node
@@ -287,6 +386,37 @@ fn axis(r: &Region, sides: &Sides) -> Vec<Vec<P3>> {
     runs
 }
 
+/// Depth is read off the straight line between two points of a run, and where they are far apart
+/// the mouth can come nearer in between than that line says, so the bit would cut the wall. Puts
+/// points in, each with the room really there, until the line is nowhere over by more than
+/// `TOLERANCE`.
+fn settle(run: &[P3], sides: &Sides) -> Vec<P3> {
+    let mut out: Vec<P3> = run.first().copied().into_iter().collect();
+    for &end in run.iter().skip(1) {
+        let mut ahead = vec![end];
+        while let Some(&b) = ahead.last() {
+            let a = *out.last().expect("a run has a start");
+            let part = |k: f64| [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k);
+            // looked at every `SHORTEST` along, so nothing comes near in between unseen
+            let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let n = (length / SHORTEST).ceil() as usize;
+            let over = length > SHORTEST
+                && (1..n).any(|k| {
+                    let q = part(k as f64 / n as f64);
+                    sides.near([q[0], q[1]], q[2] + 1.0) < q[2] - TOLERANCE
+                });
+            if over {
+                let m = part(0.5);
+                ahead.push([m[0], m[1], sides.near([m[0], m[1]], m[2] + 1.0)]);
+            } else {
+                out.push(b);
+                ahead.pop();
+            }
+        }
+    }
+    out
+}
+
 /// Douglas-Peucker in (x, y, depth).
 fn simplify(p: &[P3]) -> Vec<P3> {
     if p.len() < 3 {
@@ -315,31 +445,54 @@ fn simplify(p: &[P3]) -> Vec<P3> {
     p.iter().zip(keep).filter(|(_, k)| *k).map(|(q, _)| *q).collect()
 }
 
-/// Lines where `v` (a grid `w` wide) crosses `level`, as joined polylines in grid units.
-fn contour(v: &[f64], w: usize, h: usize, level: f64) -> Vec<Vec<P2>> {
+/// Lines where `v` (a grid `w` wide) crosses each of `levels` (rising), as joined polylines in
+/// grid units, handed to `take` level by level. The grid is gone over once, to note which cells
+/// each level crosses.
+fn contours(v: &[f64], w: usize, levels: &[f64], mut take: impl FnMut(usize, Vec<Vec<P2>>)) {
+    let h = v.len() / w;
+    let mut cells: Vec<Vec<u32>> = vec![Vec::new(); levels.len()];
+    for y in 0..h - 1 {
+        for x in 0..w - 1 {
+            let i = y * w + x;
+            let c = [v[i], v[i + 1], v[i + w + 1], v[i + w]];
+            let (low, high) = c.iter().fold((c[0], c[0]), |a, &q| (a.0.min(q), a.1.max(q)));
+            let from = levels.partition_point(|&l| l <= low);
+            for (n, _) in levels.iter().enumerate().skip(from).take_while(|(_, &l)| l <= high) {
+                cells[n].push(i as u32);
+            }
+        }
+    }
+    for (n, list) in cells.iter_mut().enumerate() {
+        take(n, contour(v, w, levels[n], &std::mem::take(list)));
+    }
+}
+
+/// The lines where `v` crosses `level`, through `cells` (each a cell's low corner).
+fn contour(v: &[f64], w: usize, level: f64, cells: &[u32]) -> Vec<Vec<P2>> {
     // each crossing is named by the grid edge it is on, so neighbouring cells join exactly
     let mut at: HashMap<usize, P2> = HashMap::new();
     let mut link: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for y in 0..h - 1 {
-        for x in 0..w - 1 {
-            let c = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)];
-            let val = c.map(|(i, j)| v[j * w + i] - level);
-            let mut cross = Vec::new();
-            for k in 0..4 {
-                let (a, b) = (val[k], val[(k + 1) % 4]);
-                if (a >= 0.0) != (b >= 0.0) {
-                    let ((ax, ay), (bx, by)) = (c[k], c[(k + 1) % 4]);
-                    let key = (ay.min(by) * w + ax.min(bx)) * 2 + usize::from(ax == bx);
-                    let t = a / (a - b);
-                    at.insert(key, [ax as f64 + (bx as f64 - ax as f64) * t, ay as f64 + (by as f64 - ay as f64) * t]);
-                    cross.push(key);
-                }
+    for &i in cells {
+        let (x, y) = (i as usize % w, i as usize / w);
+        let c = [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)];
+        let val = c.map(|(i, j)| v[j * w + i] - level);
+        let mut cross = [0usize; 4];
+        let mut found = 0;
+        for k in 0..4 {
+            let (a, b) = (val[k], val[(k + 1) % 4]);
+            if (a >= 0.0) != (b >= 0.0) {
+                let ((ax, ay), (bx, by)) = (c[k], c[(k + 1) % 4]);
+                let key = (ay.min(by) * w + ax.min(bx)) * 2 + usize::from(ax == bx);
+                let t = a / (a - b);
+                at.insert(key, [ax as f64 + (bx as f64 - ax as f64) * t, ay as f64 + (by as f64 - ay as f64) * t]);
+                cross[found] = key;
+                found += 1;
             }
-            for pair in cross.chunks(2) {
-                if let [a, b] = pair {
-                    link.entry(*a).or_default().push(*b);
-                    link.entry(*b).or_default().push(*a);
-                }
+        }
+        for pair in cross[..found].chunks(2) {
+            if let [a, b] = pair {
+                link.entry(*a).or_default().push(*b);
+                link.entry(*b).or_default().push(*a);
             }
         }
     }
@@ -380,24 +533,62 @@ fn floor(r: &Region, sides: &Sides, reach: f64, limit: f64, c: &Cutters, plan: &
     let w = ((hi[0] - lo[0]) / cell).ceil() as usize + 2;
     let h = ((hi[1] - lo[1]) / cell).ceil() as usize + 2;
     let place = |p: P2| [lo[0] + p[0] * cell, lo[1] + p[1] * cell];
-    // signed distance from the mouth: positive inside
-    let d: Vec<f64> = (0..w * h)
-        .map(|i| {
-            let p = place([(i % w) as f64, (i / w) as f64]);
-            let near = sides.near(p, 1e6);
-            if r.holds(p) { near } else { -near }
-        })
-        .collect();
+    // signed distance from the mouth: positive inside. Only the floor matters (what is `reach` or
+    // more inside), so a block of cells whose middle shows none of it can come near is not gone
+    // over cell by cell
+    let (within, mut odd) = (Inside::new(r), Vec::new());
+    let mut d = vec![0.0f64; w * h];
+    let half = (BLOCK - 1) as f64 / 2.0;
+    let off = half * cell * std::f64::consts::SQRT_2;
+    // every block is looked at once, so it is paid for before any is
+    if !spend((w * h) as f64 * PER_CELL_SEEN) {
+        return;
+    }
+    let mut near_floor = Vec::new();
+    for by in (0..h).step_by(BLOCK) {
+        for bx in (0..w).step_by(BLOCK) {
+            let mid = place([bx as f64 + half, by as f64 + half]);
+            let near = sides.near(mid, 1e6);
+            let inside = within.holds(mid, &mut odd);
+            // short of the floor's edge by two cells and more, or wholly outside the mouth
+            if near + off + 2.0 * cell < reach || (!inside && near > off && reach > 2.0 * cell) {
+                if !inside {
+                    for y in by..(by + BLOCK).min(h) {
+                        d[y * w + bx..y * w + (bx + BLOCK).min(w)].fill(-1.0);
+                    }
+                }
+                continue;
+            }
+            near_floor.push((bx, by, near + off + cell * 0.01));
+        }
+    }
+    if !spend((near_floor.len() * BLOCK * BLOCK) as f64 * PER_CELL) {
+        return;
+    }
+    for (bx, by, bound) in near_floor {
+        for y in by..(by + BLOCK).min(h) {
+            for x in bx..(bx + BLOCK).min(w) {
+                let p = place([x as f64, y as f64]);
+                let near = sides.near(p, bound);
+                d[y * w + x] = if within.holds(p, &mut odd) { near } else { -near };
+            }
+        }
+    }
     let radius = c.router / 2.0;
     // where the router's centre may go
     let fits: Vec<bool> = d.iter().map(|v| *v >= reach + radius).collect();
     let mut covered = vec![false; w * h];
     if fits.iter().any(|f| *f) {
         let k = (radius / cell).floor() as i64;
-        let disc: Vec<(i64, i64)> = (-k..=k).flat_map(|x| (-k..=k).map(move |y| (x, y))).filter(|(x, y)| ((x * x + y * y) as f64).sqrt() * cell <= radius - 0.5 * cell).collect();
+        // the router's disc, as how far it reaches each side of its centre, row by row
+        let disc: Vec<(i64, i64)> = (-k..=k)
+            .filter_map(|y| (0..=k).rev().find(|x| ((x * x + y * y) as f64).sqrt() * cell <= radius - 0.5 * cell).map(|x| (x, y)))
+            .collect();
         // cells the router's centre really runs over: only these clear the floor round them
         let mut run_on: Vec<usize> = Vec::new();
-        for run in contour(&d, w, h, reach + radius) {
+        let mut around = Vec::new();
+        contours(&d, w, &[reach + radius], |_, runs| around = runs);
+        for run in around {
             run_on.extend(run.iter().map(|p| (p[1].round() as usize).min(h - 1) * w + (p[0].round() as usize).min(w - 1)));
             plan.walls.push(thin(&run.iter().map(|&p| place(p)).collect::<Vec<_>>()));
         }
@@ -420,21 +611,37 @@ fn floor(r: &Region, sides: &Sides, reach: f64, limit: f64, c: &Cutters, plan: &
                 x += 1;
             }
         }
+        // each row's stretches are marked at their ends, then filled in one pass
+        let mut marks = vec![0i32; (w + 1) * h];
         for i in run_on {
             let (x, y) = ((i % w) as i64, (i / w) as i64);
-            for (dx, dy) in &disc {
-                let (a, b) = (x + dx, y + dy);
-                if a >= 0 && b >= 0 && (a as usize) < w && (b as usize) < h {
-                    covered[b as usize * w + a as usize] = true;
+            for &(half, dy) in &disc {
+                let b = y + dy;
+                if b >= 0 && (b as usize) < h {
+                    let (from, to) = ((x - half).max(0) as usize, (x + half).min(w as i64 - 1) as usize);
+                    marks[b as usize * (w + 1) + from] += 1;
+                    marks[b as usize * (w + 1) + to + 1] -= 1;
                 }
+            }
+        }
+        for y in 0..h {
+            let mut on = 0;
+            for x in 0..w {
+                on += marks[y * (w + 1) + x];
+                covered[y * w + x] = on > 0;
             }
         }
     }
     let deepest = d.iter().copied().fold(0.0, f64::max);
+    let mut levels = Vec::new();
     let mut level = reach;
-    let mut first = true;
     while level <= deepest {
-        for run in contour(&d, w, h, level) {
+        levels.push(level);
+        level += RING;
+    }
+    contours(&d, w, &levels, |n, runs| {
+        let first = n == 0;
+        for run in runs {
             // what the router has not cleared, widened a little so a ring is not chopped into
             // specks and the bit laps into the router's floor
             let open: Vec<bool> = run
@@ -458,9 +665,7 @@ fn floor(r: &Region, sides: &Sides, reach: f64, limit: f64, c: &Cutters, plan: &
                 plan.strokes.push(simplify(&piece));
             }
         }
-        level += RING;
-        first = false;
-    }
+    });
 }
 
 /// Runs in an order that keeps the bit's travel short; runs that meet are joined.
@@ -490,17 +695,82 @@ fn order(mut runs: Vec<Vec<P3>>) -> Vec<Vec<P3>> {
     out
 }
 
+/// What planning costs, in millions of instructions: per sample round a mouth, per cell of a wide
+/// floor's grid, and per cell near enough the floor to be measured. Fitted to runs in SolidCraft
+/// 0.77.
+const PER_SAMPLE: f64 = 0.03;
+const PER_CELL_SEEN: f64 = 0.0015;
+const PER_CELL: f64 = 0.02;
+/// The most one run plans. SolidCraft ends a run at 20,000 of these (`fuel` in `plugin.json`);
+/// the rest is for laying the board flat and writing the programs.
+const BUDGET: f64 = 16_000.0;
+
+/// What a run that gave up says.
+pub const TOO_BIG: &str = "Nothing written: this is more V-carving than one run can plan (SolidCraft gives a plugin a \
+    fixed amount of processing). Carve fewer boards at a time (Name contains picks them), make the lettering \
+    smaller, or split the words over two boards.";
+
+/// The plans made so far, and what has been spent on them. A run asks for the same part's plan several
+/// times (its own program, its sheet's, each copy), so each is worked out once.
+#[derive(Default)]
+struct Memo {
+    done: HashMap<Vec<u64>, std::rc::Rc<Plan>>,
+    spent: f64,
+}
+
+thread_local! {
+    static MEMO: std::cell::RefCell<Memo> = std::cell::RefCell::default();
+}
+
+/// Starts a run afresh.
+pub fn reset() {
+    MEMO.with(|m| *m.borrow_mut() = Memo::default());
+}
+
+/// Whether the run asked for more V-carving than one run can plan: what was planned is then
+/// short, and nothing may be written.
+pub fn gave_up() -> bool {
+    MEMO.with(|m| m.borrow().spent > BUDGET)
+}
+
+/// Takes `cost` from the run's budget; false when it does not fit.
+fn spend(cost: f64) -> bool {
+    MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        m.spent += cost;
+        m.spent <= BUDGET
+    })
+}
+
 /// Everything it takes to carve `regions` in a board `t` thick.
 pub fn plan(regions: &[Region], t: f64, c: &Cutters) -> Plan {
+    let mut key: Vec<u64> = [t, c.angle, c.dia, c.max_depth, c.router, c.stepover].map(f64::to_bits).to_vec();
+    for r in regions {
+        key.push(r.holes.len() as u64);
+        for ring in r.rings() {
+            key.push(ring.len() as u64);
+            key.extend(ring.iter().flatten().map(|v| v.to_bits()));
+        }
+    }
+    if let Some(done) = MEMO.with(|m| m.borrow().done.get(&key).cloned()) {
+        return (*done).clone();
+    }
+    let done = work_out(regions, t, c);
+    MEMO.with(|m| m.borrow_mut().done.insert(key, done.clone().into()));
+    done
+}
+
+fn work_out(regions: &[Region], t: f64, c: &Cutters) -> Plan {
     let limit = c.depth_limit(t);
     let slope = c.slope();
     let reach = limit * slope;
     let mut plan = Plan { floor: limit, ..Plan::default() };
     for r in regions {
-        let sides = Sides::new(r, 2.0);
+        let sides = Sides::new(r);
         let mut wide = false;
         let mut runs: Vec<Vec<P3>> = Vec::new();
         for run in axis(r, &sides) {
+            let run = settle(&run, &sides);
             // past the reach the floor is flat and cleared on its own
             let mut piece: Vec<P3> = Vec::new();
             for p in run {
@@ -511,7 +781,11 @@ pub fn plan(regions: &[Region], t: f64, c: &Cutters) -> Plan {
                     if let Some(&last) = piece.last() {
                         // carry the run up to the floor's edge
                         let k = ((reach - last[2] * slope) / (p[2] - last[2] * slope)).clamp(0.0, 1.0);
-                        piece.push([last[0] + (p[0] - last[0]) * k, last[1] + (p[1] - last[1]) * k, limit]);
+                        let at = [last[0] + (p[0] - last[0]) * k, last[1] + (p[1] - last[1]) * k];
+                        // the room there, not the room read off the line: between two
+                        // middles far apart the mouth can come nearer, and the bit would
+                        // cut the wall
+                        piece.push([at[0], at[1], sides.near(at, reach) / slope]);
                         runs.push(std::mem::take(&mut piece));
                     }
                 }
@@ -519,6 +793,9 @@ pub fn plan(regions: &[Region], t: f64, c: &Cutters) -> Plan {
             if !piece.is_empty() {
                 runs.push(piece);
             }
+        }
+        if gave_up() {
+            break;
         }
         plan.strokes.extend(order(runs.iter().map(|r| simplify(r)).collect()));
         if wide {
@@ -603,6 +880,21 @@ mod tests {
         // too narrow for the router: the V-bit rings the whole floor
         let thin = plan(&[Region { outer: rect(0.0, 0.0, 30.0, 9.0), holes: vec![] }], 18.0, &Cutters { max_depth: 3.0, ..BIT });
         assert!(thin.clear.is_empty() && thin.strokes.len() > 1);
+    }
+
+    #[test]
+    fn a_long_run_between_two_points_does_not_cut_a_wall_that_comes_nearer() {
+        // a notch reaches up toward the middle of a wide slot
+        let r = Region { outer: vec![[0.0, 0.0], [9.0, 0.0], [10.0, 3.0], [11.0, 0.0], [20.0, 0.0], [20.0, 8.0], [0.0, 8.0]], holes: vec![] };
+        let sides = Sides::new(&r);
+        let run = settle(&[[4.0, 4.0, 4.0], [16.0, 4.0, 4.0]], &sides);
+        assert!(run.len() > 2, "{run:?}");
+        for w in run.windows(2) {
+            for k in 0..=10 {
+                let q = [0, 1, 2].map(|i| w[0][i] + (w[1][i] - w[0][i]) * f64::from(k) / 10.0);
+                assert!(q[2] <= sides.near([q[0], q[1]], 9.0) + TOLERANCE + SHORTEST, "{q:?} in {run:?}");
+            }
+        }
     }
 
     #[test]

@@ -46,12 +46,24 @@ Air-cut the first job either way.
   ridges (about 0.15 mm with a 90 degree bit, 0.26 mm with 60).
 - A recess that runs out of the board's edge is not carved.
 - Kerf-bent parts are not carved.
+- One run can plan only so much carving, because SolidCraft gives a plugin a fixed amount of
+  processing. In tests the word SHOP carved with letters 200 mm tall and was refused at 250 mm, with
+  G-code. Past the limit nothing is written and the message says so: carve fewer boards at a time, or
+  make the lettering smaller.
+- SolidCraft lets a plugin write 1 MB to a file, and Biesse programs are long: SHOP fits at 120 mm
+  letters and not at 150 mm. Past that nothing is written and the message says which file was too big.
+- Very long wording is meshed a little coarser than `tolerance` to stay within SolidCraft's mesh
+  limit; the report says how much.
 
 ## Raised-letter signs
 
 For lettering that stands up from a recessed background, such as a sign from
 [Sign Maker](https://workshop.solidcraft.io/plugin/mrgreen/sign-maker), you don't need **Faces to V-carve**:
 Cutwork pockets round the letters.
+
+![The word EXIT standing up from a routed background inside a border](images/raised-sign.png)
+
+*Simulated from the G-code, not a photo of a cut.*
 
 1. **Join the text and border to the plate** so the sign is one body. Sign Maker leaves them as two; letters left
    as their own body are not read correctly.

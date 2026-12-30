@@ -14,6 +14,10 @@
 //!   follow tolerance smoothly (#25864: 15% finer can triple it), so a finer mesh is only asked
 //!   for where the guess leaves three times room under the limit; otherwise the coarse mesh,
 //!   which has been seen to fit, is used. A body meshed coarser than asked says so.
+//! - A free-form body with a face picked to V-carve is lettering: spline sides extruded, whose
+//!   count grows far slower than that guess (a 90 mm "SHOP": 546 triangles at 5 mm, 2292 at 0.05,
+//!   where the guess says 54600). Stopping at the first guess left the letters faceted, so it is
+//!   stepped finer, each step guessed the same way from the mesh before it.
 //!
 //! Once `model.mesh` takes a `max_triangles` (proposed in #25864), the coarse mesh and the guess
 //! can go: ask at the tolerance with that cap.
@@ -60,24 +64,28 @@ fn way(body: &Value, tolerance: f64) -> Way {
     }
 }
 
+/// The most finer meshes asked in steps after the coarse one, for lettering.
+const STEPS: usize = 5;
+
 /// The most `model.mesh` commands `read` sends for a body at `tolerance`.
-pub fn calls(body: &Value, tolerance: f64) -> usize {
+pub fn calls(body: &Value, tolerance: f64, lettered: bool) -> usize {
     match way(body, tolerance) {
         Way::Once => 1,
+        Way::Probe if lettered => 1 + STEPS,
         Way::Probe => 2,
         Way::TooBig(_) => 0,
     }
 }
 
-/// The tolerance (mm) to mesh a free-form body at, from its mesh at `COARSEST` (`triangles`,
+/// The tolerance (mm) to mesh a free-form body at, from its mesh at `from` (`triangles`,
 /// `vertices`): the one asked if the counts guessed there leave three times room under the
-/// limit, else the finest that does (to the next 0.01 mm up), but never coarser than `COARSEST`.
-fn finest_tolerance(triangles: usize, vertices: usize, tolerance: f64) -> f64 {
-    let fits = (triangles as f64 / AIM_TRIANGLES).max(vertices as f64 / AIM_VERTICES) * COARSEST;
+/// limit, else the finest that does (to the next 0.01 mm up), but never coarser than `from`.
+fn finest_tolerance(triangles: usize, vertices: usize, from: f64, tolerance: f64) -> f64 {
+    let fits = (triangles as f64 / AIM_TRIANGLES).max(vertices as f64 / AIM_VERTICES) * from;
     if fits <= tolerance {
-        return tolerance.min(COARSEST);
+        return tolerance.min(from);
     }
-    ((fits * 100.0).ceil() / 100.0).min(COARSEST)
+    ((fits * 100.0).ceil() / 100.0).min(from)
 }
 
 fn mesh_at(name: &str, tolerance: f64, run: Run) -> Result<Value, String> {
@@ -85,8 +93,9 @@ fn mesh_at(name: &str, tolerance: f64, run: Run) -> Result<Value, String> {
 }
 
 /// A body's mesh at `tolerance` (held to `COARSEST`), or as near as the limit allows, with a
-/// warning when it is coarser than asked. `body` is the body as `inspect.measure` gave it.
-pub fn read(name: &str, body: &Value, tolerance: f64, run: Run) -> Result<(Value, Option<String>), String> {
+/// warning when it is coarser than asked. `body` is the body as `inspect.measure` gave it,
+/// `lettered` whether a face of it was picked to V-carve.
+pub fn read(name: &str, body: &Value, tolerance: f64, lettered: bool, run: Run) -> Result<(Value, Option<String>), String> {
     let asked = tolerance.min(COARSEST);
     match way(body, tolerance) {
         Way::Once => Ok((mesh_at(name, asked, run)?, None)),
@@ -95,13 +104,19 @@ pub fn read(name: &str, body: &Value, tolerance: f64, run: Run) -> Result<(Value
              triangles and {MAX_VERTICES} vertices): use Reduce Mesh on it first"
         )),
         Way::Probe => {
-            let coarse = mesh_at(name, COARSEST, run)?;
-            let count = |key: &str| coarse[key].as_array().map_or(0, Vec::len);
-            let t = finest_tolerance(count("triangles"), count("positions"), asked);
-            let note = (t > asked).then(|| {
-                format!("meshed at {t} mm, coarser than the {asked} mm asked, to keep within SolidCraft's limit on a plugin's mesh: its curved edges may be off by up to {t} mm")
+            let (mut mesh, mut at) = (mesh_at(name, COARSEST, run)?, COARSEST);
+            for _ in 0..if lettered { STEPS } else { 1 } {
+                let count = |key: &str| mesh[key].as_array().map_or(0, Vec::len);
+                let t = finest_tolerance(count("triangles"), count("positions"), at, asked);
+                // a step that would barely change the mesh is not worth a command
+                if t >= at || (at < COARSEST && t > asked && t > 0.8 * at) {
+                    break;
+                }
+                (mesh, at) = (mesh_at(name, t, run)?, t);
+            }
+            let note = (at > asked).then(|| {
+                format!("meshed at {at} mm, coarser than the {asked} mm asked, to keep within SolidCraft's limit on a plugin's mesh: its curved edges may be off by up to {at} mm")
             });
-            let mesh = if t < COARSEST { mesh_at(name, t, run)? } else { coarse };
             Ok((mesh, note))
         }
     }
@@ -115,29 +130,29 @@ mod tests {
     #[test]
     fn a_free_form_body_is_meshed_as_fine_as_three_times_room_allows() {
         // small enough at 0.05: as asked
-        assert_eq!(finest_tolerance(40, 22, 0.05), 0.05);
-        assert_eq!(finest_tolerance(0, 0, 0.05), 0.05);
+        assert_eq!(finest_tolerance(40, 22, 5.0, 0.05), 0.05);
+        assert_eq!(finest_tolerance(0, 0, 5.0, 0.05), 0.05);
         // the ball 800 across (960 triangles, 482 vertices at 5 mm): its vertices decide
-        let t = finest_tolerance(960, 482, 0.05);
+        let t = finest_tolerance(960, 482, 5.0, 0.05);
         assert_eq!(t, 0.97);
         assert!(960.0 * 5.0 / t <= AIM_TRIANGLES && 482.0 * 5.0 / t <= AIM_VERTICES);
         // asked coarser than it needs: as asked
-        assert_eq!(finest_tolerance(960, 482, 2.0), 2.0);
+        assert_eq!(finest_tolerance(960, 482, 5.0, 2.0), 2.0);
         // the coarse mesh already past the aim: the coarse mesh, never coarser
-        assert_eq!(finest_tolerance(6000, 3002, 0.05), COARSEST);
-        assert_eq!(finest_tolerance(40, 22, 8.0), COARSEST);
+        assert_eq!(finest_tolerance(6000, 3002, 5.0, 0.05), COARSEST);
+        assert_eq!(finest_tolerance(40, 22, 5.0, 8.0), COARSEST);
     }
 
     #[test]
     fn the_faces_say_how_a_body_is_meshed() {
         let board = json!({"face_types": {"plane": 6, "cylinder": 4}});
         let sculpted = json!({"face_types": {"plane": 5, "bspline_surface": 1}});
-        assert_eq!(calls(&board, 0.05), 1);
-        assert_eq!(calls(&json!({"name": "from an older app"}), 0.05), 1);
-        assert_eq!(calls(&sculpted, 0.05), 2);
-        assert_eq!(calls(&sculpted, 5.0), 1);
-        assert_eq!(calls(&json!({"face_types": {"mesh": 12000}}), 0.05), 1);
-        assert_eq!(calls(&json!({"face_types": {"mesh": 20000}}), 0.05), 0);
+        assert_eq!(calls(&board, 0.05, false), 1);
+        assert_eq!(calls(&json!({"name": "from an older app"}), 0.05, false), 1);
+        assert_eq!(calls(&sculpted, 0.05, false), 2);
+        assert_eq!(calls(&sculpted, 5.0, false), 1);
+        assert_eq!(calls(&json!({"face_types": {"mesh": 12000}}), 0.05, false), 1);
+        assert_eq!(calls(&json!({"face_types": {"mesh": 20000}}), 0.05, false), 0);
         assert!(!free_form(&json!({"face_types": {"plane": 6, "sphere": 0}})));
     }
 

@@ -12,7 +12,8 @@
       "inspect.measure",
       "model.mesh",
       "component.list",
-      "component.metadata"
+      "component.metadata",
+      "model.faces"
     ],
     "entries": [
       {

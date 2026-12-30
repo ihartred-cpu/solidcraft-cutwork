@@ -499,22 +499,6 @@ enum Step {
 
 const STEPS: [Step; 3] = [Step::Drill, Step::Grooves, Step::Route];
 
-/// How much wider than the router a groove must be for the machine to offset the tool round it,
-/// mm, and the most it may be, in router diameters: above that, a worn (reground) bit would leave
-/// a strip down the middle.
-const LOOP_ROOM: f64 = 0.2;
-const LOOP_MOST: f64 = 1.75;
-
-/// The rectangle a groove `width` wide clears with a router `dia` across run along `a`-`b`,
-/// clockwise, so the inside is on the right. Its ends are where the tool's edge reaches.
-fn groove_loop(a: P2, b: P2, width: f64, dia: f64) -> [P2; 4] {
-    let d = unit2([b[0] - a[0], b[1] - a[1]]);
-    let n = [-d[1] * width / 2.0, d[0] * width / 2.0];
-    let a = [a[0] - d[0] * dia / 2.0, a[1] - d[1] * dia / 2.0];
-    let b = [b[0] + d[0] * dia / 2.0, b[1] + d[1] * dia / 2.0];
-    [[a[0] + n[0], a[1] + n[1]], [b[0] + n[0], b[1] + n[1]], [b[0] - n[0], b[1] - n[1]], [a[0] - n[0], a[1] - n[1]]]
-}
-
 /// What one panel adds to a file: its cuts, mapped by `place`, and what was left out.
 struct Cuts<'a> {
     w: &'a mut Writer,
@@ -1049,14 +1033,8 @@ impl Cuts<'_> {
                                 fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0]))), num(gdia)
                             ));
                         }
-                        if width >= gdia + LOOP_ROOM && width <= gdia * LOOP_MOST {
-                            // round the groove, the machine offsetting by its own tool table
-                            let path = groove_loop(a, b, width, gdia).map(|p| place.map(p));
-                            self.w.rout(&path, true, depth, through, CRC_RIGHT, &gtool, gdia);
-                        } else {
-                            for (pa, pb) in groove_passes(a, b, width, gdia) {
-                                self.w.rout(&[place.map(pa), place.map(pb)], false, depth, through, 0, &gtool, gdia);
-                            }
+                        for (pa, pb) in groove_passes(a, b, width, gdia) {
+                            self.w.rout(&[place.map(pa), place.map(pb)], false, depth, through, 0, &gtool, gdia);
                         }
                     }
                 },
@@ -1615,7 +1593,7 @@ pub fn files(options: &Value, run: crate::Run) -> Result<Vec<(String, Vec<u8>)>,
     // slots are checked against, and relieved for, the router that cuts them
     let mut options = options.clone();
     options["router_dia"] = serde_json::json!(tools.router_dia);
-    crate::post::files(&options, run, &BiesseCix, &tools, &crate::tooling::Source::Form, None)
+    crate::post::files(&options, run, &BiesseCix, &tools, &crate::tooling::Source::Form, None, "")
 }
 
 /// The Biesse CIX post: one CIX per sheet or panel, and a bSuite worklist for the job.
@@ -2188,17 +2166,15 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
     }
 
     #[test]
-    fn a_dado_narrower_than_the_router_is_cut_with_a_smaller_one_round_its_edges() {
+    fn a_dado_narrower_than_the_router_is_cut_with_a_smaller_one_in_passes() {
         let (cix, skipped) = panel_cix(&dado(6.731), &shop());
         let r = routs(&cix);
-        assert_eq!(r.len(), 1, "one 1/4 in loop clears 6.731");
-        // the machine offsets the tool: CRC 2 round the groove itself, clockwise
-        assert!(r[0].contains("CRC,VALUE=2"), "{}", r[0]);
+        assert_eq!(r.len(), 2, "two 1/4 in passes clear 6.731");
         assert!(r.iter().all(|x| x.contains("TNM,VALUE=\"1_4DS\"") && x.contains("DIA,VALUE=6.3500")));
         assert!(!cix.contains("TNM,VALUE=\"1_2CS\""), "the 1/2 in router never cuts it");
-        // the loop is on the dado's own edges
-        let ys: Vec<String> = values(&cix, "Y").into_iter().chain(values(&cix, "YE")).collect();
-        assert!(ys.contains(&"19.0500".to_string()) && ys.contains(&"25.7810".to_string()), "{ys:?}");
+        // the passes' edges are the dado's edges: centres 19.05 + 3.175 and 25.781 - 3.175
+        let ys: Vec<String> = values(&cix, "Y");
+        assert!(ys.contains(&"22.2250".to_string()) && ys.contains(&"22.6060".to_string()), "{ys:?}");
         assert!(skipped.is_empty(), "{skipped:?}");
     }
 
@@ -2226,7 +2202,7 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
             else if m.contains("1_4DS") { Some("groove") }
             else { Some("router") }
         }).collect();
-        assert_eq!(order, ["bore", "bore", "groove", "groove", "router", "router", "router", "router"]);
+        assert_eq!(order, ["bore", "bore", "groove", "groove", "groove", "groove", "router", "router", "router", "router", "router", "router"]);
     }
 
     #[test]
@@ -2247,13 +2223,6 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
     }
 
     #[test]
-    fn a_groove_too_wide_for_one_loop_is_still_cut_in_passes() {
-        let (cix, _) = panel_cix(&dado(25.4), &shop());
-        let r = routs(&cix);
-        assert!(r.len() > 1 && r.iter().all(|x| x.contains("CRC,VALUE=0")));
-    }
-
-    #[test]
     fn a_groove_no_router_fits_is_left_out_and_listed() {
         let mut opts = shop();
         opts.groove_tools.clear();
@@ -2267,13 +2236,13 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
         let mut p = dado(19.05);
         let (cix, _) = panel_cix(&p, &shop());
         let r = routs(&cix);
-        assert_eq!(r.len(), 1);
+        assert_eq!(r.len(), 2);
         assert!(r.iter().all(|x| x.contains("TNM,VALUE=\"1_2CS\"")));
-        // stopped 100 from each end: the loop ends where the groove does
+        // stopped 100 from each end: the cutter's centre stops half its width short
         p["ops"][0]["outline"] = json!([[100, 19.05, 0], [662, 19.05, 0], [662, 38.1, 0], [100, 38.1, 0]]);
         let (cix, skipped) = panel_cix(&p, &shop());
         let xs = values(&cix, "X").into_iter().chain(values(&cix, "XE")).collect::<Vec<_>>();
-        assert!(xs.contains(&"100.0000".to_string()) && xs.contains(&"662.0000".to_string()), "{xs:?}");
+        assert!(xs.contains(&"106.3500".to_string()) && xs.contains(&"655.6500".to_string()), "{xs:?}");
         assert!(skipped.iter().any(|s| s.contains("stopped groove")));
     }
 
@@ -2312,7 +2281,7 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
     fn without_a_saw_named_every_groove_is_routed() {
         let (cix, _) = panel_cix(&dado(6.731), &shop());
         assert!(saws(&cix).is_empty() && !cix.contains("NAME=GEO\n"));
-        assert_eq!(routs(&cix).len(), 1);
+        assert_eq!(routs(&cix).len(), 2);
     }
 
     #[test]
@@ -2321,7 +2290,7 @@ PARAM,NAME=BFC,VALUE=YES\n        PARAM,NAME=DP,VALUE=-12.7000\n";
         p["ops"][0]["outline"] = json!([[100, 19.05, 0], [662, 19.05, 0], [662, 25.781, 0], [100, 25.781, 0]]);
         let (cix, skipped) = panel_cix(&p, &sawing());
         assert!(saws(&cix).is_empty());
-        assert_eq!(routs(&cix).len(), 1);
+        assert_eq!(routs(&cix).len(), 2);
         assert!(skipped.iter().any(|s| s.starts_with("ROUTED, NOT SAWN") && s.contains("stops inside")), "{skipped:?}");
         // a 3/4 dado is five kerfs: the router clears it, without a note
         let (cix, skipped) = panel_cix(&dado(19.05), &sawing());

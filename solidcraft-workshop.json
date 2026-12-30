@@ -44,10 +44,6 @@
       "role": "image"
     },
     {
-      "path": "docs/images/boat-slices.png",
-      "role": "image"
-    },
-    {
       "path": "docs/images/true-shape.png",
       "role": "image"
     },
@@ -73,6 +69,22 @@
     },
     {
       "path": "docs/images/saw-pattern.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/vcarve-sign.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/raised-sign.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/miterfold.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/dxf-layers.png",
       "role": "image"
     }
   ]

@@ -23,6 +23,13 @@ type P2 = [f64; 2];
 
 /// The file the solids are written to in the output folder, then inserted from.
 const FILE: &str = "cutwork_cut_paths.glb";
+/// The list of the picture's files, which `insert` reads.
+const INDEX: &str = "cutwork_cut_paths.txt";
+/// SolidCraft refuses a plugin's file over 1 MiB, and the whole run with it: each file stays
+/// under this, one piece of a mesh under `PIECE_MOST`, and there are no more than `FILES_MOST`.
+const FILE_MOST: usize = 900_000;
+const PIECE_MOST: usize = 500_000;
+const FILES_MOST: usize = 60;
 
 /// Kinds of cut, in the order listed, each with its colour.
 const KINDS: &[(&str, [f64; 3])] = &[
@@ -430,6 +437,8 @@ fn compensated(path: &[[f64; 3]], d: f64) -> Vec<[f64; 3]> {
 struct Mesh {
     positions: Vec<[f64; 3]>,
     indices: Vec<u32>,
+    /// Where each solid ends, (positions, indices): a mesh is only split between solids.
+    ends: Vec<(usize, usize)>,
 }
 
 /// Points round each end of a move's footprint.
@@ -463,6 +472,30 @@ impl Mesh {
             let j = (i + 1) % n;
             self.indices.extend([t0 + i, b0 + i, b0 + j, t0 + i, b0 + j, t0 + j]);
         }
+        self.ends.push((self.positions.len(), self.indices.len()));
+    }
+
+    /// How many bytes the mesh takes in a file.
+    fn bytes(&self) -> usize {
+        12 * self.positions.len() + 4 * self.indices.len()
+    }
+
+    /// The mesh in pieces of at most `most` bytes, cut between solids.
+    fn pieces(&self, most: usize) -> Vec<Mesh> {
+        let mut out = vec![Mesh::default()];
+        let mut from = (0, 0);
+        for &(p, i) in &self.ends {
+            let size = 12 * (p - from.0) + 4 * (i - from.1);
+            if out.last().is_some_and(|m| !m.indices.is_empty() && m.bytes() + size > most) {
+                out.push(Mesh::default());
+            }
+            let piece = out.last_mut().unwrap();
+            let shift = piece.positions.len();
+            piece.positions.extend_from_slice(&self.positions[from.0..p]);
+            piece.indices.extend(self.indices[from.1..i].iter().map(|&k| (k as usize - from.0 + shift) as u32));
+            from = (p, i);
+        }
+        out
     }
 
     fn cut(&mut self, c: &Cut, top_z: f64, at: P2) {
@@ -582,8 +615,8 @@ fn glb(meshes: &[(String, [f64; 4], Mesh)]) -> Vec<u8> {
 }
 
 /// The sheet's solids, its corner at `at`: the board, see-through, and the cuts by kind. Returns
-/// the file and each kind drawn.
-pub fn solids(cuts: &Cuts, sheet: u64, at: P2) -> (Vec<u8>, Vec<&'static str>) {
+/// the files, none over SolidCraft's limit, and each kind drawn.
+pub fn solids(cuts: &Cuts, sheet: u64, at: P2) -> (Vec<Vec<u8>>, Vec<&'static str>) {
     let [length, width, t] = cuts.stock;
     let mut board = Mesh::default();
     let ring = |z: f64| {
@@ -604,7 +637,22 @@ pub fn solids(cuts: &Cuts, sheet: u64, at: P2) -> (Vec<u8>, Vec<&'static str>) {
             drawn.push(*name);
         }
     }
-    (glb(&meshes), drawn)
+    // as many to a file as fit, each with some 800 bytes of description
+    let mut files: Vec<Vec<(String, [f64; 4], Mesh)>> = vec![Vec::new()];
+    let mut used = 0;
+    for (name, colour, mesh) in &meshes {
+        for (k, piece) in mesh.pieces(PIECE_MOST).into_iter().enumerate() {
+            let size = piece.bytes() + 800;
+            if used + size > FILE_MOST {
+                files.push(Vec::new());
+                used = 0;
+            }
+            used += size;
+            let name = if k == 0 { name.clone() } else { format!("{name} {}", k + 1) };
+            files.last_mut().unwrap().push((name, *colour, piece));
+        }
+    }
+    (files.iter().map(|f| glb(f)).collect(), drawn)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -622,15 +670,24 @@ pub struct Wanted<'a> {
     pub parts: Vec<String>,
 }
 
-/// Draws the program kept in `wanted` beside the model: writes the solids to the output folder
-/// and inserts them. Returns what to tell the user.
-pub fn show(wanted: &Wanted, params: &Value, run: Run, write: crate::Write) -> Result<Value, String> {
+/// The picture of one sheet's cuts: its files for the output folder, and what to tell the user.
+#[derive(Default)]
+pub struct Picture {
+    pub message: String,
+    pub notes: Vec<String>,
+    pub files: Vec<(String, Vec<u8>)>,
+}
+
+/// Draws the program kept in `wanted` beside the model. Only makes the files: SolidCraft puts a
+/// plugin's files in the folder when its run ends, so `insert` brings them in on a run of its own.
+pub fn show(wanted: &Wanted, params: &Value, run: Run) -> Result<Picture, String> {
+    let not = |why: String| Ok(Picture { message: format!("cut paths not drawn: {why}"), ..Picture::default() });
     let sheet = wanted.sheet;
     if params["layout"].as_str().unwrap_or("sheets") != "sheets" || crate::saw::wanted(params) {
-        return Ok(json!({"message": "cut paths not drawn: only nested sheets cut by the router can be shown", "notes": []}));
+        return not("only nested sheets cut by the router can be shown".into());
     }
     let Some(program) = &wanted.program else {
-        return Ok(json!({"message": format!("cut paths not drawn: there is no program for sheet {sheet}"), "notes": []}));
+        return not(format!("there is no program for sheet {sheet}"));
     };
     let cuts = match wanted.post.id() {
         "gcode" => read_gcode(program),
@@ -639,7 +696,7 @@ pub fn show(wanted: &Wanted, params: &Value, run: Run, write: crate::Write) -> R
             v_angle: wanted.tools.v_angle,
             saw_kerf: wanted.tools.saw_kerf,
         }),
-        other => return Ok(json!({"message": format!("cut paths not drawn: the {other} post writes no tool moves"), "notes": []})),
+        other => return not(format!("the {other} post writes no tool moves")),
     };
     let measured = run("inspect.measure", json!({"bodies": wanted.parts}))?;
     let (mut lo_x, mut lo_y) = (f64::MAX, f64::MAX);
@@ -654,10 +711,36 @@ pub fn show(wanted: &Wanted, params: &Value, run: Run, write: crate::Write) -> R
     let [length, width, _] = cuts.stock;
     let gap = params["gap"].as_f64().unwrap_or(300.0).max(0.0);
     let at = [lo_x + length + gap, lo_y - gap - width - sheet.saturating_sub(1) as f64 * (width + gap)];
-    let (bytes, drawn) = solids(&cuts, sheet, at);
-    write(FILE, &bytes)?;
-    run("file.insert_mesh", json!({"path": format!("grant:output/{FILE}"), "up": "z", "name": format!("{PREFIX}S{sheet:02}")}))?;
-    Ok(json!({"message": format!("cut paths of sheet {sheet} drawn beside the model ({})", drawn.join(", ")), "notes": cuts.notes}))
+    let (parts, drawn) = solids(&cuts, sheet, at);
+    if parts.len() > FILES_MOST {
+        return not(format!("sheet {sheet} has too many cuts to draw"));
+    }
+    let mut files: Vec<(String, Vec<u8>)> = parts
+        .into_iter()
+        .enumerate()
+        .map(|(k, bytes)| (if k == 0 { FILE.to_string() } else { FILE.replace(".glb", &format!("_{}.glb", k + 1)) }, bytes))
+        .collect();
+    let list: String = files.iter().map(|f| format!("{}\n", f.0)).collect();
+    files.push((INDEX.to_string(), list.into_bytes()));
+    Ok(Picture {
+        message: format!("cut paths of sheet {sheet} made ({}): run Show cut paths to see them beside the model", drawn.join(", ")),
+        notes: cuts.notes,
+        files,
+    })
+}
+
+/// Puts the last picture made into the design, from the output folder.
+pub fn insert(run: Run, read: crate::tooling::Read) -> Result<Value, String> {
+    const NONE: &str = "there are no cut paths in the output folder yet: run Write machine files with Show cut paths ticked first";
+    let list = read(INDEX)?.ok_or(NONE)?;
+    let names: Vec<String> = String::from_utf8_lossy(&list).lines().map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect();
+    if names.is_empty() {
+        return Err(NONE.into());
+    }
+    for name in &names {
+        run("file.insert_mesh", json!({"path": format!("grant:output/{name}"), "up": "z", "name": "TOOLPATH"}))?;
+    }
+    Ok(json!({"message": "cut paths put beside the model, from the last Write machine files run that had Show cut paths ticked. Delete the TOOLPATH components when done."}))
 }
 
 /// Whether a body is one this or Nest in model made.
@@ -797,9 +880,22 @@ mod tests {
             }
         }
         assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))));
-        let (glb, drawn) = solids(&cuts, 2, [0.0, 0.0]);
+        let (files, drawn) = solids(&cuts, 2, [0.0, 0.0]);
+        assert_eq!(files.len(), 1);
+        let glb = &files[0];
         assert_eq!(drawn, ["grooves"]);
         assert_eq!(&glb[..4], b"glTF");
         assert_eq!(u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize, glb.len());
+    }
+
+    #[test]
+    fn a_large_picture_is_split_into_files_solidcraft_will_take() {
+        let mut cuts = Cuts { stock: [2440.0, 1220.0, 18.0], ..Cuts::default() };
+        for i in 0..6000 {
+            let (x, y) = (f64::from(i % 100) * 20.0, f64::from(i / 100) * 20.0);
+            cuts.add(kind_of("outlines"), Bit::Flat(12.7), [x, y, 18.5], [x + 15.0, y + 3.0, 18.5]);
+        }
+        let (files, _) = solids(&cuts, 1, [0.0, 0.0]);
+        assert!(files.len() > 2 && files.iter().all(|f| f.len() < 1024 * 1024), "{:?}", files.iter().map(Vec::len).collect::<Vec<_>>());
     }
 }

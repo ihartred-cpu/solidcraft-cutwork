@@ -124,9 +124,16 @@ It is an `edit` command only because SolidCraft does not let read-only commands 
 
 ## Cut paths
 
-Tick **Show cut paths** on **Write machine files** to see one sheet's cuts before anything goes to the machine. Cutwork
-reads the sheet's program back and draws every move below the top of the stock as a solid, as wide as the tool and as
-deep as the cut, over a see-through board. The files written are the same with it on or off.
+To see one sheet's cuts before anything goes to the machine, it takes two commands:
+
+1. Tick **Show cut paths** on **Write machine files** and run it. Cutwork reads the sheet's program back and writes a
+   picture of it to the output folder (`cutwork_cut_paths.glb`, a large one in numbered parts).
+2. Run **Cutwork > Show cut paths**. It puts that picture beside the model: every move below the top of the stock as a
+   solid, as wide as the tool and as deep as the cut, over a see-through board.
+
+They are two commands because SolidCraft only puts a plugin's files in the folder when its run ends. **Show cut paths**
+always shows the picture from the last run that had the box ticked, so tick it again after a change. A picture that
+cannot be drawn is noted in `report.txt`; the machine files are written all the same.
 
 | Setting | Default | |
 |---|---|---|

@@ -532,11 +532,16 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
     let mut kerf_parts = 0;
     // each panel as measured: its faces say how its mesh is read
     let body_of = |name: &str| (measured["bodies"].as_array().into_iter().flatten()).find(|b| b["name"] == name).unwrap_or(&Value::Null);
+    // lettering to carve is meshed finer than other free-form bodies (see `mesh`)
+    let lettered: std::collections::HashSet<&str> = (params["carve_faces"].as_array().into_iter().flatten())
+        .filter_map(|p| keep.iter().find(|k| p["body"] == k.name.as_str()))
+        .map(|k| k.definition.as_str())
+        .collect();
     // one mesh read per definition, however many placings it has
     let mut seen = std::collections::HashSet::new();
     let calls: usize = (keep.iter())
         .filter(|k| seen.insert(k.definition.as_str()))
-        .map(|k| mesh::calls(body_of(&k.name), tolerance))
+        .map(|k| mesh::calls(body_of(&k.name), tolerance, lettered.contains(k.definition.as_str())))
         .sum();
     if calls + picked_bodies + claddings.len() > 240 {
         return Err(format!(
@@ -582,7 +587,7 @@ fn flatten(params: &Value, run: Run) -> Result<Value, String> {
     let mut unset: Vec<String> = Vec::new();
     for body in &keep {
         let name = body.name.as_str();
-        let read = meshes.entry(&body.definition).or_insert_with(|| mesh::read(&body.definition, body_of(name), tolerance, run));
+        let read = meshes.entry(&body.definition).or_insert_with(|| mesh::read(&body.definition, body_of(name), tolerance, lettered.contains(body.definition.as_str()), run));
         // a bent part (a bowed run's front) is made on a form or bought, not laid flat, unless
         // kerfs to bend it by are asked for
         let mut kerfed: Option<kerf::Kerfed> = None;
@@ -843,6 +848,7 @@ pub type Write<'a> = &'a mut dyn FnMut(&str, &[u8]) -> Result<(), String>;
 pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) -> Result<Value, String> {
     let post = post::by_id(params["post"].as_str().unwrap_or(""), params)?;
     let post = post.as_ref();
+    carve::reset();
     let (mut tools, source) = tooling::resolve(params, &mut *read)?;
     // the named bits' sizes from a CamCraft library, when one is given
     let from_library = params["camtools_file"].as_str().unwrap_or("").trim().to_string();
@@ -877,7 +883,20 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
         program: None,
         parts: Vec::new(),
     };
-    let mut files = post::files(params, &mut *run, post, &tools, &source, show.then_some(&mut wanted))?;
+    // the job's name, put on the front of every file
+    let job = params["job"].as_str().unwrap_or("").trim();
+    let prefix = if job.is_empty() { String::new() } else { format!("{}_", cix::file_stem(job)) };
+    let mut files = post::files(params, &mut *run, post, &tools, &source, show.then_some(&mut wanted), &prefix)?;
+    if carve::gave_up() {
+        return Err(carve::TOO_BIG.into());
+    }
+    // a picture that cannot be drawn is noted in the report and never costs the machine files
+    let picture = show.then(|| {
+        view::show(&wanted, params, run).unwrap_or_else(|e| view::Picture { message: format!("cut paths not drawn: {e}"), ..Default::default() })
+    });
+    if let (Some(p), Some((_, report))) = (&picture, files.iter_mut().find(|f| f.0 == "report.txt")) {
+        report.extend_from_slice(format!("\n{}", p.message).as_bytes());
+    }
     if let (Some(note), Some((_, report))) = (&library_note, files.iter_mut().find(|f| f.0 == "report.txt")) {
         report.extend_from_slice(format!("\n{note}").as_bytes());
     }
@@ -891,8 +910,6 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     } else {
         None
     };
-    let job = params["job"].as_str().unwrap_or("").trim();
-    let prefix = if job.is_empty() { String::new() } else { format!("{}_", cix::file_stem(job)) };
     let mut files: Vec<(String, Vec<u8>)> = files.into_iter().map(|(name, bytes)| (format!("{prefix}{name}"), bytes)).collect();
     // what the job needs beside the programs (a worklist that loads them in order)
     if let Some(ext) = post.ext() {
@@ -916,6 +933,14 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     if let Some(text) = library {
         written.push((camcraft::FILE.to_string(), text.into_bytes()));
     }
+    // SolidCraft ends the whole run on a bigger file, with no word of which or why
+    if let Some((name, bytes)) = written.iter().find(|f| f.1.len() > FILE_MOST) {
+        let mb = bytes.len() as f64 / 1_048_576.0;
+        return Err(format!(
+            "Nothing written: {name} would be {mb:.1} MB and SolidCraft lets a plugin write 1 MB to a file. \
+             Write fewer boards at a time (Name contains); for V-carved lettering, use smaller letters or a shorter word."
+        ));
+    }
     let mut names = Vec::new();
     for (name, bytes) in &written {
         write(name, bytes).map_err(|e| format!("could not write {name}: {e}"))?;
@@ -936,15 +961,19 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     if empty > 0 {
         message = format!("{empty} NO PROGRAM (nothing could be cut): {message}");
     }
-    if !show {
+    let Some(picture) = picture else {
         return Ok(json!({"written": names, "message": message}));
+    };
+    for (name, bytes) in &picture.files {
+        write(name, bytes).map_err(|e| format!("could not write {name}: {e}"))?;
+        names.push(name.clone());
     }
-    // the machine files are written by now: a picture that fails must not hide that
-    let view = view::show(&wanted, params, run, write)
-        .unwrap_or_else(|e| json!({"message": format!("cut paths not drawn: {e}"), "notes": []}));
-    message = format!("{message}. {}", view["message"].as_str().unwrap_or(""));
-    Ok(json!({"written": names, "message": message, "cut_path_notes": view["notes"]}))
+    message = format!("{message}. {}", picture.message);
+    Ok(json!({"written": names, "message": message, "cut_path_notes": picture.notes}))
 }
+
+/// The biggest file SolidCraft lets a plugin write.
+const FILE_MOST: usize = 1_048_576;
 
 /// The entry point both the wasm guest and the tests call.
 pub fn execute(entry: &str, params: &Value, run: Run) -> Result<Value, String> {
@@ -955,6 +984,7 @@ pub fn execute(entry: &str, params: &Value, run: Run) -> Result<Value, String> {
         "nest-model" => model::entry(params, run),
         "section" => section::entry(params, run),
         "cix" => Err("`cix` writes files: call write_cix".into()),
+        "paths" => Err("`paths` reads files: call view::insert".into()),
         other => Err(format!("unknown entry `{other}`")),
     }
 }
@@ -976,7 +1006,7 @@ mod tests {
     }
 
     #[test]
-    fn show_paths_writes_the_same_files_and_inserts_the_solids() {
+    fn show_paths_writes_the_same_files_and_the_solids_go_in_on_their_own_run() {
         let mesh = kerf::tests::bowed_door();
         for post in ["gcode", "biesse-cix"] {
             let job = |show: bool| {
@@ -1005,16 +1035,59 @@ mod tests {
                 (out, files, inserted)
             };
             let (_, plain, none) = job(false);
-            let (out, shown, inserted) = job(true);
-            assert!(none.is_empty());
+            let (out, shown, mut inserted) = job(true);
+            // nothing is inserted in the run that writes: its files are not in the folder yet
+            assert!(none.is_empty() && inserted.is_empty(), "{out}");
+            let mut read = |name: &str| Ok(shown.iter().find(|f| f.0 == name).map(|f| f.1.clone()));
+            let mut run = |cmd: &str, a: Value| -> Result<Value, String> {
+                assert_eq!(cmd, "file.insert_mesh");
+                inserted.push(a);
+                Ok(json!({}))
+            };
+            view::insert(&mut run, &mut read).unwrap();
+            assert!(view::insert(&mut run, &mut |_| Ok(None)).unwrap_err().contains("Show cut paths ticked"));
             assert_eq!(inserted.len(), 1, "{out}");
             assert_eq!(inserted[0]["path"], "grant:output/cutwork_cut_paths.glb");
             assert_eq!(inserted[0]["up"], "z");
             // the machine's files are what they are without the picture, which is written after them
-            assert_eq!(shown[..plain.len()], plain[..], "{post}");
-            assert_eq!(shown.len(), plain.len() + 1);
+            // (the report alone also says where the picture went)
+            for (a, b) in plain.iter().zip(&shown) {
+                assert_eq!(a.0, b.0);
+                assert!(a.1 == b.1 || (a.0 == "report.txt" && b.1.starts_with(&a.1)), "{post} {}", a.0);
+            }
+            assert_eq!(shown.len(), plain.len() + 2);
             assert!(shown.iter().all(|f| !String::from_utf8_lossy(&f.1).contains("#CUT ") || f.0.ends_with(".glb")));
+            assert!(shown.iter().any(|f| f.0 == "report.txt" && String::from_utf8_lossy(&f.1).contains("cut paths of sheet 1")));
         }
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_drawn_is_noted_and_the_machine_files_still_written() {
+        let mesh = kerf::tests::bowed_door();
+        let mut meshed = false;
+        let mut run = |cmd: &str, a: Value| -> Result<Value, String> {
+            match cmd {
+                // the picture's own measure, after the parts are read, fails
+                "inspect.measure" if meshed && a["names_only"] != true && a["bodies"].is_array() => Err("inspect.measure: no body".into()),
+                "inspect.measure" => Ok(json!({"bodies": [{"name": "Front", "material": "Ply", "bbox": {"min": [0, 0, 0], "max": [600, 60, 700]}}]})),
+                "component.list" => Ok(Value::Null),
+                "model.mesh" => {
+                    meshed = true;
+                    Ok(mesh.clone())
+                }
+                other => Err(format!("unexpected {other}")),
+            }
+        };
+        let p = json!({"router_tool": "R1", "review": "critical_only", "post": "gcode", "gcode_bit_change": "measures", "worklist": "none", "kerf_bend": true, "show_paths": true});
+        let mut files = Vec::new();
+        let out = write_cix(&p, &mut run, &mut |_| Ok(None), &mut |n, b| {
+            files.push((n.to_string(), String::from_utf8_lossy(b).into_owned()));
+            Ok(())
+        })
+        .unwrap();
+        assert!(files.iter().any(|f| f.0.ends_with(".nc")), "{out}");
+        assert!(files.iter().all(|f| !f.0.ends_with(".glb")));
+        assert!(files.iter().any(|f| f.0 == "report.txt" && f.1.contains("cut paths not drawn: inspect.measure: no body")), "{out}");
     }
 
     /// One bent door (radius 1500 round 600, 700 high, 19 thick) written by `post`.
@@ -1209,10 +1282,8 @@ mod tests {
             })
             .collect();
         // the rabbet 10 wide with the 12.7 router hanging over the edge, the groove with its own
-        // router (first, as a smaller bit's grooves are), the dado as one loop round its walls
-        assert_eq!(starts.len(), 3, "{starts:?}");
-        assert_eq!(starts[..2], [(876.3, 584.825), (876.3, 3.65)]);
-        assert_eq!(starts[2].0, 476.3);
+        // router (first, as a smaller bit's grooves are), the dado in two passes
+        assert_eq!(starts, vec![(876.3, 584.825), (876.3, 3.65), (469.95, 0.0), (463.65, 0.0)]);
         assert_eq!(cix.matches("TNM,VALUE=\"T6\"").count(), 1);
     }
 
@@ -1938,6 +2009,38 @@ mod tests {
         assert!(write_cix(&json!({}), &mut run, &mut no_file(), &mut write).unwrap_err().contains("permission denied"));
     }
 
+    #[test]
+    fn the_job_name_leads_a_program_wherever_it_is_named() {
+        for params in [
+            json!({"job": "007", "match": "Side", "post": "biesse-cix"}),
+            json!({"job": "007", "match": "Side", "post": "gcode", "router_dia": 6.35, "spacing": 12.7}),
+            json!({"job": "007", "match": "Side", "post": "gcode", "router_dia": 6.35, "layout": "panels"}),
+        ] {
+            let mut run = board_with_face([0.0, 0.0, 1.0]);
+            let mut wrote: Vec<(String, String)> = Vec::new();
+            write_cix(&params, &mut run, &mut no_file(), &mut |path, data| {
+                wrote.push((path.to_string(), String::from_utf8_lossy(data).into_owned()));
+                Ok(())
+            })
+            .unwrap();
+            // the program's name as written, without job or ending
+            let program = wrote.iter().find(|f| f.0.ends_with(".cix") || f.0.ends_with(".nc")).unwrap();
+            let stem = program.0.strip_prefix("007_").unwrap().rsplit_once('.').unwrap().0;
+            for name in ["007_report.txt", "007_labels.html", "007_nest_sheets.html"] {
+                let Some((_, text)) = wrote.iter().find(|f| f.0 == name) else {
+                    assert_eq!((name, params["layout"].as_str()), ("007_nest_sheets.html", Some("panels")));
+                    continue;
+                };
+                let (all, led) = match name {
+                    // the report lists the file, ending and all
+                    "007_report.txt" => (text.matches(&format!("{stem}.")).count(), text.matches(&format!("007_{stem}.")).count()),
+                    _ => (text.matches(stem).count(), text.matches(&format!("007_{stem}")).count()),
+                };
+                assert!(led > 0 && (led == all || params["layout"] == "panels"), "{name}: {led} of {all} `{stem}` carry the job: {text}");
+            }
+        }
+    }
+
     /// A closed prism: `poly` (counter-clockwise, in x and z) made `t` thick along y from `y0`.
     fn prism(poly: &[[f64; 2]], y0: f64, t: f64) -> Value {
         let n = poly.len();
@@ -2115,6 +2218,10 @@ mod guest {
                 // only with use_tooling_file: a read the grant refuses cancels the whole run
                 let mut read = |path: &str| Ok(craft::plugin::files::read_file(OUTPUT, path).ok());
                 crate::write_cix(&params, &mut run, &mut read, &mut write)
+            } else if entry == "paths" {
+                // a missing file is an answer, not a failed run
+                let mut read = |path: &str| Ok(craft::plugin::files::read_file(OUTPUT, path).ok());
+                crate::view::insert(&mut run, &mut read)
             } else {
                 crate::execute(&entry, &params, &mut run)
             }
@@ -2222,6 +2329,41 @@ mod carve_e2e {
         for notes in [gcode::panel_nc(panel, &none, &nc).unwrap().1, cix::panel_cix(panel, &none).1] {
             assert!(notes.iter().any(|n| n.starts_with("NOT CUT") && (n.contains("0.6 wide") || n.contains("0.6000 wide"))), "{notes:?}");
             assert!(notes.iter().any(|n| n.contains("name the V-bit in V tool")), "{notes:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod manifest {
+    use serde_json::Value;
+
+    /// The commands `source` runs, from its `run("family.name"` calls outside its tests.
+    fn commands(source: &str) -> impl Iterator<Item = &str> {
+        let code = source.split("#[cfg(test)]").next().unwrap_or("");
+        code.split("run(").skip(1).filter_map(|rest| rest.trim_start().strip_prefix('"')?.split('"').next())
+    }
+
+    /// SolidCraft refuses a command that `runtime.commands` does not name, and the whole run with
+    /// it. Mocked tests cannot see that, so the source is read.
+    #[test]
+    fn every_command_the_code_runs_is_listed_in_the_manifest() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // the exporter has no menu commands: these modules are only reached from those
+        for (manifest, not_in) in [("plugin.json", &[][..]), ("cix-export/plugin.json", &["model.rs", "section.rs", "view.rs"][..])] {
+            let text = std::fs::read_to_string(src.parent().unwrap().join(manifest)).unwrap();
+            let listed: Value = serde_json::from_str(&text).unwrap();
+            let listed: Vec<&str> = listed["runtime"]["commands"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+            let mut found = 0;
+            for file in std::fs::read_dir(&src).unwrap().map(|f| f.unwrap().path()) {
+                if not_in.iter().any(|n| file.ends_with(n)) {
+                    continue;
+                }
+                for command in commands(&std::fs::read_to_string(&file).unwrap()) {
+                    found += 1;
+                    assert!(listed.contains(&command), "{} runs `{command}`, which {manifest} does not list", file.display());
+                }
+            }
+            assert!(found > 3, "{manifest}: {found}");
         }
     }
 }

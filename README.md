@@ -57,7 +57,7 @@ Everything is in the **Cutwork** dropdown on the ribbon.
    spacing. The sheets appear beside the model.
 2. **Clear it.** Undo, or delete the `NEST` bodies and sketches, before you nest again.
 3. **Write the files.** Run **Write machine files**, choose G-code, Biesse CIX or DXF, and set your router's diameter
-   and tool names. Tick **Show cut paths** to see a sheet's cuts as coloured solids first.
+   and tool names. To see a sheet's cuts as coloured solids first, tick **Show cut paths**, then run **Cutwork > Show cut paths**.
    For G-code, also choose **G-code bit changes**: without it, a program that needs a second bit is not written.
 4. **Read the review.** If anything needs a look, it stops and lists it with a short code. Type the code into
    **Review code** to go ahead.
@@ -71,10 +71,22 @@ Sheets start at 4 × 8 ft. Part spacing must be at least your router's diameter.
 |---|---|
 | ![Tapered panels nested end for end](docs/images/true-shape.png) | ![A curved corner panel, and the same panel flat with kerfs across the bend](docs/images/kerf-bend.png) |
 | **Shaped parts** are nested by their real outline. | **Bent parts** can be laid flat with kerfs, so you can bend them to shape. |
-| ![A boat cut into twenty layers, and the layers nested on a sheet](docs/images/boat-slices.png) | ![A beam saw pattern with its cuts in order](docs/images/saw-pattern.png) |
-| **Solid shapes** can be sliced into layers with **Section body**. | **Beam saws** get rip patterns with every cut numbered. |
+| ![A nest sheet with a top and two end panels laid out as one piece, with two dashed fold lines and the distances between them](docs/images/miterfold.png) | ![A beam saw pattern with its cuts in order](docs/images/saw-pattern.png) |
+| **Mitered boards** can be laid out as one piece and folded. | **Beam saws** get rip patterns with every cut numbered. |
 
-**Section body** also splits a thick top or block into boards, along lines you draw in a sketch:
+## Signs
+
+| | |
+|---|---|
+| ![The word SHOP carved into a dark board with a V-bit](docs/images/vcarve-sign.png) | ![The word EXIT standing up from a routed background inside a border](docs/images/raised-sign.png) |
+| **V-carving:** pick a face and its lettering is cut with a V-bit. | **Raised letters:** the router pockets round them. |
+
+*Both signs are simulated from the G-code Cutwork wrote for test models. Neither has been cut.*
+
+## Section body
+
+**Section body** splits a thick top or block into boards, along lines you draw in a sketch, and slices a solid
+shape into layers.
 
 ![A bench top with three lines drawn over it, and the four boards it is cut into](docs/images/section-body.png)
 
@@ -91,7 +103,9 @@ Sheets start at 4 × 8 ft. Part spacing must be at least your router's diameter.
 - **3D parts.** Cutwork cuts flat work. For a carved or curved surface, export a STEP file and use CamCraft, no
   Cutwork needed. See [3D parts in CamCraft](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/camcraft-3d.md).
 
-Tried with CamCraft 0.34.0 on test parts. Nothing made this way has been cut.
+![A nested sheet as a DXF, with holes, grooves, a cut-out and part outlines each on its own layer](docs/images/dxf-layers.png)
+
+*A DXF from Cutwork, drawn from the file.* Tried with CamCraft 0.34.0 on test parts. Nothing made this way has been cut.
 
 ## Guides
 
@@ -110,6 +124,7 @@ Tried with CamCraft 0.34.0 on test parts. Nothing made this way has been cut.
 - [Kerf bending](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/kerf-bending.md): settings, and why to try a
   scrap first.
 - [What it can't do yet](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/limits.md)
+- [Testing](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/TESTING.md): what has been cut, what has only been simulated, and what to test next.
 - [Working on the code](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/building.md): building it, and the
   output fields for scripts.
 

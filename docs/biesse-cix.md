@@ -9,6 +9,6 @@ With `post` set to `biesse-cix`, **Write machine files** writes one Biesse CIX p
 - `worklist`, default `bwkl`: `bwkl` writes a bSuite worklist and `wlist` the Rover's own format, each loading every CIX in order; `none` writes none.
 - `worklist_folder`, default `C:/WNC/home/d_xnc/P_P/` (bSuite's usual program folder): where the CIX files will sit on the machine's PC. Each worklist item points there.
 - Order on a sheet: every hole, then every groove for the saw or a smaller bit, then the main router's work, then V cuts, then outlines. The saw-and-head fold cuts still come first.
-- A groove at least 0.2 mm wider than its bit, and no more than 1.75 bits wide, is cut as a closed loop with the machine's own tool offset (`CRC` 2), so a reground bit still cuts the drawn width. Narrower and wider grooves, and rabbets, are cut on the line by the diameter you type. Not yet cut on a machine: check the grooves in bSolid.
+- Grooves and rabbets are cut on the line, in passes side by side, by the diameter you type. Not yet cut on a machine: check the grooves in bSolid.
 
 Programs written by the first public version of this plugin (0.2.0, under its old name) mirror the layout and cut outlines on the inside of the parts. Don't run them.

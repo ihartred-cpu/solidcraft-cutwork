@@ -17,7 +17,8 @@
           "flatten",
           "nest",
           "nest-model",
-          "cix"
+          "cix",
+          "paths"
         ]
       }
     ],
@@ -1036,7 +1037,7 @@
               "type": "boolean",
               "title": "Show cut paths",
               "default": false,
-              "description": "Also draw one sheet's cut paths as solids beside the model, as wide as each tool and as deep as each cut, coloured by kind, from the same program the file is written from. G-code and Biesse CIX, nested sheets only (not the beam saw). The bodies are named TOOLPATH; delete their component when done. Where Nest parts onto sheets in the model draws a sheet, this stands to the right of it."
+              "description": "Also make a picture of one sheet's cut paths, from the same program the file is written from; then run Cutwork > Show cut paths to put it in the design as solids, as wide as each tool and as deep as each cut, coloured by kind. G-code and Biesse CIX, nested sheets only (not the beam saw)."
             },
             "show_sheet": {
               "type": "integer",
@@ -2088,6 +2089,24 @@
             }
           }
         }
+      },
+      {
+        "name": "paths",
+        "effect": "edit",
+        "job": true,
+        "slots": [
+          {
+            "kind": "menu",
+            "name": "Show cut paths"
+          }
+        ],
+        "input_schema": {
+          "x-solidcraft-icon": "icons/cix.svg",
+          "type": "object",
+          "description": "Puts the cut paths made by the last Write machine files run with Show cut paths ticked into the design, beside the model. Delete the TOOLPATH components when done.",
+          "required": [],
+          "properties": {}
+        }
       }
     ],
     "commands": [
@@ -2103,7 +2122,8 @@
       "sketch.line",
       "sketch.text",
       "sketch.finish",
-      "solid.move"
+      "solid.move",
+      "file.insert_mesh"
     ],
     "permissions": {
       "clock": true,

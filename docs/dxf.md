@@ -4,6 +4,8 @@ Set **Post** to `dxf` in **Write machine files**. You get one DXF per nested she
 Cutwork nested it, plus the usual nest sheets, labels and report. It holds shapes only: tools, offsets, tabs and
 feeds are set in the CAM program.
 
+![A nested sheet as a DXF, one colour per layer](images/dxf-layers.png)
+
 - Units are mm, X along the sheet's length. 0,0 is the middle of the sheet, where CamCraft centres its stock.
 - A DXF has no depths, so each layer's name gives one, in mm.
 - `report.txt` gives each file's stock size and a line to tick for every layer: operation, side, depth, and
