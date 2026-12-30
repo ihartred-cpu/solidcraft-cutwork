@@ -1019,7 +1019,7 @@ impl Cuts<'_> {
                 Some((a, b, width)) => match self.groove_tool(width) {
                     None => self.skipped.push(format!(
                         "NOT CUT  {name}: groove {} wide at {} is narrower than every router named \
-                         (main {}{}): name one in Groove routers",
+                         (main {}{}): add one to the groove routers in Machine setup",
                         num(width),
                         if panel["kerf"].is_object() { KERFS.to_string() } else { fmt_pt(place.map(pt(&op["center"]).unwrap_or([0.0, 0.0]))) },
                         num(dia),

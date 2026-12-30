@@ -265,6 +265,47 @@ fn parse_groove_tools(s: &str, sized_later: bool) -> Result<Vec<(String, f64)>, 
         .collect()
 }
 
+/// The form's groove routers: the two with their own name and diameter fields, then any more
+/// listed in `groove_tools`. One named twice with the same size counts once.
+fn form_grooves(options: &Value) -> Result<Vec<(String, f64)>, String> {
+    let text = |k: &str| options[k].as_str().unwrap_or("").trim().to_string();
+    let sized_later = !text("camtools_file").is_empty();
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for n in 1..=2 {
+        let name = text(&format!("groove{n}_tool"));
+        let dia = options[format!("groove{n}_dia").as_str()].as_f64().unwrap_or(0.0);
+        if name.is_empty() {
+            if dia > 0.0 {
+                return Err(format!(
+                    "Groove router {n} has a diameter ({dia}) but no name: type its name, or set the diameter to 0"
+                ));
+            }
+        } else if dia > 0.0 || sized_later {
+            out.push((name, dia.max(0.0)));
+        } else {
+            return Err(format!(
+                "Groove router {n} ({name}) has no diameter: type the size measured off the bit, or clear the name"
+            ));
+        }
+    }
+    for tool in parse_groove_tools(&text("groove_tools"), sized_later)? {
+        if !out.contains(&tool) {
+            out.push(tool);
+        }
+    }
+    Ok(out)
+}
+
+/// The first two of a `groove_tools` list as the form's own name and diameter fields, and the
+/// rest as a list again: what a setup saved before there were such fields shows. `None` when the
+/// list does not read, or is empty.
+pub(crate) fn split_grooves(list: &str) -> Option<(Vec<(String, f64)>, String)> {
+    let mut tools = parse_groove_tools(list, true).ok().filter(|t| !t.is_empty())?;
+    let rest = tools.split_off(tools.len().min(2));
+    let rest: Vec<String> = rest.into_iter().map(|(n, d)| if d > 0.0 { format!("{n}:{d}") } else { n }).collect();
+    Some((tools, rest.join(",")))
+}
+
 /// `MODEL=MACHINE` diameter pairs, comma separated (`7=8`).
 pub fn parse_bore_map(s: &str) -> Result<Vec<(f64, f64)>, String> {
     s.split(',')
@@ -292,7 +333,7 @@ impl Tooling {
         Ok(Tooling {
             router_tool: text("router_tool"),
             router_dia: options["router_dia"].as_f64().unwrap_or(12.7),
-            groove_tools: parse_groove_tools(&text("groove_tools"), !text("camtools_file").is_empty())?,
+            groove_tools: form_grooves(options)?,
             v_tool: text("v_tool"),
             v_angle: options["v_angle"].as_f64().unwrap_or(90.0),
             v_extra: options["v_extra"].as_f64().unwrap_or(0.3).max(0.0),
@@ -535,6 +576,8 @@ pub type Read<'a> = &'a mut dyn FnMut(&str) -> Result<Option<Vec<u8>>, String>;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     Form,
+    /// The machine setup, as `setup::merge` names it.
+    Setup(String),
     File(String),
     Saved(String),
 }
@@ -544,6 +587,7 @@ impl Source {
     pub fn router_from(&self) -> &str {
         match self {
             Source::File(f) => f,
+            Source::Setup(_) => "the machine setup",
             Source::Form | Source::Saved(_) => "the form",
         }
     }
@@ -552,7 +596,8 @@ impl Source {
     pub fn note(&self, tools: &Tooling) -> String {
         let head = match self {
             Source::Form => "Tooling from the form:\n".to_string(),
-            Source::File(f) => format!("Tooling from {f} (the form's tool fields were not used):\n"),
+            Source::Setup(s) => format!("Tooling from {s}:\n"),
+            Source::File(f) => format!("Tooling from {f} (the tool settings typed in were not used):\n"),
             Source::Saved(f) => format!("Tooling from the form, saved to {f}:\n"),
         };
         head + &tools.summary()
@@ -576,18 +621,22 @@ pub fn resolve(options: &Value, read: Read) -> Result<(Tooling, Source), String>
 /// `resolve` before a CamCraft library has had its say: groove routers may still be unsized.
 fn resolve_named(options: &Value, read: Read) -> Result<(Tooling, Source), String> {
     let form = Tooling::from_options(options)?;
+    let typed = match options[crate::setup::FROM].as_str() {
+        Some(from) => Source::Setup(from.to_string()),
+        None => Source::Form,
+    };
     let file = options["tooling_file"].as_str().unwrap_or(FILE).trim().to_string();
     if file.is_empty() {
-        return Ok((form, Source::Form));
+        return Ok((form, typed));
     }
     if options["save_tooling"].as_bool().unwrap_or(false) {
         return Ok((form, Source::Saved(file)));
     }
     if !options["use_tooling_file"].as_bool().unwrap_or(false) {
-        return Ok((form, Source::Form));
+        return Ok((form, typed));
     }
     match read(&file)? {
-        None => Ok((form, Source::Form)),
+        None => Ok((form, typed)),
         Some(bytes) => {
             let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{file}: not JSON: {e}"))?;
             Ok((Tooling::from_json(&v, &form).map_err(|e| format!("{file}: {e}"))?, Source::File(file)))

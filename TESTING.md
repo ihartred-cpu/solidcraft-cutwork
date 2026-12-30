@@ -1,6 +1,6 @@
 # Testing
 
-What has been cut, what has only been simulated, and what hasn't been tried. As of 29 December 2026, version 0.13.0.
+What has been cut, what has only been simulated, and what hasn't been tried. As of 29 December 2026, version 0.14.0.
 
 The automated tests check the files Cutwork writes. They don't prove a machine cuts them right.
 If something isn't listed as cut, treat it as never cut: simulate it, air-cut it, then try scrap.
@@ -42,7 +42,8 @@ Nothing below has been cut. None of the Biesse items has been recorded as simula
 - Printed nest sheets and labels on a real job
 
 **In SolidCraft**
-- 0.13.0 installs. Writing G-code and CIX files and **Show cut paths** ran in SolidCraft 0.77.0's command line, not yet confirmed in the app window.
+- 0.14.0 installs. In the app window (SolidCraft 0.77.0), **Machine setup** opened with its saved settings, G-code files were written and **Show cut paths** drew every sheet.
+- Writing CIX files with the final 0.14.0 ran only in SolidCraft's command line. Its G-code, CIX and DXF files were byte for byte the same as 0.13.0's on test boards.
 - A sign with raised letters made by Sign Maker
 - Parts from Workshop's Mesh to Panels
 - A Millwork Surfaces wall
@@ -50,7 +51,7 @@ Nothing below has been cut. None of the Biesse items has been recorded as simula
 
 ## What to test next
 
-1. **0.13.0 in SolidCraft:** run one small job and check the files, report, nest sheet and **Show cut paths**.
+1. **0.14.0 on your own setup:** fill in **Machine setup**, run one small job and check the files, report, nest sheet and **Show cut paths**.
 2. **Grooves in bSolid:** set **Router diameter** to the real bit, then check an edge-to-edge and a stopped groove wider than it. The passes run down the groove with no tool compensation, so each groove should come out the drawn width, with no rib left between passes.
 3. **First G-code cut:** air-cut with Z0 set well above the stock, then cut a small part with a hole and a groove in scrap and measure it.
 4. **First 0.13.0 CIX cut:** outlines, holes and grooves in scrap. Measure them.

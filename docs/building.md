@@ -24,6 +24,7 @@ src/fold.rs    miterfolds: boards that meet at a miter as one blank with fold li
 src/post.rs    posts: the job's files around the programs, and which post writes them
 src/carve.rs   V-carving: recess mouths, their middle lines, depths and flat floors
 src/tooling.rs the tools every post cuts with, and the tooling file
+src/setup.rs   Machine setup: the settings saved once, and what Write machine files does with them
 src/gcode.rs   G-code post (tool offset paths, tabs, pockets, pecked drilling)
 src/cix.rs     Biesse CIX post
 src/dxf.rs     DXF post: nested sheets for another CAM program

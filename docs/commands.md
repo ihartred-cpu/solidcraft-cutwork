@@ -36,24 +36,23 @@ The pieces are named after the body they came from (`Worktop 1`, `Worktop 2`, ..
 
 The command refuses to run while an earlier nest is still in the design: delete the `NEST` bodies and sketches first. One run can send at most 256 app commands; each sheet takes 4 and each part 1.
 
-**Write machine files** (`cix`): the nest inputs, plus the fields below. The form groups them into sections (Output, Parts, Sheet, Cutting, Kerf bending, Miterfolds, Tools, Pecking and passes, G-code, Paperwork, Details); the less used ones start closed, and fields that don't apply to the chosen post or cut are hidden.
+**Machine setup** (`setup`): what you set once for your machine. **Save setup** keeps it in SolidCraft's own settings on this computer, for every design; open it again and the form shows what you saved. **Write machine files** cuts with it, and writes nothing until there is one. A save says what changed since the last one. Each computer has its own setup.
 
-*Output*
-- `post`, default `gcode`: what the files are for. `gcode` writes plain G-code for your router (see [G-code](gcode.md)); `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist (see [Biesse CIX](biesse-cix.md)); `dxf` writes a DXF drawing per sheet or panel for CamCraft or another CAM program (see [DXF](dxf.md)); `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way.
-- `layout`, default `sheets`: `sheets` writes one program per nested sheet with every outline cut; `panels` writes one per panel, cut to size, for a machine that nests on its own.
-- `job`, default empty: the job name. It leads every file name and is printed on the paperwork.
-- `zip`, default off: write one zip instead of separate files.
+A script or agent sets it with `cutwork.setup` (settings it leaves out keep their saved values). `cutwork.cix` no longer takes these settings and refuses them.
 
-*Tools*
-- `router_dia`, default 12.7: the main router's diameter.
+*Tools* (in plain words: [Set up your tools](tools.md))
+- `router_dia`: the main router's diameter, measured off the bit in the machine. There is no default.
 - `router_tool`, default empty: the main router's name in your machine's tool table (CIX `TNM`). Empty leaves it out.
-- `groove_tools`, default empty: smaller routers for grooves, as `NAME:DIA` (for example `T6:6.35`), comma separated. A groove narrower than the main router and every named one is left out and listed as `NOT CUT`. Plain G-code uses them only for case back grooves; everything else it cuts with the main router.
+- `groove1_tool`, `groove1_dia`, `groove2_tool`, `groove2_dia`: two smaller routers for grooves, a name and a diameter each. A groove narrower than the main router and every groove router is left out and listed as `NOT CUT`. Plain G-code uses them only for case back grooves; everything else it cuts with the main router.
+- `groove_tools` (**More groove routers**), default empty: any others, as `NAME:DIA` (for example `T4:4,T3:3`), comma separated. A script that gives this alone gives every groove router.
 - `v_tool`, `v_angle` (90), `v_extra` (0.3): the V-bit for mitred ends, its included angle, and how far its tip goes below the board. Empty `v_tool` writes no V cuts.
-- `carve_faces` (**Faces to V-carve**), with `v_dia`, `carve_depth`, `carve_feed` and `carve_motion`: see [V-carving](v-carving.md). `carve_faces` is on the Flatten and Nest forms too.
+- `carve_faces` (**Faces to V-carve**, on the job forms), with `v_dia`, `carve_depth`, `carve_feed` and `carve_motion`: see [V-carving](v-carving.md).
 - `saw_tool`, `saw_kerf` (4), `saw_dia` (120): a saw blade for edge-to-edge grooves (Biesse CIX post only). Empty routes every groove.
 - `bore_map`, default empty: bore diameters drilled with another bit, as `MODEL=MACHINE` (for example `7=8` drills 7 mm holes with an 8 mm bit). Empty drills every hole as drawn.
 - `tooling_file`, `use_tooling_file`, `save_tooling`: keep your tools in a file in the output folder (see [Tooling file](#tooling-file)).
 - `camcraft_tools`: also write those tools as a CamCraft tool library.
+- `fold_tool`, `fold_saw_tool` and their sizes: the folding head and saw for miterfolds (see [Miterfolds](miterfolds.md)).
+- `camtools_file`: read bit sizes from a CamCraft library.
 
 *Pecking and passes*
 - `pass_depth` (**Router depth per pass**), default 0: how deep each router pass goes. Deeper cuts step down in even passes. 0 leaves it to the post: G-code uses `gcode_pass_depth`, the Biesse CIX post cuts the full depth in one pass.
@@ -66,11 +65,27 @@ The command refuses to run while an earlier nest is still in the design: delete 
 
 A skin no thinner than the board is ignored for that part, which is cut through and listed in `report.txt`.
 
-*Paperwork*
-- `paperwork`, default on: also write `nest_sheets.html` and `labels.html`. Open them in a browser to print.
+*G-code*
+- The `gcode_*` settings: feeds, tabs, work offset, bit changes and the rest (see [G-code](gcode.md)).
+
+*Biesse worklist*
+- `worklist`, `worklist_folder` (see [Biesse CIX](biesse-cix.md)).
+- `time_feed` (**Cut time feed**), default 10000 mm/min, `biesse-cix` only: the feed assumed for the cut time.
+
+*Labels and nest sheets*
 - `units`, default `in`: units for the paperwork, `in` (to 1/32) or `mm`. The programs are always in mm, unless G-code is set to inch.
 - `label_width`, `label_height`, default 2 × 2 in.
-- `time_feed` (**Cut time feed**), default 10000 mm/min, `biesse-cix` only: the feed assumed for the cut time.
+
+**Write machine files** (`cix`): the nest inputs, plus the fields below: what changes from job to job (tools and G-code settings are in **Machine setup**). The form groups them into sections (Output, Review, Parts, Sheet, Cutting, Kerf bending, Miterfolds, Paperwork, Details); the less used ones start closed, and fields that don't apply to the chosen post or cut are hidden.
+
+*Output*
+- `post`, default `gcode`: what the files are for. `gcode` writes plain G-code for your router (see [G-code](gcode.md)); `biesse-cix` writes a Biesse CIX per sheet or panel and a worklist (see [Biesse CIX](biesse-cix.md)); `dxf` writes a DXF drawing per sheet or panel for CamCraft or another CAM program (see [DXF](dxf.md)); `none` writes only the nest sheets, labels and report, for a shop that programs its machine some other way.
+- `layout`, default `sheets`: `sheets` writes one program per nested sheet with every outline cut; `panels` writes one per panel, cut to size, for a machine that nests on its own.
+- `job`, default empty: the job name. It leads every file name and is printed on the paperwork.
+- `zip`, default off: write one zip instead of separate files.
+
+*Paperwork*
+- `paperwork`, default on: also write `nest_sheets.html` and `labels.html`. Open them in a browser to print.
 
 Each nest sheet and `report.txt` give a rough **cut time**, sheet by sheet (`report.txt` also totals them). G-code is timed from the program's own feeds, with rapids at 5000 mm/min. A CIX carries no feeds, so it is timed at **Cut time feed**, with rapids at 40 m/min, bores plunged at 3 m/min and 1 s for each operation. Acceleration, tool changes and loading are not counted. Sheets cut on the beam saw get no time.
 
@@ -104,7 +119,7 @@ The plugin tries to fail safe rather than cut something wrong:
 
 ## Part spacing
 
-Outlines are routed outside the line, so parts on a sheet must be at least the router's diameter apart. When the files are nested sheets (the default) and the post writes programs, the run refuses a `spacing` narrower than the router, whether its size came from the form or the tooling file, and writes nothing: each outline would cut into the part beside it. Equal is fine: neighbouring parts then share one cut. `report.txt` lists the spacing under the tooling. With `post` `none` the run goes ahead and `report.txt` says the spacing is narrower than the router.
+Outlines are routed outside the line, so parts on a sheet must be at least the router's diameter apart. When the files are nested sheets (the default) and the post writes programs, the run refuses a `spacing` narrower than the router, whether its size came from Machine setup or the tooling file, and writes nothing: each outline would cut into the part beside it. Equal is fine: neighbouring parts then share one cut. `report.txt` lists the spacing under the tooling. With `post` `none` the run goes ahead and `report.txt` says the spacing is narrower than the router.
 
 It is an `edit` command only because SolidCraft does not let read-only commands write files. It changes nothing in the design. It runs as a job, so its form shows no preview: SolidCraft previews an edit command on a copy of the design without the folder access, so any preview of it would fail on its first file.
 
@@ -124,21 +139,28 @@ It is an `edit` command only because SolidCraft does not let read-only commands 
 
 ## Cut paths
 
-To see one sheet's cuts before anything goes to the machine, it takes two commands:
+To see the cuts before anything goes to the machine, it takes two commands:
 
-1. Tick **Show cut paths** on **Write machine files** and run it. Cutwork reads the sheet's program back and writes a
-   picture of it to the output folder (`cutwork_cut_paths.glb`, a large one in numbered parts).
+1. Tick **Show cut paths** on **Write machine files** and run it. Cutwork reads each sheet's program back and writes a
+   picture of them to the output folder (`cutwork_cut_paths.glb` and numbered parts).
 2. Run **Cutwork > Show cut paths**. It puts that picture beside the model: every move below the top of the stock as a
-   solid, as wide as the tool and as deep as the cut, over a see-through board.
+   solid, as wide as the tool and as deep as the cut, over a see-through board. Each sheet is in its own row, beside
+   where **Nest parts onto sheets in the model** draws it.
 
 They are two commands because SolidCraft only puts a plugin's files in the folder when its run ends. **Show cut paths**
 always shows the picture from the last run that had the box ticked, so tick it again after a change. A picture that
 cannot be drawn is noted in `report.txt`; the machine files are written all the same.
 
+A picture holds up to 40 files and about 2.5 MB of program text. Sheets past that are left out and named in the
+message and `report.txt`; put one of their numbers in **Sheet to show** to draw it alone.
+
+If cut paths are already in the design, **Show cut paths** stops rather than draw over them: delete the `TOOLPATH`
+components and run it again.
+
 | Setting | Default | |
 |---|---|---|
 | Show cut paths | off | G-code and Biesse CIX, nested sheets cut by the router. |
-| Sheet to show | 1 | The number on the nest sheet. |
+| Sheet to show | 0 | 0 draws every sheet; a number draws just that one, as on the nest sheets. |
 
 Colours: blue drilled holes, teal milled holes, green grooves, orange pockets, magenta cut-outs, red outlines, dark
 red onion skin cleanup, yellow V cuts, purple saw cuts, pink folds. A rectangular pocket narrow enough to be cut in
@@ -155,7 +177,7 @@ What the picture works out for itself:
 
 ## Tooling file
 
-`tooling_file`, default `tooling.json`, names the file. Type your tools into the form once and run with **Save tooling** on, or write the file yourself, then turn on **Use tooling file** to cut with it. Every key is optional; a missing one keeps the form's value. Sizes are in mm.
+`tooling_file`, default `tooling.json`, names the file. **Machine setup** already remembers your tools on this computer; the file is for carrying them to another one, or for keeping them beside the job files. Turn on **Also save tooling.json** in Machine setup to write it, or write it yourself, then turn on **Use tooling file** there and every write reads it. Every key is optional; a missing one keeps the setup's value. Sizes are in mm.
 
 ```json
 {
@@ -173,8 +195,8 @@ What the picture works out for itself:
 
 **Save CamCraft tool library** (`camcraft_tools`) also writes `cutwork.camtools`, the run's tools as a [CamCraft](https://github.com/NeoTech/Camcraft) library: import it there once instead of typing the bits again. It holds the routers, the V-bit (when it has a name) and a drill for each machine size in the bore map. Saws and the folding head are left out. Speeds and feeds are the G-code fields' (the V-bit takes the carve feed); **flute, shank and holder sizes are not yours**, because Cutwork has none. The stand-ins are short and wide on purpose (flute one diameter or the V cone, holder right above it), so CamCraft flags deep cuts until you type in the real sizes. Each tool is named `… - SET LENGTHS` until you rename it.
 
-**CamCraft library to read** (`camtools_file`) goes the other way: keep your bits in [CamCraft](https://github.com/NeoTech/Camcraft), export the library as a `.camtools` file into the output folder, and give its name here. The file doesn't say which bit does what, so you still name the router, the groove routers and the V-bit, in the form or the tooling file, exactly as CamCraft lists them (` - SET LENGTHS` may be left off). Their diameters, and the V-bit's angle, then come from the library, and a groove router needs only its name (`R6, R3`). **Save tooling** once and **Use tooling file** after that, and you only choose the bits once.
+**CamCraft library to read** (`camtools_file`) goes the other way: keep your bits in [CamCraft](https://github.com/NeoTech/Camcraft), export the library as a `.camtools` file into the output folder, and give its name here. The file doesn't say which bit does what, so you still name the router, the groove routers and the V-bit, in Machine setup or the tooling file, exactly as CamCraft lists them (` - SET LENGTHS` may be left off). Their diameters, and the V-bit's angle, then come from the library, and a groove router needs only its name (`R6, R3`). Machine setup remembers the names, so you only choose the bits once.
 
-The run stops, and says why, on a name that isn't in the library or is there twice, on the wrong kind of tool (routers must be end mills, the V-bit a sharp-tipped taper), and on a library from a newer CamCraft than Cutwork knows. Flute, shank and holder lengths are not read, and neither are speeds and feeds: G-code keeps the form's, and `report.txt` notes where the library's differ. Saws, the folding head and drill sizes (bore map) work as before. The **Cutwork CIX** exporter doesn't read libraries.
+The run stops, and says why, on a name that isn't in the library or is there twice, on the wrong kind of tool (routers must be end mills, the V-bit a sharp-tipped taper), and on a library from a newer CamCraft than Cutwork knows. Flute, shank and holder lengths are not read, and neither are speeds and feeds: G-code keeps Machine setup's, and `report.txt` notes where the library's differ. Saws, the folding head and drill sizes (bore map) work as before. The **Cutwork CIX** exporter doesn't read libraries.
 
-`report.txt` says which tooling each run used, and the part spacing. The output folder is asked for with read access as well as write so the plugin can read this file. It is read only with **Use tooling file** on or a library named: SolidCraft stops the whole run, preview included, on a read the folder's access doesn't allow, so an install that granted write only still works with the tools on the form.
+`report.txt` says which tooling each run used, and the part spacing. The output folder is asked for with read access as well as write so the plugin can read this file. It is read only with **Use tooling file** on or a library named: SolidCraft stops the whole run, preview included, on a read the folder's access doesn't allow, so an install that granted write only still works with the tools in Machine setup.

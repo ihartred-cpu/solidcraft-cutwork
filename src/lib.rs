@@ -23,6 +23,7 @@ pub mod dxf;
 pub mod post;
 mod role;
 mod section;
+pub mod setup;
 mod shape;
 mod surfaces;
 pub mod time;
@@ -870,29 +871,40 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     let mut params = params.clone();
     params["router_dia"] = json!(tools.router_dia);
     let params = &params;
-    // the cut paths of one sheet drawn as solids, from a marked copy of its program
+    // the cut paths drawn as solids: the sheets' programs are then made with each kind of cut
+    // named, kept for the picture, and written to the machine's files without the names
     let show = params["show_paths"].as_bool().unwrap_or(false);
+    let draw = show
+        && params["layout"].as_str().unwrap_or("sheets") == "sheets"
+        && !saw::wanted(params)
+        && matches!(post.id(), "gcode" | "biesse-cix");
     let marked: Box<dyn post::Post> = match post.id() {
         "gcode" => Box::new(gcode::GCode(gcode::Opts { marks: true, ..gcode::Opts::from_options(params)? })),
         id => post::by_id(id, params)?,
     };
+    let marked_tools = tooling::Tooling { marks: true, ..tools.clone() };
     let mut wanted = view::Wanted {
-        sheet: params["show_sheet"].as_u64().unwrap_or(1).max(1),
-        post: marked.as_ref(),
-        tools: tooling::Tooling { marks: true, ..tools.clone() },
-        program: None,
+        sheet: params["show_sheet"].as_u64().unwrap_or(0),
+        post: post.id(),
+        tools: tools.clone(),
+        programs: Vec::new(),
+        kept: 0,
         parts: Vec::new(),
     };
     // the job's name, put on the front of every file
     let job = params["job"].as_str().unwrap_or("").trim();
     let prefix = if job.is_empty() { String::new() } else { format!("{}_", cix::file_stem(job)) };
-    let mut files = post::files(params, &mut *run, post, &tools, &source, show.then_some(&mut wanted), &prefix)?;
+    let mut files = if draw {
+        post::files(params, &mut *run, marked.as_ref(), &marked_tools, &source, Some(&mut wanted), &prefix)?
+    } else {
+        post::files(params, &mut *run, post, &tools, &source, None, &prefix)?
+    };
     if carve::gave_up() {
         return Err(carve::TOO_BIG.into());
     }
     // a picture that cannot be drawn is noted in the report and never costs the machine files
     let picture = show.then(|| {
-        view::show(&wanted, params, run).unwrap_or_else(|e| view::Picture { message: format!("cut paths not drawn: {e}"), ..Default::default() })
+        view::show(&wanted, params, run).unwrap_or_else(|e| view::Picture::none(&e))
     });
     if let (Some(p), Some((_, report))) = (&picture, files.iter_mut().find(|f| f.0 == "report.txt")) {
         report.extend_from_slice(format!("\n{}", p.message).as_bytes());
@@ -960,6 +972,9 @@ pub fn write_cix(params: &Value, run: Run, read: tooling::Read, write: Write) ->
     };
     if empty > 0 {
         message = format!("{empty} NO PROGRAM (nothing could be cut): {message}");
+    }
+    if params[setup::FROM].is_string() {
+        message = format!("{message}. {} from the machine setup", setup::router_line(&tools));
     }
     let Some(picture) = picture else {
         return Ok(json!({"written": names, "message": message}));
@@ -1040,11 +1055,17 @@ mod tests {
             assert!(none.is_empty() && inserted.is_empty(), "{out}");
             let mut read = |name: &str| Ok(shown.iter().find(|f| f.0 == name).map(|f| f.1.clone()));
             let mut run = |cmd: &str, a: Value| -> Result<Value, String> {
+                if cmd == "inspect.measure" {
+                    return Ok(json!({"bodies": [{"name": "Front"}]}));
+                }
                 assert_eq!(cmd, "file.insert_mesh");
                 inserted.push(a);
                 Ok(json!({}))
             };
             view::insert(&mut run, &mut read).unwrap();
+            // a second run would draw over the first
+            let mut again = |_: &str, _: Value| Ok(json!({"bodies": [{"name": "TOOLPATH S01 board"}]}));
+            assert!(view::insert(&mut again, &mut read).unwrap_err().contains("delete the TOOLPATH components"));
             assert!(view::insert(&mut run, &mut |_| Ok(None)).unwrap_err().contains("Show cut paths ticked"));
             assert_eq!(inserted.len(), 1, "{out}");
             assert_eq!(inserted[0]["path"], "grant:output/cutwork_cut_paths.glb");
@@ -1800,6 +1821,209 @@ mod tests {
         assert!(write_cix(&json!({"post": "gcode", "gcode_units": "cubits"}), &mut run, &mut no_file(), &mut write).unwrap_err().contains("mm or inch"));
     }
 
+    /// The cabinet side of `edge_cuts_job`, written by `write_machine_files` with `saved` as the
+    /// setup (`None`: none yet), or by `write_cix` with `params` alone when `direct`.
+    fn setup_job(saved: Option<&Value>, params: &Value, direct: bool) -> Result<(Value, Vec<(String, String)>), String> {
+        let side = geom::tests::blocks(
+            &[0.0, 400.0, 419.0, 876.3], &[0.0, 12.0, 18.35, 590.0, 600.0], &[0.0, 9.5, 13.0, 19.0],
+            |x, y, z| !((y > 12.0 && y < 18.35 && z > 9.5) || (y > 590.0 && z > 9.5) || (x > 400.0 && x < 419.0 && z > 13.0)),
+        );
+        let mut run = |cmd: &str, _: Value| -> Result<Value, String> {
+            match cmd {
+                "inspect.measure" => Ok(json!({"bodies": [{"name": "Side", "material": "Ply",
+                    "bbox": {"min": [0, 0, 0], "max": [876.3, 600, 19]}}]})),
+                "model.mesh" => Ok(side.clone()),
+                other => Err(format!("unexpected {other}")),
+            }
+        };
+        let saved = saved.map(Value::to_string);
+        let mut files = Vec::new();
+        let mut write = |name: &str, bytes: &[u8]| {
+            files.push((name.to_string(), String::from_utf8_lossy(bytes).into_owned()));
+            Ok(())
+        };
+        let mut read = |_: &str| Ok(None);
+        let out = if direct {
+            write_cix(params, &mut run, &mut read, &mut write)?
+        } else {
+            setup::write_machine_files(params, saved.as_deref(), &mut run, &mut read, &mut write)?
+        };
+        Ok((out, files))
+    }
+
+    fn machine() -> Value {
+        json!({"router_tool": "R11", "router_dia": 11.2, "groove_tools": "R6:6.35", "saw_tool": "SAW", "saw_kerf": 3.2,
+               "bore_map": "7=8", "pass_depth": 7, "onion_skin": 0.5, "gcode_bit_change": "rezero", "gcode_feed": 3100,
+               "worklist": "none", "units": "mm", "v_tool": ""})
+    }
+
+    #[test]
+    fn a_saved_setup_writes_the_same_programs_as_typing_it_all_in() {
+        for post in ["gcode", "biesse-cix", "dxf"] {
+            let job = json!({"post": post, "layout": "sheets", "review": "critical_only"});
+            let mut typed = machine();
+            typed.as_object_mut().unwrap().extend(job.as_object().unwrap().clone());
+            let (_, flat) = setup_job(None, &typed, true).unwrap();
+            let (out, from_setup) = setup_job(Some(&machine()), &job, false).unwrap();
+            let programs = |f: &[(String, String)]| f.iter().filter(|x| !x.0.ends_with("report.txt")).cloned().collect::<Vec<_>>();
+            assert_eq!(programs(&flat), programs(&from_setup), "{post}");
+            assert!(out["message"].as_str().unwrap().contains("Router: Ø11.2 mm (R11) from the machine setup"), "{out}");
+            let report = &from_setup.iter().find(|f| f.0 == "report.txt").unwrap().1;
+            assert!(report.contains("Tooling from the machine setup:\n  router R11 Ø11.2\n"), "{report}");
+        }
+    }
+
+    #[test]
+    fn no_setup_writes_nothing_unless_no_programs_are_made() {
+        let e = setup_job(None, &json!({"post": "gcode"}), false).unwrap_err();
+        assert!(e.contains("run Cutwork > Machine setup"), "{e}");
+        assert!(setup_job(None, &json!({}), false).is_err());
+        setup_job(None, &json!({"post": "none", "review": "critical_only"}), false).unwrap();
+        // a setup that relies on a tooling file that is not there says so
+        let e = setup_job(Some(&json!({"use_tooling_file": true})), &json!({"post": "gcode"}), false).unwrap_err();
+        assert!(e.contains("the tooling file was not read"), "{e}");
+    }
+
+    #[test]
+    fn saving_the_setup_needs_a_router_size_and_says_what_changed() {
+        let mut none = |_: &str| Ok(None);
+        let mut nowhere = |_: &str, _: &[u8]| -> Result<(), String> { panic!("wrote without Also save tooling.json") };
+        let e = setup::save(&json!({"router_dia": 0}), None, &mut none, &mut nowhere).unwrap_err();
+        assert!(e.contains("router's diameter"), "{e}");
+        let (saved, out) = setup::save(&machine(), None, &mut none, &mut nowhere).unwrap();
+        assert!(out["message"].as_str().unwrap().starts_with("Machine setup saved. Router: Ø11.2 mm (R11)."), "{out}");
+        // one setting changed: the rest stays, and the change is named
+        let (saved, out) = setup::save(&json!({"router_dia": 12.7}), Some(&saved), &mut none, &mut nowhere).unwrap();
+        assert!(out["message"].as_str().unwrap().contains("Changed: Router diameter: 11.2 → 12.7."), "{out}");
+        let kept = setup::saved_values(Some(&saved));
+        assert_eq!((&kept["groove1_tool"], &kept["groove1_dia"], &kept["groove_tools"]), (&json!("R6"), &json!(6.35), &json!("")));
+        // the form starts with what was saved
+        assert_eq!(setup::hook(Some(&saved))["router_dia"], json!({"default": 12.7}));
+        assert_eq!(setup::hook(None), json!({}));
+        // a value the form no longer takes is not offered back, and does not stop the rest
+        assert_eq!(setup::hook(Some(r#"{"router_dia": 900, "units": "furlongs", "v_angle": 90, "gone": 1}"#)), json!({"v_angle": {"default": 90}}));
+    }
+
+    /// `machine()` as the form's own groove router fields save it.
+    fn machine_in_fields() -> Value {
+        let mut m = machine();
+        m["groove_tools"] = json!("");
+        m["groove1_tool"] = json!("R6");
+        m["groove1_dia"] = json!(6.35);
+        m["groove2_tool"] = json!("");
+        m["groove2_dia"] = json!(0);
+        m
+    }
+
+    #[test]
+    fn groove_routers_in_their_own_fields_write_what_the_list_did() {
+        for post in ["gcode", "biesse-cix", "dxf"] {
+            let job = json!({"post": post, "review": "critical_only"});
+            let (_, list) = setup_job(Some(&machine()), &job, false).unwrap();
+            let (_, fields) = setup_job(Some(&machine_in_fields()), &job, false).unwrap();
+            assert_eq!(list, fields, "{post}");
+        }
+        // two in the fields, more in the list, one named twice counted once
+        let t = tooling::Tooling::from_options(&json!({"groove1_tool": "A", "groove1_dia": 6.35, "groove2_tool": "B",
+            "groove2_dia": 4, "groove_tools": "A:6.35, C:3"})).unwrap();
+        assert_eq!(t.groove_tools, vec![("A".to_string(), 6.35), ("B".to_string(), 4.0), ("C".to_string(), 3.0)]);
+    }
+
+    #[test]
+    fn half_a_groove_router_is_named_and_refused() {
+        let mut none = |_: &str| Ok(None);
+        let mut nowhere = |_: &str, _: &[u8]| -> Result<(), String> { Ok(()) };
+        let mut save = |p: Value| setup::save(&p, None, &mut none, &mut nowhere).unwrap_err();
+        let e = save(json!({"router_dia": 11.2, "groove1_tool": "R6", "groove1_dia": 0}));
+        assert!(e.contains("Groove router 1 (R6) has no diameter"), "{e}");
+        let e = save(json!({"router_dia": 11.2, "groove2_tool": "", "groove2_dia": 6.35}));
+        assert!(e.contains("Groove router 2 has a diameter (6.35) but no name"), "{e}");
+    }
+
+    #[test]
+    fn a_setup_saved_with_the_list_shows_in_the_fields() {
+        let old = json!({"router_dia": 11.2, "groove_tools": "R6:6.35, R4:4, R3:3"}).to_string();
+        let shown = setup::hook(Some(&old));
+        assert_eq!(shown["groove1_tool"], json!({"default": "R6"}));
+        assert_eq!(shown["groove2_dia"], json!({"default": 4.0}));
+        assert_eq!(shown["groove_tools"], json!({"default": "R3:3"}));
+        // saved again from the form, nothing is lost and nothing is called a change
+        let mut none = |_: &str| Ok(None);
+        let mut nowhere = |_: &str, _: &[u8]| -> Result<(), String> { Ok(()) };
+        let form = Value::Object(shown.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v["default"].clone())).collect());
+        let (saved, out) = setup::save(&form, Some(&old), &mut none, &mut nowhere).unwrap();
+        assert!(out["message"].as_str().unwrap().contains("Nothing changed"), "{out}");
+        let t = tooling::Tooling::from_options(&Value::Object(setup::saved_values(Some(&saved)))).unwrap();
+        assert_eq!(t.groove_tools.len(), 3);
+        // a script that gives only the list means that to be all of them
+        let (saved, _) = setup::save(&json!({"groove_tools": "T9:9"}), Some(&saved), &mut none, &mut nowhere).unwrap();
+        let t = tooling::Tooling::from_options(&Value::Object(setup::saved_values(Some(&saved)))).unwrap();
+        assert_eq!(t.groove_tools, vec![("T9".to_string(), 9.0)]);
+    }
+
+    #[test]
+    fn a_decimal_router_size_is_saved_shown_and_used_as_typed() {
+        let mut none = |_: &str| Ok(None);
+        let mut nowhere = |_: &str, _: &[u8]| -> Result<(), String> { Ok(()) };
+        // the design's units do not come into it: the field has no unit, so the number is sent as typed
+        for (units, dia) in [("mm", 11.2), ("in", 11.2), ("in", 11.95), ("in", 6.35)] {
+            let (saved, out) = setup::save(&json!({"router_dia": dia, "units": units}), None, &mut none, &mut nowhere).unwrap();
+            assert!(out["message"].as_str().unwrap().contains(&format!("Router: Ø{dia} mm")), "{out}");
+            assert_eq!(setup::hook(Some(&saved))["router_dia"]["default"].as_f64(), Some(dia));
+            // and what the dialog sends back saves unchanged
+            let (again, _) = setup::save(&json!({"router_dia": dia}), Some(&saved), &mut none, &mut nowhere).unwrap();
+            assert_eq!(setup::saved_values(Some(&again))["router_dia"].as_f64(), Some(dia));
+            assert_eq!(setup::merge(&json!({}), Some(&again))["router_dia"].as_f64(), Some(dia));
+        }
+    }
+
+    #[test]
+    fn saving_tooling_json_writes_the_file_a_run_reads() {
+        let mut none = |_: &str| Ok(None);
+        let mut wrote = None;
+        let mut params = machine();
+        params["save_tooling"] = json!(true);
+        let (saved, out) = setup::save(&params, None, &mut none, &mut |name, bytes| {
+            wrote = Some((name.to_string(), bytes.to_vec()));
+            Ok(())
+        }).unwrap();
+        assert_eq!(out["written"], json!(["tooling.json"]));
+        let (name, bytes) = wrote.unwrap();
+        assert_eq!(name, "tooling.json");
+        let tools = tooling::Tooling::from_json(&serde_json::from_slice(&bytes).unwrap(), &tooling::Tooling::default()).unwrap();
+        assert_eq!((tools.router_dia, tools.router_tool.as_str()), (11.2, "R11"));
+        // the action is not a setting: the next save writes nothing
+        assert!(!setup::saved_values(Some(&saved)).contains_key("save_tooling"));
+    }
+
+    #[test]
+    fn a_tooling_file_from_before_still_sizes_the_router() {
+        let old = serde_json::to_vec(&json!({"router": {"name": "R12", "dia": 12.7}})).unwrap();
+        let mut run = board_with_face([0.0, 0.0, 1.0]);
+        let mut read = |p: &str| Ok((p == "tooling.json").then(|| old.clone()));
+        let mut wrote = Vec::new();
+        let mut write = |n: &str, _: &[u8]| {
+            wrote.push(n.to_string());
+            Ok(())
+        };
+        let saved = json!({"use_tooling_file": true}).to_string();
+        let params = json!({"post": "biesse-cix"});
+        setup::write_machine_files(&params, Some(&saved), &mut run, &mut read, &mut write).unwrap();
+        assert!(!wrote.is_empty());
+    }
+
+    #[test]
+    fn every_setup_field_has_one_home() {
+        let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+        let of = |entry: &str| {
+            let e = manifest["runtime"]["entries"].as_array().unwrap().iter().find(|e| e["name"] == entry).unwrap().clone();
+            e["input_schema"]["properties"].as_object().unwrap().keys().cloned().collect::<Vec<_>>()
+        };
+        let (setup, job) = (of("setup"), of("cix"));
+        assert!(setup.iter().all(|k| !job.contains(k)));
+        assert!(job.len() < 40, "{}", job.len());
+    }
+
     /// `write_cix` over two 600 x 300 boards with `form`, and `file` as tooling.json when given:
     /// its result and the files it wrote, as (name, text).
     fn cix_run(form: Value, file: Option<Value>) -> (Result<Value, String>, Vec<(String, String)>) {
@@ -2211,13 +2435,21 @@ mod guest {
     impl exports::craft::plugin::entry::Guest for Cutwork {
         fn execute(entry: String, params: String) -> Result<String, PluginError> {
             let params = serde_json::from_str(&params).map_err(|e| invalid(e.to_string()))?;
-            let result = if entry == "cix" {
+            let result = if entry == "cix" || entry == "setup" {
+                let saved = craft::plugin::user_storage::get(crate::setup::KEY).map_err(|e| invalid(format!("{e:?}")))?;
                 let mut write = |path: &str, data: &[u8]| {
                     craft::plugin::files::write_file(OUTPUT, path, data).map_err(|e| format!("{e:?}"))
                 };
                 // only with use_tooling_file: a read the grant refuses cancels the whole run
                 let mut read = |path: &str| Ok(craft::plugin::files::read_file(OUTPUT, path).ok());
-                crate::write_cix(&params, &mut run, &mut read, &mut write)
+                if entry == "cix" {
+                    crate::setup::write_machine_files(&params, saved.as_deref(), &mut run, &mut read, &mut write)
+                } else {
+                    crate::setup::save(&params, saved.as_deref(), &mut read, &mut write).and_then(|(keep, result)| {
+                        craft::plugin::user_storage::set(crate::setup::KEY, &keep).map_err(|e| format!("could not save the setup: {e:?}"))?;
+                        Ok(result)
+                    })
+                }
             } else if entry == "paths" {
                 // a missing file is an answer, not a failed run
                 let mut read = |path: &str| Ok(craft::plugin::files::read_file(OUTPUT, path).ok());
@@ -2227,6 +2459,13 @@ mod guest {
             }
             .map_err(invalid)?;
             Ok(result.to_string())
+        }
+    }
+
+    impl exports::craft::plugin::dialog_provider::Guest for Cutwork {
+        fn update_fields(_entry: String, _values: String) -> Result<String, PluginError> {
+            let saved = craft::plugin::user_storage::get(crate::setup::KEY).map_err(|e| invalid(format!("{e:?}")))?;
+            Ok(crate::setup::hook(saved.as_deref()).to_string())
         }
     }
 

@@ -1,10 +1,12 @@
 {
   "id": "cutwork",
   "name": "Cutwork",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Turns a cabinet model into cut sheets: flat parts, nested sheets, G-code or Biesse CIX, nest sheets and labels.",
   "capabilities": [
-    "commands@0.2"
+    "commands@0.2",
+    "dialog@0.1",
+    "user-storage@0.1"
   ],
   "runtime": {
     "ribbon_groups": [
@@ -17,6 +19,7 @@
           "flatten",
           "nest",
           "nest-model",
+          "setup",
           "cix",
           "paths"
         ]
@@ -163,7 +166,7 @@
               "default": 4,
               "minimum": 0.5,
               "maximum": 30,
-              "description": "The cut width of the tool that makes the kerfs, in mm: the saw blade's kerf, or a small router's diameter. The tool must be named under Tools, or the kerfs are listed as NOT CUT. Plain G-code cuts with the one router, so there it is that router's diameter.",
+              "description": "The cut width of the tool that makes the kerfs, in mm: the saw blade's kerf, or a small router's diameter. The tool must be named in Machine setup, or the kerfs are listed as NOT CUT. Plain G-code cuts with the one router, so there it is that router's diameter.",
               "x-solidcraft-visible-when": {
                 "field": "kerf_bend",
                 "eq": true
@@ -223,7 +226,7 @@
                 "saw-and-folding-head"
               ],
               "default": "mark",
-              "description": "mark: the lines are drawn and dimensioned on the nest sheet, and a Biesse CIX carries them as geometry with no cut, for the shop to program. v-bit: a Biesse CIX cuts each fold with the V tool named under Tools, whose angle must match the fold. folding-head: a Biesse CIX cuts each fold with the folding head named under Tools (unproven: not cut on a machine yet). saw-and-folding-head: a tilted saw cuts both sides of the V first, then the folding head finishes it in one pass (unproven too). Plain G-code never cuts them.",
+              "description": "mark: the lines are drawn and dimensioned on the nest sheet, and a Biesse CIX carries them as geometry with no cut, for the shop to program. v-bit: a Biesse CIX cuts each fold with the V tool named in Machine setup, whose angle must match the fold. folding-head: a Biesse CIX cuts each fold with the folding head named in Machine setup (unproven: not cut on a machine yet). saw-and-folding-head: a tilted saw cuts both sides of the V first, then the folding head finishes it in one pass (unproven too). Plain G-code never cuts them.",
               "x-solidcraft-visible-when": {
                 "field": "miterfold",
                 "eq": true
@@ -496,7 +499,7 @@
               "default": 4,
               "minimum": 0.5,
               "maximum": 30,
-              "description": "The cut width of the tool that makes the kerfs, in mm: the saw blade's kerf, or a small router's diameter. The tool must be named under Tools, or the kerfs are listed as NOT CUT. Plain G-code cuts with the one router, so there it is that router's diameter.",
+              "description": "The cut width of the tool that makes the kerfs, in mm: the saw blade's kerf, or a small router's diameter. The tool must be named in Machine setup, or the kerfs are listed as NOT CUT. Plain G-code cuts with the one router, so there it is that router's diameter.",
               "x-solidcraft-visible-when": {
                 "field": "kerf_bend",
                 "eq": true
@@ -556,7 +559,7 @@
                 "saw-and-folding-head"
               ],
               "default": "mark",
-              "description": "mark: the lines are drawn and dimensioned on the nest sheet, and a Biesse CIX carries them as geometry with no cut, for the shop to program. v-bit: a Biesse CIX cuts each fold with the V tool named under Tools, whose angle must match the fold. folding-head: a Biesse CIX cuts each fold with the folding head named under Tools (unproven: not cut on a machine yet). saw-and-folding-head: a tilted saw cuts both sides of the V first, then the folding head finishes it in one pass (unproven too). Plain G-code never cuts them.",
+              "description": "mark: the lines are drawn and dimensioned on the nest sheet, and a Biesse CIX carries them as geometry with no cut, for the shop to program. v-bit: a Biesse CIX cuts each fold with the V tool named in Machine setup, whose angle must match the fold. folding-head: a Biesse CIX cuts each fold with the folding head named in Machine setup (unproven: not cut on a machine yet). saw-and-folding-head: a tilted saw cuts both sides of the V first, then the folding head finishes it in one pass (unproven too). Plain G-code never cuts them.",
               "x-solidcraft-visible-when": {
                 "field": "miterfold",
                 "eq": true
@@ -838,7 +841,7 @@
               "default": 4,
               "minimum": 0.5,
               "maximum": 30,
-              "description": "The cut width of the tool that makes the kerfs, in mm: the saw blade's kerf, or a small router's diameter. The tool must be named under Tools, or the kerfs are listed as NOT CUT. Plain G-code cuts with the one router, so there it is that router's diameter.",
+              "description": "The cut width of the tool that makes the kerfs, in mm: the saw blade's kerf, or a small router's diameter. The tool must be named in Machine setup, or the kerfs are listed as NOT CUT. Plain G-code cuts with the one router, so there it is that router's diameter.",
               "x-solidcraft-visible-when": {
                 "field": "kerf_bend",
                 "eq": true
@@ -898,7 +901,7 @@
                 "saw-and-folding-head"
               ],
               "default": "mark",
-              "description": "mark: the lines are drawn and dimensioned on the nest sheet, and a Biesse CIX carries them as geometry with no cut, for the shop to program. v-bit: a Biesse CIX cuts each fold with the V tool named under Tools, whose angle must match the fold. folding-head: a Biesse CIX cuts each fold with the folding head named under Tools (unproven: not cut on a machine yet). saw-and-folding-head: a tilted saw cuts both sides of the V first, then the folding head finishes it in one pass (unproven too). Plain G-code never cuts them.",
+              "description": "mark: the lines are drawn and dimensioned on the nest sheet, and a Biesse CIX carries them as geometry with no cut, for the shop to program. v-bit: a Biesse CIX cuts each fold with the V tool named in Machine setup, whose angle must match the fold. folding-head: a Biesse CIX cuts each fold with the folding head named in Machine setup (unproven: not cut on a machine yet). saw-and-folding-head: a tilted saw cuts both sides of the V first, then the folding head finishes it in one pass (unproven too). Plain G-code never cuts them.",
               "x-solidcraft-visible-when": {
                 "field": "miterfold",
                 "eq": true
@@ -981,6 +984,534 @@
         }
       },
       {
+        "name": "setup",
+        "effect": "edit",
+        "dialog_hook": true,
+        "slots": [
+          {
+            "kind": "menu",
+            "name": "Machine setup"
+          }
+        ],
+        "input_schema": {
+          "x-solidcraft-icon": "icons/setup.svg",
+          "x-solidcraft-field-order": "declared",
+          "x-solidcraft-sections": "collapsible",
+          "x-solidcraft-preview": false,
+          "x-solidcraft-submit-label": "Save setup",
+          "type": "object",
+          "required": [],
+          "properties": {
+            "router_dia": {
+              "type": "number",
+              "title": "Router diameter",
+              "description": "In mm. The main router: outlines, and grooves at least this wide. Measure the bit that is in the machine: a reground bit is smaller than its name. 0 only when a CamCraft library or the tooling file gives the size.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 50,
+              "x-solidcraft-section": "Router and bits",
+              "x-solidcraft-section-open": true
+            },
+            "router_tool": {
+              "type": "string",
+              "title": "Router tool",
+              "description": "The router's name in the machine's tool table (TNM). Empty leaves it out.",
+              "default": ""
+            },
+            "groove1_tool": {
+              "type": "string",
+              "title": "Groove router 1: name",
+              "description": "A smaller router for grooves narrower than the main one. A groove is cut with the largest router not wider than it; narrower than every router, it is left out and listed in report.txt. Plain G-code uses these only for case back grooves. Its name in the machine's tool table (TNM); for G-code, any short name of your own. Leave the name empty and the diameter 0 if there is none.",
+              "default": ""
+            },
+            "groove1_dia": {
+              "type": "number",
+              "title": "Groove router 1: diameter",
+              "description": "In mm, measured off the bit. 0 when there is no such router.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 50
+            },
+            "groove2_tool": {
+              "type": "string",
+              "title": "Groove router 2: name",
+              "description": "A second, usually smaller, groove router. Its name in the machine's tool table (TNM); for G-code, any short name of your own. Leave the name empty and the diameter 0 if there is none.",
+              "default": ""
+            },
+            "groove2_dia": {
+              "type": "number",
+              "title": "Groove router 2: diameter",
+              "description": "In mm, measured off the bit. 0 when there is no such router.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 50
+            },
+            "v_tool": {
+              "type": "string",
+              "title": "V tool",
+              "description": "The V-bit's name in the machine's tool table, for mitred ends (the toe kick skin), V-carving, and engraving fine shallow numbers and lines no flat tool gets into. Empty writes no V cuts: mitred ends are routed square and listed, and a Biesse job with faces to V-carve stops.",
+              "default": ""
+            },
+            "v_angle": {
+              "type": "number",
+              "title": "V-bit angle",
+              "description": "The V-bit's included angle in degrees: 90 cuts a 45 degree mitre. Sign bits are often 60 or 90.",
+              "default": 90,
+              "minimum": 10,
+              "maximum": 170
+            },
+            "v_extra": {
+              "type": "number",
+              "title": "V cut below board",
+              "description": "How far the V-bit's tip goes below the board, in mm, so the mitre is cut clean through. The line moves out to match.",
+              "default": 0.3,
+              "minimum": 0,
+              "maximum": 3
+            },
+            "v_dia": {
+              "type": "number",
+              "title": "V-bit diameter",
+              "description": "In mm. With the angle, how deep a V-carve can go: wider lettering than the bit reaches gets a flat floor.",
+              "default": 12.7,
+              "minimum": 1,
+              "maximum": 100
+            },
+            "carve_depth": {
+              "type": "number",
+              "title": "V-carve depth limit",
+              "description": "The deepest a V-carve goes, in mm. Where lettering is wide enough to go deeper, the floor is flat: the router clears what it fits into and the V-bit does the rest. 0: as deep as the bit reaches, never closer than 1 mm to the bottom face.",
+              "default": 0,
+              "minimum": 0,
+              "maximum": 50
+            },
+            "carve_feed": {
+              "type": "number",
+              "title": "V-carve feed",
+              "description": "Cutting feed of the V-bit in mm/min, for G-code and ISO lines. A Biesse ROUT cuts at the tool's own feed.",
+              "default": 2500,
+              "minimum": 1,
+              "maximum": 50000
+            },
+            "carve_motion": {
+              "type": "string",
+              "title": "V-carve in CIX as",
+              "description": "For the Biesse post. native: each run is a ROUT path, like the outlines. iso: the first run is a ROUT (it loads the bit), the rest are ISO lines inside the CIX. Neither has been run on a machine for carving: check in bSolid and air-cut. Biesse CIX only.",
+              "enum": [
+                "native",
+                "iso"
+              ],
+              "default": "native"
+            },
+            "bore_map": {
+              "type": "string",
+              "title": "Drill size swaps (bore map)",
+              "description": "For a hole size you have no drill for. Write drawn size=drill size in mm: 7=8 drills every 7 mm hole with your 8 mm drill. Separate more than one with commas: 7=8, 10=12. Empty drills every hole as drawn.",
+              "default": ""
+            },
+            "saw_tool": {
+              "type": "string",
+              "title": "Saw blade",
+              "description": "The saw blade's name in the machine's tool table (TNM), for straight grooves that run edge to edge on the top face (Biesse CIX only). Empty routes every groove. Stopped grooves, grooves wider than four kerfs and cuts whose run-out would reach another part are routed.",
+              "default": "",
+              "x-solidcraft-section": "Saw and folding head",
+              "x-solidcraft-section-open": false
+            },
+            "saw_kerf": {
+              "type": "number",
+              "title": "Saw kerf",
+              "description": "The blade's cut width in mm. A groove wider than the kerf is sawn in passes side by side; one narrower is routed.",
+              "default": 4,
+              "minimum": 0.5,
+              "maximum": 20
+            },
+            "saw_dia": {
+              "type": "number",
+              "title": "Saw diameter",
+              "description": "The blade's diameter in mm, for how far its cut runs out past a groove's end at the top face (checked against neighbouring parts on a sheet).",
+              "default": 120,
+              "minimum": 20,
+              "maximum": 600
+            },
+            "fold_tool": {
+              "type": "string",
+              "title": "Folding head",
+              "description": "The folding head's name in the machine's tool table (TNM), for miterfolds. Empty cuts no folds with it.",
+              "default": ""
+            },
+            "fold_dia": {
+              "type": "number",
+              "title": "Folding head diameter",
+              "description": "In mm, for how far its cut runs out past the end of a fold (checked against neighbouring parts).",
+              "default": 181.8,
+              "minimum": 50,
+              "maximum": 500
+            },
+            "fold_width": {
+              "type": "number",
+              "title": "Folding head width",
+              "description": "Across its V, in mm (TTK). It cuts half this deep at most.",
+              "default": 61,
+              "minimum": 5,
+              "maximum": 200
+            },
+            "fold_rpm": {
+              "type": "number",
+              "title": "Folding head speed",
+              "description": "In rpm. Never more than the head is rated for.",
+              "default": 4000,
+              "minimum": 500,
+              "maximum": 10000
+            },
+            "fold_feed": {
+              "type": "number",
+              "title": "Folding head feed",
+              "description": "Working feed, in mm/min.",
+              "default": 4000,
+              "minimum": 100,
+              "maximum": 20000
+            },
+            "fold_passes": {
+              "type": "integer",
+              "title": "Folding head passes",
+              "description": "How many passes each fold is cut in (VTR).",
+              "default": 4,
+              "minimum": 1,
+              "maximum": 30
+            },
+            "fold_saw_tool": {
+              "type": "string",
+              "title": "Folding saw",
+              "description": "The big saw blade's name in the machine's tool table (TNM), for miterfolds. The machine must be able to tilt it 45 degrees. Speeds and feeds come from the tool table. Empty cuts no folds with it.",
+              "default": ""
+            },
+            "fold_saw_dia": {
+              "type": "number",
+              "title": "Folding saw diameter",
+              "description": "In mm, for how far its cut runs out past the end of a fold (checked against neighbouring parts).",
+              "default": 300,
+              "minimum": 50,
+              "maximum": 500
+            },
+            "fold_saw_kerf": {
+              "type": "number",
+              "title": "Folding saw kerf",
+              "description": "The blade's cut width, in mm.",
+              "default": 3.2,
+              "minimum": 0.5,
+              "maximum": 10
+            },
+            "gcode_units": {
+              "type": "string",
+              "title": "G-code units",
+              "description": "Units the G-code is written in (G21 mm or G20 inch). Every field on this form stays in mm.",
+              "enum": [
+                "mm",
+                "inch"
+              ],
+              "default": "mm",
+              "x-solidcraft-section": "G-code",
+              "x-solidcraft-section-open": false
+            },
+            "gcode_z_zero": {
+              "type": "string",
+              "title": "G-code Z zero",
+              "description": "Where Z0 is set on the machine: top of the stock, or the spoilboard (bed). X0 Y0 is always the sheet's corner, X along its length.",
+              "enum": [
+                "top",
+                "bed"
+              ],
+              "default": "top"
+            },
+            "gcode_feed": {
+              "type": "number",
+              "title": "G-code feed",
+              "description": "Cutting feed in mm/min (2540 is 100 in/min).",
+              "default": 2500,
+              "minimum": 1,
+              "maximum": 50000
+            },
+            "gcode_plunge_feed": {
+              "type": "number",
+              "title": "G-code plunge feed",
+              "description": "Feed going down, in mm/min. The router plunges straight down, so it must be centre cutting.",
+              "default": 600,
+              "minimum": 1,
+              "maximum": 20000
+            },
+            "gcode_rpm": {
+              "type": "number",
+              "title": "G-code spindle speed",
+              "description": "Spindle rpm for M3 S. 0 writes no M3 (a router switched by hand).",
+              "default": 18000,
+              "minimum": 0,
+              "maximum": 60000
+            },
+            "gcode_pass_depth": {
+              "type": "number",
+              "title": "G-code depth per pass",
+              "description": "How deep each pass cuts, in mm, when Router depth per pass is 0. Every cut is split into even passes no deeper than this.",
+              "default": 5,
+              "minimum": 0.1,
+              "maximum": 50
+            },
+            "gcode_cut_below": {
+              "type": "number",
+              "title": "G-code cut below",
+              "description": "How far through cuts go into the spoilboard, in mm.",
+              "default": 0.5,
+              "minimum": 0,
+              "maximum": 5
+            },
+            "gcode_safe_z": {
+              "type": "number",
+              "title": "G-code safe Z",
+              "description": "Height above the stock for moves between cuts, in mm.",
+              "default": 10,
+              "minimum": 1,
+              "maximum": 100
+            },
+            "gcode_stepover": {
+              "type": "number",
+              "title": "G-code stepover",
+              "description": "How far apart clearing passes are in pockets and wide grooves, as a percent of the router's diameter.",
+              "default": 40,
+              "minimum": 5,
+              "maximum": 90
+            },
+            "gcode_direction": {
+              "type": "string",
+              "title": "G-code cut direction",
+              "description": "climb or conventional milling, for a spindle turning clockwise (M3).",
+              "enum": [
+                "climb",
+                "conventional"
+              ],
+              "default": "climb"
+            },
+            "gcode_tabs": {
+              "type": "number",
+              "title": "G-code tabs",
+              "description": "Tabs per part to hold it in the sheet (fewer on small parts, up to two in a cut-out). 0 cuts parts free: hold them down another way.",
+              "default": 4,
+              "minimum": 0,
+              "maximum": 20
+            },
+            "gcode_tab_length": {
+              "type": "number",
+              "title": "G-code tab length",
+              "description": "Length of each tab, in mm.",
+              "default": 10,
+              "minimum": 1,
+              "maximum": 100
+            },
+            "gcode_tab_height": {
+              "type": "number",
+              "title": "G-code tab height",
+              "description": "How much material each tab leaves, from the bottom of the sheet, in mm.",
+              "default": 3,
+              "minimum": 0,
+              "maximum": 20
+            },
+            "gcode_work_offset": {
+              "type": "string",
+              "title": "G-code work offset",
+              "description": "The offset every program selects. Set X0 Y0 and Z0 in this one on the machine.",
+              "enum": [
+                "G54",
+                "G55",
+                "G56",
+                "G57",
+                "G58",
+                "G59"
+              ],
+              "default": "G54"
+            },
+            "gcode_bit_change": {
+              "type": "string",
+              "title": "G-code bit changes",
+              "description": "Needed when a program uses more than one bit. stored: lengths already in the controller's tool table (Tn M6, G43 Hn; not GRBL or Masso). measures: your machine measures each bit at Tn M6. rezero: a program per bit, set Z0 before each (any controller). choose: programs needing two bits are not written.",
+              "enum": [
+                "choose",
+                "stored",
+                "measures",
+                "rezero"
+              ],
+              "default": "choose"
+            },
+            "gcode_tool_numbers": {
+              "type": "string",
+              "title": "Tool table numbers",
+              "description": "For stored lengths: your controller's number for each tool, such as router=1, drill5=2, vbit=3, groove6=4 (drill and groove sizes in mm).",
+              "default": ""
+            },
+            "gcode_drills": {
+              "type": "string",
+              "title": "G-code drilling",
+              "description": "Holes smaller than the router: m6 drills them with a drill per size and calls tools with Tn M6; m0 writes no M6 (GRBL; needs the bit change rezero); skip lists them in report.txt. Holes the router's size or larger are milled with it.",
+              "enum": [
+                "m6",
+                "m0",
+                "skip"
+              ],
+              "default": "m6"
+            },
+            "pass_depth": {
+              "type": "number",
+              "title": "Router depth per pass",
+              "unit": "mm",
+              "default": 0,
+              "minimum": 0,
+              "description": "How deep each router pass goes, in mm: deeper cuts step down in even passes. 0: Biesse CIX cuts the full depth in one pass, G-code uses G-code depth per pass. Biesse CIX writes it as the macro's own passes (VTR), so the machine steps down itself.",
+              "x-solidcraft-section": "Pecking and onion skin",
+              "x-solidcraft-section-open": false
+            },
+            "peck_depth": {
+              "type": "number",
+              "title": "Drill peck depth",
+              "unit": "mm",
+              "default": 0,
+              "minimum": 0,
+              "description": "How deep each drill peck goes before the drill comes up to clear chips, in mm. 0: Biesse CIX bores in one plunge, G-code pecks at the pass depth (at most twice the drill). Biesse CIX writes it as the bore's own passes (VTR)."
+            },
+            "onion_skin": {
+              "type": "number",
+              "title": "Onion skin",
+              "unit": "mm",
+              "default": 0,
+              "minimum": 0,
+              "description": "Leave this much uncut at the bottom of through cuts (outlines, cut-outs), so a thin skin holds the parts on the spoilboard while the rest of the sheet is cut. 0 is off. A path with a skin gets no tabs. Biesse CIX: the ROUT stops that far up (not yet cut on the machine: check in bSolid)."
+            },
+            "onion_skin_on": {
+              "type": "string",
+              "title": "Onion skin on",
+              "description": "Which through cuts keep the skin: both outlines and cut-outs, outlines only, or cut-outs only (the waste inside a part).",
+              "enum": [
+                "both",
+                "outlines",
+                "cutouts"
+              ],
+              "default": "both"
+            },
+            "onion_skin_under": {
+              "type": "number",
+              "title": "Onion skin only on parts under (m²)",
+              "default": 0,
+              "minimum": 0,
+              "description": "Leave the skin only on parts smaller than this (their outline's area, m²; 0.1 m² is about 1 sq ft), which vacuum holds worst. 0: every part."
+            },
+            "onion_skin_cleanup": {
+              "type": "boolean",
+              "title": "Cut the skin away at the end",
+              "description": "After the skinned parts are cut, one more pass at full depth round each skinned path, cut-outs first, cuts the skin away (Biesse CIX does this before the larger, unskinned parts). Off: break the parts out and trim the skin by hand.",
+              "default": false
+            },
+            "onion_skin_cleanup_feed": {
+              "type": "number",
+              "title": "Cleanup pass feed (%)",
+              "default": 50,
+              "minimum": 1,
+              "maximum": 100,
+              "description": "The cleanup pass's feed, as a share of the cutting feed, so the freed parts are not pushed about. G-code only: Biesse CIX cuts at the tool's own feed."
+            },
+            "worklist": {
+              "type": "string",
+              "title": "Worklist",
+              "description": "Also write a worklist, named for the job, that loads every CIX in order, quantity 1 each. bwkl: a bSuite worklist as other CAM software writes it. wlist: the Rover's own worklist format. none: no worklist. Biesse CIX only.",
+              "enum": [
+                "bwkl",
+                "wlist",
+                "none"
+              ],
+              "default": "bwkl",
+              "x-solidcraft-section": "Biesse worklist",
+              "x-solidcraft-section-open": false
+            },
+            "worklist_folder": {
+              "type": "string",
+              "title": "Worklist folder",
+              "description": "The folder on the machine's PC the CIX files are copied to (C:/WNC/home/d_xnc/P_P/ is bSuite's usual program folder). The worklist points each program there. Biesse CIX only.",
+              "default": "C:/WNC/home/d_xnc/P_P/"
+            },
+            "time_feed": {
+              "type": "number",
+              "title": "Cut time feed",
+              "description": "Cutting feed in mm/min used for the cut time on the nest sheets (a CIX leaves feeds to the machine's tool table, so set the one you run). The programs are not changed. Biesse CIX only.",
+              "default": 10000,
+              "minimum": 1,
+              "maximum": 50000
+            },
+            "units": {
+              "type": "string",
+              "title": "Paperwork units",
+              "description": "Sizes on the nest sheets and labels: in (fractions to 1/32) or mm. The CIX files are always mm.",
+              "enum": [
+                "in",
+                "mm"
+              ],
+              "default": "in",
+              "x-solidcraft-section": "Labels and nest sheets",
+              "x-solidcraft-section-open": false
+            },
+            "label_width": {
+              "type": "number",
+              "title": "Label width",
+              "description": "In inches.",
+              "default": 2,
+              "minimum": 0.75,
+              "maximum": 8
+            },
+            "label_height": {
+              "type": "number",
+              "title": "Label height",
+              "description": "In inches.",
+              "default": 2,
+              "minimum": 0.75,
+              "maximum": 8
+            },
+            "groove_tools": {
+              "type": "string",
+              "title": "More groove routers",
+              "description": "Only for a third groove router or more (scripts may list every one here). NAME:DIA in mm, comma separated, for example GR4:4,GR3:3.",
+              "default": "",
+              "x-solidcraft-section": "More groove routers",
+              "x-solidcraft-section-open": false
+            },
+            "save_tooling": {
+              "type": "boolean",
+              "title": "Also save tooling.json",
+              "description": "Also write these tools to the tooling file in the output folder, to read on another computer (turn on Use tooling file there).",
+              "default": false,
+              "x-solidcraft-section": "Tool files",
+              "x-solidcraft-section-open": false
+            },
+            "use_tooling_file": {
+              "type": "boolean",
+              "title": "Use tooling file",
+              "description": "Every Write machine files reads the tooling file, and its tools win over the tool fields here. Needs read access to the output folder (Preferences > Plugins).",
+              "default": false
+            },
+            "tooling_file": {
+              "type": "string",
+              "title": "Tooling file",
+              "description": "A tool list in the output folder (router, groove routers, V-bit, saw, bore map, pass and peck depths): written by Also save tooling.json, read with Use tooling file.",
+              "default": "tooling.json"
+            },
+            "camtools_file": {
+              "type": "string",
+              "title": "CamCraft library to read",
+              "description": "A .camtools file exported from CamCraft, in the output folder. The router, groove routers and V-bit you name above (or in the tooling file) take their sizes from it; groove routers then need only a name. Lengths, speeds and feeds are not read. A missing or doubled name stops the run. Empty reads none.",
+              "default": ""
+            },
+            "camcraft_tools": {
+              "type": "boolean",
+              "title": "Save CamCraft tool library",
+              "description": "Every Write machine files also writes cutwork.camtools to the output folder: the routers, V-bit and bore map drills, to import into CamCraft. Set each tool's flute, shank and holder sizes there: Cutwork has none.",
+              "default": false
+            }
+          }
+        }
+      },
+      {
         "name": "cix",
         "effect": "edit",
         "job": true,
@@ -995,7 +1526,7 @@
           "x-solidcraft-field-order": "declared",
           "x-solidcraft-sections": "collapsible",
           "type": "object",
-          "description": "Writes machine programs (a Biesse CIX or a plain G-code file per sheet or panel), nest sheets, labels and report.txt straight into the output folder chosen when the plugin was installed. Tools come from the form, or from tooling.json in that folder with Use tooling file.",
+          "description": "Writes machine programs (a Biesse CIX or a plain G-code file per sheet or panel), nest sheets, labels and report.txt straight into the output folder chosen when the plugin was installed. Tools and G-code settings come from Machine setup, or from tooling.json in that folder with Use tooling file there.",
           "required": [],
           "properties": {
             "post": {
@@ -1037,54 +1568,18 @@
               "type": "boolean",
               "title": "Show cut paths",
               "default": false,
-              "description": "Also make a picture of one sheet's cut paths, from the same program the file is written from; then run Cutwork > Show cut paths to put it in the design as solids, as wide as each tool and as deep as each cut, coloured by kind. G-code and Biesse CIX, nested sheets only (not the beam saw)."
+              "description": "Also make a picture of every sheet's cut paths, from the same programs the files are written from; then run Cutwork > Show cut paths to put it in the design as solids, as wide as each tool and as deep as each cut, coloured by kind. G-code and Biesse CIX, nested sheets only (not the beam saw)."
             },
             "show_sheet": {
               "type": "integer",
               "title": "Sheet to show",
-              "default": 1,
-              "minimum": 1,
+              "default": 0,
+              "minimum": 0,
               "maximum": 999,
-              "description": "The sheet's number, as on the nest sheets.",
+              "description": "0 draws every sheet. A number draws just that sheet, as numbered on the nest sheets.",
               "x-solidcraft-visible-when": {
                 "field": "show_paths",
                 "eq": true
-              }
-            },
-            "worklist": {
-              "type": "string",
-              "title": "Worklist",
-              "description": "Also write a worklist, named for the job, that loads every CIX in order, quantity 1 each. bwkl: a bSuite worklist as other CAM software writes it. wlist: the Rover's own worklist format. none: no worklist.",
-              "enum": [
-                "bwkl",
-                "wlist",
-                "none"
-              ],
-              "default": "bwkl",
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "biesse-cix"
-              }
-            },
-            "worklist_folder": {
-              "type": "string",
-              "title": "Worklist folder",
-              "description": "The folder on the machine's PC the CIX files are copied to (C:/WNC/home/d_xnc/P_P/ is bSuite's usual program folder). The worklist points each program there.",
-              "default": "C:/WNC/home/d_xnc/P_P/",
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "post",
-                    "eq": "biesse-cix"
-                  },
-                  {
-                    "field": "worklist",
-                    "in": [
-                      "bwkl",
-                      "wlist"
-                    ]
-                  }
-                ]
               }
             },
             "review": {
@@ -1197,7 +1692,7 @@
             "spacing": {
               "type": "number",
               "title": "Part spacing",
-              "description": "The gap between parts, in mm: the router's diameter or more, since outlines are routed outside the line. When sheets are written as programs, a spacing narrower than the router (the form's, or the tooling file's) is refused.",
+              "description": "The gap between parts, in mm: the router's diameter or more, since outlines are routed outside the line. When sheets are written as programs, a spacing narrower than the router (Machine setup's, or the tooling file's) is refused.",
               "default": 12.7,
               "minimum": 0,
               "maximum": 50
@@ -1283,7 +1778,7 @@
               "default": 4,
               "minimum": 0.5,
               "maximum": 30,
-              "description": "The cut width of the tool that makes the kerfs, in mm: the saw blade's kerf, or a small router's diameter. The tool must be named under Tools, or the kerfs are listed as NOT CUT. Plain G-code cuts with the one router, so there it is that router's diameter.",
+              "description": "The cut width of the tool that makes the kerfs, in mm: the saw blade's kerf, or a small router's diameter. The tool must be named in Machine setup, or the kerfs are listed as NOT CUT. Plain G-code cuts with the one router, so there it is that router's diameter.",
               "x-solidcraft-visible-when": {
                 "field": "kerf_bend",
                 "eq": true
@@ -1343,7 +1838,7 @@
                 "saw-and-folding-head"
               ],
               "default": "mark",
-              "description": "mark: the lines are drawn and dimensioned on the nest sheet, and a Biesse CIX carries them as geometry with no cut, for the shop to program. v-bit: a Biesse CIX cuts each fold with the V tool named under Tools, whose angle must match the fold. folding-head: a Biesse CIX cuts each fold with the folding head named under Tools (unproven: not cut on a machine yet). saw-and-folding-head: a tilted saw cuts both sides of the V first, then the folding head finishes it in one pass (unproven too). Plain G-code never cuts them.",
+              "description": "mark: the lines are drawn and dimensioned on the nest sheet, and a Biesse CIX carries them as geometry with no cut, for the shop to program. v-bit: a Biesse CIX cuts each fold with the V tool named in Machine setup, whose angle must match the fold. folding-head: a Biesse CIX cuts each fold with the folding head named in Machine setup (unproven: not cut on a machine yet). saw-and-folding-head: a tilted saw cuts both sides of the V first, then the folding head finishes it in one pass (unproven too). Plain G-code never cuts them.",
               "x-solidcraft-visible-when": {
                 "field": "miterfold",
                 "eq": true
@@ -1412,625 +1907,6 @@
                 ]
               }
             },
-            "router_tool": {
-              "type": "string",
-              "title": "Router tool",
-              "description": "The router's name in the machine's tool table (TNM). Empty leaves it out.",
-              "default": "",
-              "x-solidcraft-section": "Tools",
-              "x-solidcraft-section-open": false
-            },
-            "router_dia": {
-              "type": "number",
-              "title": "Router diameter",
-              "description": "In mm. The main router: outlines, and grooves at least this wide.",
-              "default": 12.7,
-              "minimum": 1,
-              "maximum": 50
-            },
-            "groove_tools": {
-              "type": "string",
-              "title": "Groove routers",
-              "description": "Smaller routers for grooves narrower than the main router, as NAME:DIA in mm, comma separated. A groove is cut with the largest router not wider than it, in passes side by side; a groove narrower than every router is left out and listed in report.txt. A case back groove narrower than all of them is cut with the next bit up (at most 0.5 mm wider, toward the back). Plain G-code uses these routers only for case back grooves.",
-              "default": ""
-            },
-            "v_tool": {
-              "type": "string",
-              "title": "V tool",
-              "description": "The V-bit's name in the machine's tool table, for mitred ends (the toe kick skin), V-carving, and engraving fine shallow numbers and lines no flat tool gets into. Empty writes no V cuts: mitred ends are routed square and listed, and a Biesse job with faces to V-carve stops.",
-              "default": ""
-            },
-            "v_angle": {
-              "type": "number",
-              "title": "V-bit angle",
-              "description": "The V-bit's included angle in degrees: 90 cuts a 45 degree mitre. Sign bits are often 60 or 90.",
-              "default": 90,
-              "minimum": 10,
-              "maximum": 170
-            },
-            "v_extra": {
-              "type": "number",
-              "title": "V cut below board",
-              "description": "How far the V-bit's tip goes below the board, in mm, so the mitre is cut clean through. The line moves out to match.",
-              "default": 0.3,
-              "minimum": 0,
-              "maximum": 3
-            },
-            "v_dia": {
-              "type": "number",
-              "title": "V-bit diameter",
-              "description": "In mm. With the angle, how deep a V-carve can go: wider lettering than the bit reaches gets a flat floor.",
-              "default": 12.7,
-              "minimum": 1,
-              "maximum": 100
-            },
-            "carve_depth": {
-              "type": "number",
-              "title": "V-carve depth limit",
-              "description": "The deepest a V-carve goes, in mm. Where lettering is wide enough to go deeper, the floor is flat: the router clears what it fits into and the V-bit does the rest. 0: as deep as the bit reaches, never closer than 1 mm to the bottom face.",
-              "default": 0,
-              "minimum": 0,
-              "maximum": 50
-            },
-            "carve_feed": {
-              "type": "number",
-              "title": "V-carve feed",
-              "description": "Cutting feed of the V-bit in mm/min, for G-code and ISO lines. A Biesse ROUT cuts at the tool's own feed.",
-              "default": 2500,
-              "minimum": 1,
-              "maximum": 50000
-            },
-            "carve_motion": {
-              "type": "string",
-              "title": "V-carve in CIX as",
-              "description": "For the Biesse post. native: each run is a ROUT path, like the outlines. iso: the first run is a ROUT (it loads the bit), the rest are ISO lines inside the CIX. Neither has been run on a machine for carving: check in bSolid and air-cut.",
-              "enum": [
-                "native",
-                "iso"
-              ],
-              "default": "native",
-              "x-solidcraft-visible-when": {
-                "eq": "biesse-cix",
-                "field": "post"
-              }
-            },
-            "fold_tool": {
-              "type": "string",
-              "title": "Folding head",
-              "description": "The folding head's name in the machine's tool table (TNM), for miterfolds. Empty cuts no folds with it.",
-              "default": "",
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "miterfold",
-                    "eq": true
-                  },
-                  {
-                    "field": "miterfold_cut",
-                    "in": [
-                      "folding-head",
-                      "saw-and-folding-head"
-                    ]
-                  }
-                ]
-              }
-            },
-            "fold_dia": {
-              "type": "number",
-              "title": "Folding head diameter",
-              "description": "In mm, for how far its cut runs out past the end of a fold (checked against neighbouring parts).",
-              "default": 181.8,
-              "minimum": 50,
-              "maximum": 500,
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "miterfold",
-                    "eq": true
-                  },
-                  {
-                    "field": "miterfold_cut",
-                    "in": [
-                      "folding-head",
-                      "saw-and-folding-head"
-                    ]
-                  }
-                ]
-              }
-            },
-            "fold_width": {
-              "type": "number",
-              "title": "Folding head width",
-              "description": "Across its V, in mm (TTK). It cuts half this deep at most.",
-              "default": 61,
-              "minimum": 5,
-              "maximum": 200,
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "miterfold",
-                    "eq": true
-                  },
-                  {
-                    "field": "miterfold_cut",
-                    "in": [
-                      "folding-head",
-                      "saw-and-folding-head"
-                    ]
-                  }
-                ]
-              }
-            },
-            "fold_rpm": {
-              "type": "number",
-              "title": "Folding head speed",
-              "description": "In rpm. Never more than the head is rated for.",
-              "default": 4000,
-              "minimum": 500,
-              "maximum": 10000,
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "miterfold",
-                    "eq": true
-                  },
-                  {
-                    "field": "miterfold_cut",
-                    "eq": "folding-head"
-                  }
-                ]
-              }
-            },
-            "fold_feed": {
-              "type": "number",
-              "title": "Folding head feed",
-              "description": "Working feed, in mm/min.",
-              "default": 4000,
-              "minimum": 100,
-              "maximum": 20000,
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "miterfold",
-                    "eq": true
-                  },
-                  {
-                    "field": "miterfold_cut",
-                    "eq": "folding-head"
-                  }
-                ]
-              }
-            },
-            "fold_passes": {
-              "type": "integer",
-              "title": "Folding head passes",
-              "description": "How many passes each fold is cut in (VTR).",
-              "default": 4,
-              "minimum": 1,
-              "maximum": 30,
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "miterfold",
-                    "eq": true
-                  },
-                  {
-                    "field": "miterfold_cut",
-                    "eq": "folding-head"
-                  }
-                ]
-              }
-            },
-            "fold_saw_tool": {
-              "type": "string",
-              "title": "Folding saw",
-              "description": "The big saw blade's name in the machine's tool table (TNM), for miterfolds. The machine must be able to tilt it 45 degrees. Speeds and feeds come from the tool table. Empty cuts no folds with it.",
-              "default": "",
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "miterfold",
-                    "eq": true
-                  },
-                  {
-                    "field": "miterfold_cut",
-                    "eq": "saw-and-folding-head"
-                  }
-                ]
-              }
-            },
-            "fold_saw_dia": {
-              "type": "number",
-              "title": "Folding saw diameter",
-              "description": "In mm, for how far its cut runs out past the end of a fold (checked against neighbouring parts).",
-              "default": 300,
-              "minimum": 50,
-              "maximum": 500,
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "miterfold",
-                    "eq": true
-                  },
-                  {
-                    "field": "miterfold_cut",
-                    "eq": "saw-and-folding-head"
-                  }
-                ]
-              }
-            },
-            "fold_saw_kerf": {
-              "type": "number",
-              "title": "Folding saw kerf",
-              "description": "The blade's cut width, in mm.",
-              "default": 3.2,
-              "minimum": 0.5,
-              "maximum": 10,
-              "x-solidcraft-visible-when": {
-                "all": [
-                  {
-                    "field": "miterfold",
-                    "eq": true
-                  },
-                  {
-                    "field": "miterfold_cut",
-                    "eq": "saw-and-folding-head"
-                  }
-                ]
-              }
-            },
-            "saw_tool": {
-              "type": "string",
-              "title": "Saw blade",
-              "description": "The saw blade's name in the machine's tool table (TNM), for straight grooves that run edge to edge on the top face (Biesse CIX only). Empty routes every groove. Stopped grooves, grooves wider than four kerfs and cuts whose run-out would reach another part are routed.",
-              "default": ""
-            },
-            "saw_kerf": {
-              "type": "number",
-              "title": "Saw kerf",
-              "description": "The blade's cut width in mm. A groove wider than the kerf is sawn in passes side by side; one narrower is routed.",
-              "default": 4,
-              "minimum": 0.5,
-              "maximum": 20
-            },
-            "saw_dia": {
-              "type": "number",
-              "title": "Saw diameter",
-              "description": "The blade's diameter in mm, for how far its cut runs out past a groove's end at the top face (checked against neighbouring parts on a sheet).",
-              "default": 120,
-              "minimum": 20,
-              "maximum": 600
-            },
-            "bore_map": {
-              "type": "string",
-              "title": "Bore map",
-              "description": "Bore diameters drilled with another bit, as MODEL=MACHINE in mm, comma separated; for example 7=8 drills 7 mm holes with an 8 mm bit. Empty drills every hole as drawn.",
-              "default": ""
-            },
-            "use_tooling_file": {
-              "type": "boolean",
-              "title": "Use tooling file",
-              "description": "Cut with the tools in the tooling file, when it is there, instead of the tool fields above. Needs read access to the output folder (Preferences > Plugins).",
-              "default": false
-            },
-            "save_tooling": {
-              "type": "boolean",
-              "title": "Save tooling",
-              "description": "Cut with the tool fields above and save them to the tooling file, so later runs use them without typing them again.",
-              "default": false
-            },
-            "tooling_file": {
-              "type": "string",
-              "title": "Tooling file",
-              "description": "A tool list in the output folder (router, groove routers, V-bit, saw, bore map, pass and peck depths): read with Use tooling file, written with Save tooling. Empty never reads or saves one.",
-              "default": "tooling.json"
-            },
-            "camtools_file": {
-              "type": "string",
-              "title": "CamCraft library to read",
-              "description": "A .camtools file exported from CamCraft, in the output folder. The router, groove routers and V-bit you name above (or in the tooling file) take their sizes from it; groove routers then need only a name. Lengths, speeds and feeds are not read. A missing or doubled name stops the run. Empty reads none.",
-              "default": ""
-            },
-            "camcraft_tools": {
-              "type": "boolean",
-              "title": "Save CamCraft tool library",
-              "description": "Also write cutwork.camtools to the output folder: this run's routers, V-bit and bore map drills, to import into CamCraft. Set each tool's flute, shank and holder sizes there: Cutwork has none.",
-              "default": false
-            },
-            "pass_depth": {
-              "type": "number",
-              "title": "Router depth per pass",
-              "unit": "mm",
-              "default": 0,
-              "minimum": 0,
-              "description": "How deep each router pass goes, in mm: deeper cuts step down in even passes. 0: Biesse CIX cuts the full depth in one pass, G-code uses G-code depth per pass. Biesse CIX writes it as the macro's own passes (VTR), so the machine steps down itself.",
-              "x-solidcraft-section": "Pecking and passes",
-              "x-solidcraft-section-open": false
-            },
-            "peck_depth": {
-              "type": "number",
-              "title": "Drill peck depth",
-              "unit": "mm",
-              "default": 0,
-              "minimum": 0,
-              "description": "How deep each drill peck goes before the drill comes up to clear chips, in mm. 0: Biesse CIX bores in one plunge, G-code pecks at the pass depth (at most twice the drill). Biesse CIX writes it as the bore's own passes (VTR)."
-            },
-            "onion_skin": {
-              "type": "number",
-              "title": "Onion skin",
-              "unit": "mm",
-              "default": 0,
-              "minimum": 0,
-              "description": "Leave this much uncut at the bottom of through cuts (outlines, cut-outs), so a thin skin holds the parts on the spoilboard while the rest of the sheet is cut. 0 is off. A path with a skin gets no tabs. Biesse CIX: the ROUT stops that far up (not yet cut on the machine: check in bSolid)."
-            },
-            "onion_skin_on": {
-              "type": "string",
-              "title": "Onion skin on",
-              "description": "Which through cuts keep the skin: both outlines and cut-outs, outlines only, or cut-outs only (the waste inside a part).",
-              "enum": [
-                "both",
-                "outlines",
-                "cutouts"
-              ],
-              "default": "both"
-            },
-            "onion_skin_under": {
-              "type": "number",
-              "title": "Onion skin only on parts under (m²)",
-              "default": 0,
-              "minimum": 0,
-              "description": "Leave the skin only on parts smaller than this (their outline's area, m²; 0.1 m² is about 1 sq ft), which vacuum holds worst. 0: every part."
-            },
-            "onion_skin_cleanup": {
-              "type": "boolean",
-              "title": "Cut the skin away at the end",
-              "description": "After the skinned parts are cut, one more pass at full depth round each skinned path, cut-outs first, cuts the skin away (Biesse CIX does this before the larger, unskinned parts). Off: break the parts out and trim the skin by hand.",
-              "default": false
-            },
-            "onion_skin_cleanup_feed": {
-              "type": "number",
-              "title": "Cleanup pass feed (%)",
-              "default": 50,
-              "minimum": 1,
-              "maximum": 100,
-              "description": "The cleanup pass's feed, as a share of the cutting feed, so the freed parts are not pushed about. G-code only: Biesse CIX cuts at the tool's own feed."
-            },
-            "gcode_units": {
-              "type": "string",
-              "title": "G-code units",
-              "description": "Units the G-code is written in (G21 mm or G20 inch). Every field on this form stays in mm.",
-              "enum": [
-                "mm",
-                "inch"
-              ],
-              "default": "mm",
-              "x-solidcraft-section": "G-code",
-              "x-solidcraft-section-open": false,
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_z_zero": {
-              "type": "string",
-              "title": "G-code Z zero",
-              "description": "Where Z0 is set on the machine: top of the stock, or the spoilboard (bed). X0 Y0 is always the sheet's corner, X along its length.",
-              "enum": [
-                "top",
-                "bed"
-              ],
-              "default": "top",
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_feed": {
-              "type": "number",
-              "title": "G-code feed",
-              "description": "Cutting feed in mm/min (2540 is 100 in/min).",
-              "default": 2500,
-              "minimum": 1,
-              "maximum": 50000,
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_plunge_feed": {
-              "type": "number",
-              "title": "G-code plunge feed",
-              "description": "Feed going down, in mm/min. The router plunges straight down, so it must be centre cutting.",
-              "default": 600,
-              "minimum": 1,
-              "maximum": 20000,
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_rpm": {
-              "type": "number",
-              "title": "G-code spindle speed",
-              "description": "Spindle rpm for M3 S. 0 writes no M3 (a router switched by hand).",
-              "default": 18000,
-              "minimum": 0,
-              "maximum": 60000,
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_pass_depth": {
-              "type": "number",
-              "title": "G-code depth per pass",
-              "description": "How deep each pass cuts, in mm, when Router depth per pass is 0. Every cut is split into even passes no deeper than this.",
-              "default": 5,
-              "minimum": 0.1,
-              "maximum": 50,
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_cut_below": {
-              "type": "number",
-              "title": "G-code cut below",
-              "description": "How far through cuts go into the spoilboard, in mm.",
-              "default": 0.5,
-              "minimum": 0,
-              "maximum": 5,
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_safe_z": {
-              "type": "number",
-              "title": "G-code safe Z",
-              "description": "Height above the stock for moves between cuts, in mm.",
-              "default": 10,
-              "minimum": 1,
-              "maximum": 100,
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_stepover": {
-              "type": "number",
-              "title": "G-code stepover",
-              "description": "How far apart clearing passes are in pockets and wide grooves, as a percent of the router's diameter.",
-              "default": 40,
-              "minimum": 5,
-              "maximum": 90,
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_direction": {
-              "type": "string",
-              "title": "G-code cut direction",
-              "description": "climb or conventional milling, for a spindle turning clockwise (M3).",
-              "enum": [
-                "climb",
-                "conventional"
-              ],
-              "default": "climb",
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_tabs": {
-              "type": "number",
-              "title": "G-code tabs",
-              "description": "Tabs per part to hold it in the sheet (fewer on small parts, up to two in a cut-out). 0 cuts parts free: hold them down another way.",
-              "default": 4,
-              "minimum": 0,
-              "maximum": 20,
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_tab_length": {
-              "type": "number",
-              "title": "G-code tab length",
-              "description": "Length of each tab, in mm.",
-              "default": 10,
-              "minimum": 1,
-              "maximum": 100,
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_tab_height": {
-              "type": "number",
-              "title": "G-code tab height",
-              "description": "How much material each tab leaves, from the bottom of the sheet, in mm.",
-              "default": 3,
-              "minimum": 0,
-              "maximum": 20,
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_work_offset": {
-              "type": "string",
-              "title": "G-code work offset",
-              "description": "The offset every program selects. Set X0 Y0 and Z0 in this one on the machine.",
-              "enum": [
-                "G54",
-                "G55",
-                "G56",
-                "G57",
-                "G58",
-                "G59"
-              ],
-              "default": "G54",
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_bit_change": {
-              "type": "string",
-              "title": "G-code bit changes",
-              "description": "Needed when a program uses more than one bit. stored: lengths already in the controller's tool table (Tn M6, G43 Hn; not GRBL or Masso). measures: your machine measures each bit at Tn M6. rezero: a program per bit, set Z0 before each (any controller). choose: programs needing two bits are not written.",
-              "enum": [
-                "choose",
-                "stored",
-                "measures",
-                "rezero"
-              ],
-              "default": "choose",
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "gcode_tool_numbers": {
-              "type": "string",
-              "title": "Tool table numbers",
-              "description": "For stored lengths: your controller's number for each tool, such as router=1, drill5=2, vbit=3, groove6=4 (drill and groove sizes in mm).",
-              "default": "",
-              "x-solidcraft-visible-when": {
-                "field": "gcode_bit_change",
-                "eq": "stored"
-              }
-            },
-            "gcode_drills": {
-              "type": "string",
-              "title": "G-code drilling",
-              "description": "Holes smaller than the router: m6 drills them with a drill per size and calls tools with Tn M6; m0 writes no M6 (GRBL; needs the bit change rezero); skip lists them in report.txt. Holes the router's size or larger are milled with it.",
-              "enum": [
-                "m6",
-                "m0",
-                "skip"
-              ],
-              "default": "m6",
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "gcode"
-              }
-            },
-            "time_feed": {
-              "type": "number",
-              "title": "Cut time feed",
-              "description": "Cutting feed in mm/min used for the cut time on the nest sheets (a CIX leaves feeds to the machine's tool table, so set the one you run). The programs are not changed.",
-              "default": 10000,
-              "minimum": 1,
-              "maximum": 50000,
-              "x-solidcraft-section": "Paperwork",
-              "x-solidcraft-visible-when": {
-                "field": "post",
-                "eq": "biesse-cix"
-              }
-            },
             "paperwork": {
               "type": "boolean",
               "title": "Paperwork",
@@ -2038,44 +1914,6 @@
               "default": true,
               "x-solidcraft-section": "Paperwork",
               "x-solidcraft-section-open": false
-            },
-            "units": {
-              "type": "string",
-              "title": "Paperwork units",
-              "description": "Sizes on the nest sheets and labels: in (fractions to 1/32) or mm. The CIX files are always mm.",
-              "enum": [
-                "in",
-                "mm"
-              ],
-              "default": "in",
-              "x-solidcraft-visible-when": {
-                "field": "paperwork",
-                "eq": true
-              }
-            },
-            "label_width": {
-              "type": "number",
-              "title": "Label width",
-              "description": "In inches.",
-              "default": 2,
-              "minimum": 0.75,
-              "maximum": 8,
-              "x-solidcraft-visible-when": {
-                "field": "paperwork",
-                "eq": true
-              }
-            },
-            "label_height": {
-              "type": "number",
-              "title": "Label height",
-              "description": "In inches.",
-              "default": 2,
-              "minimum": 0.75,
-              "maximum": 8,
-              "x-solidcraft-visible-when": {
-                "field": "paperwork",
-                "eq": true
-              }
             },
             "tolerance": {
               "type": "number",

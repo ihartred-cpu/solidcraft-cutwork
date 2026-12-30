@@ -16,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parent
 PKG = ROOT / "dist" / "cutwork"
-ICONS = ("cutwork.svg", "section.svg", "panels.svg", "flatten.svg", "nest.svg", "cix.svg")  # named in plugin.json
+ICONS = ("cutwork.svg", "section.svg", "panels.svg", "flatten.svg", "nest.svg", "cix.svg", "setup.svg")  # named in plugin.json
 os.environ["PATH"] += os.pathsep + str(Path.home() / ".cargo" / "bin")
 CLI = os.environ.get("SOLIDCRAFT_CLI") or shutil.which("solidcraft-cli") or r"C:\Program Files\SolidCraft\solidcraft-cli.exe"
 

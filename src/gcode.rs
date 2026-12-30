@@ -1323,7 +1323,7 @@ fn write(plan: &Plan, title: &str, size: P2, t: f64, tools: &Tooling, o: &Opts) 
     if used.len() > 1 && o.bit_change == BitChange::Unchosen {
         let names: Vec<&str> = used.iter().map(|u| u.2.as_str()).collect();
         return Err(format!(
-            "{title}: not written. It needs {} bits ({}) and nothing says how the machine learns each new bit's length, so it could cut too deep and crash. Choose G-code bit changes: stored tool lengths (G43), the machine measures each bit, or a program per bit so you set Z0 before each.",
+            "{title}: not written. It needs {} bits ({}) and nothing says how the machine learns each new bit's length, so it could cut too deep and crash. Choose G-code bit changes in Machine setup: stored tool lengths (G43), the machine measures each bit, or a program per bit so you set Z0 before each.",
             used.len(), names.join(", ")
         ));
     }

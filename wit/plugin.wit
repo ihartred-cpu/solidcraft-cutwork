@@ -89,6 +89,13 @@ interface files {
     read-file: func(grant: string, path: string) -> result<list<u8>, plugin-error>;
     write-file: func(grant: string, path: string, data: list<u8>) -> result<_, plugin-error>;
 }
+interface user-storage {
+    use types.{json, plugin-error};
+    get: func(key: string) -> result<option<json>, plugin-error>;
+    set: func(key: string, value: json) -> result<_, plugin-error>;
+    remove: func(key: string) -> result<bool, plugin-error>;
+    %list: func() -> result<list<string>, plugin-error>;
+}
 interface clock {
     now: func() -> u64;
 }
@@ -381,12 +388,15 @@ world command-dialog-plugin {
     export dialog-provider;
 }
 
-// Cutwork's world: commands, log, progress, file writes and clock; one entry export.
+// Cutwork's world: commands, log, progress, file writes, clock and per-user settings (the machine
+// setup); the entry export, and the dialog hook that fills the setup form with what was saved.
 world cutwork {
     import commands;
     import log;
     import control;
     import files;
     import clock;
+    import user-storage;
     export entry;
+    export dialog-provider;
 }

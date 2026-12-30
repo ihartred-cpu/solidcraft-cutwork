@@ -157,7 +157,7 @@ pub fn files(
     post: &dyn Post,
     tools: &Tooling,
     source: &Source,
-    wanted: Option<&mut crate::view::Wanted>,
+    mut wanted: Option<&mut crate::view::Wanted>,
     lead: &str,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let layout = options["layout"].as_str().unwrap_or("sheets");
@@ -189,14 +189,7 @@ pub fn files(
     }
     let review = crate::review::with(review, cannot);
     crate::review::gate(&review, options)?;
-    // the sheet to be drawn, as its program says it: the same call the file is written by
-    if let (Some(wanted), "sheets", None) = (wanted, layout, &saw) {
-        let size = [out["sheet"]["length"].as_f64().unwrap_or(0.0), out["sheet"]["width"].as_f64().unwrap_or(0.0)];
-        let sheet = out["sheets"].as_array().into_iter().flatten().find(|s| s["index"].as_u64() == Some(wanted.sheet));
-        if let Some(sheet) = sheet {
-            let text = wanted.post.sheet(sheet, size, &panels, &wanted.tools)?.0;
-            wanted.program = wanted.post.cuts(&text).then_some(text);
-        }
+    if let Some(wanted) = wanted.as_deref_mut() {
         wanted.parts = panels
             .iter()
             .flat_map(|p| match p["members"].as_array() {
@@ -206,6 +199,8 @@ pub fn files(
             .filter_map(|n| n.as_str().map(String::from))
             .collect();
     }
+    // with a picture wanted, `post` names each kind of cut in the programs, for the picture only
+    let marked = wanted.is_some();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut report = post.notes(tools);
     report.push_str(&source.note(tools));
@@ -268,6 +263,7 @@ pub fn files(
     };
     let push = |files: &mut Vec<(String, Vec<u8>)>, stem: &str, text: String| {
         if post.ext().is_some() {
+            let text = if marked { crate::view::unmarked(&text) } else { text };
             // one program per bit: numbered in the order to run them
             let each: Vec<&str> = text.split(crate::gcode::NEXT_FILE).collect();
             if each.len() == 1 {
@@ -316,6 +312,9 @@ pub fn files(
                 None => post.sheet(sheet, size, &panels, tools)?,
             };
             let written = post.ext().is_none() || post.cuts(&text);
+            if let Some(wanted) = wanted.as_deref_mut() {
+                wanted.take(sheet["index"].as_u64().unwrap_or(0), written.then_some(text.as_str()));
+            }
             let uncut: Vec<&str> = names.iter().copied().filter(|n| !written || skipped.iter().any(|s| not_cut_out(s, n))).collect();
             for (k, name) in names.iter().enumerate() {
                 labels.push(crate::paper::Label {

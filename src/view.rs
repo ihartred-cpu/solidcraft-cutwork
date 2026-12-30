@@ -29,7 +29,10 @@ const INDEX: &str = "cutwork_cut_paths.txt";
 /// under this, one piece of a mesh under `PIECE_MOST`, and there are no more than `FILES_MOST`.
 const FILE_MOST: usize = 900_000;
 const PIECE_MOST: usize = 500_000;
-const FILES_MOST: usize = 60;
+const FILES_MOST: usize = 40;
+/// The most program text drawn in one run, all sheets together: reading it and making the solids
+/// costs processing and memory the machine files must not be lost for.
+const PROGRAM_MOST: usize = 2_500_000;
 
 /// Kinds of cut, in the order listed, each with its colour.
 const KINDS: &[(&str, [f64; 3])] = &[
@@ -658,19 +661,49 @@ pub fn solids(cuts: &Cuts, sheet: u64, at: P2) -> (Vec<Vec<u8>>, Vec<&'static st
 // ---------------------------------------------------------------------------------------------
 // into the design
 
-/// A marked program kept while the files are made, for the sheet asked for.
-pub struct Wanted<'a> {
+/// The marked programs kept while the files are made, for the sheets to be drawn.
+pub struct Wanted {
+    /// The one sheet asked for, or 0 for every sheet.
     pub sheet: u64,
-    /// The post that writes marker lines.
-    pub post: &'a dyn crate::post::Post,
+    /// The id of the post that writes them.
+    pub post: &'static str,
     pub tools: crate::tooling::Tooling,
-    /// The sheet's program with its markers, and how long and wide the sheet is.
-    pub program: Option<String>,
+    /// Each sheet asked for and its program with its markers, or why it has none.
+    pub programs: Vec<(u64, Result<String, &'static str>)>,
+    /// How much program text is kept so far.
+    pub kept: usize,
     /// The names of the parts on every sheet, to stand the picture clear of the model.
     pub parts: Vec<String>,
 }
 
-/// The picture of one sheet's cuts: its files for the output folder, and what to tell the user.
+const NO_PROGRAM: &str = "no program";
+const TOO_MUCH: &str = "more than one picture can hold";
+
+impl Wanted {
+    /// Keeps sheet `index`'s program, `None` when nothing on it is cut, if that sheet is asked for.
+    pub fn take(&mut self, index: u64, program: Option<&str>) {
+        if self.sheet != 0 && self.sheet != index {
+            return;
+        }
+        let kept = match program {
+            None => Err(NO_PROGRAM),
+            Some(p) if self.kept + p.len() > PROGRAM_MOST => Err(TOO_MUCH),
+            Some(p) => {
+                self.kept += p.len();
+                Ok(p.to_string())
+            }
+        };
+        self.programs.push((index, kept));
+    }
+}
+
+/// A marked program without its marker lines: the program the machine file is written from.
+pub fn unmarked(text: &str) -> String {
+    let comment = format!("({MARK}");
+    text.split_inclusive('\n').filter(|l| !l.starts_with(MARK) && !l.starts_with(&comment)).collect()
+}
+
+/// The picture of the sheets' cuts: its files for the output folder, and what to tell the user.
 #[derive(Default)]
 pub struct Picture {
     pub message: String,
@@ -678,26 +711,36 @@ pub struct Picture {
     pub files: Vec<(String, Vec<u8>)>,
 }
 
-/// Draws the program kept in `wanted` beside the model. Only makes the files: SolidCraft puts a
-/// plugin's files in the folder when its run ends, so `insert` brings them in on a run of its own.
-pub fn show(wanted: &Wanted, params: &Value, run: Run) -> Result<Picture, String> {
-    let not = |why: String| Ok(Picture { message: format!("cut paths not drawn: {why}"), ..Picture::default() });
-    let sheet = wanted.sheet;
-    if params["layout"].as_str().unwrap_or("sheets") != "sheets" || crate::saw::wanted(params) {
-        return not("only nested sheets cut by the router can be shown".into());
+impl Picture {
+    /// Nothing drawn, and why. The list of files is written empty, so that an earlier run's
+    /// picture is not taken for this one's.
+    pub fn none(why: &str) -> Picture {
+        Picture { message: format!("cut paths not drawn: {why}"), notes: Vec::new(), files: vec![(INDEX.to_string(), Vec::new())] }
     }
-    let Some(program) = &wanted.program else {
-        return not(format!("there is no program for sheet {sheet}"));
-    };
-    let cuts = match wanted.post.id() {
-        "gcode" => read_gcode(program),
-        "biesse-cix" => read_cix(program, &CixTools {
-            v_tool: wanted.tools.v_tool.clone(),
-            v_angle: wanted.tools.v_angle,
-            saw_kerf: wanted.tools.saw_kerf,
-        }),
-        other => return not(format!("the {other} post writes no tool moves")),
-    };
+}
+
+/// "sheet 1", "sheets 1, 2, 4".
+fn sheets_named(list: &[u64]) -> String {
+    let numbers: Vec<String> = list.iter().map(u64::to_string).collect();
+    format!("sheet{} {}", if list.len() == 1 { "" } else { "s" }, numbers.join(", "))
+}
+
+/// Draws the programs kept in `wanted` beside the model, each sheet beside its own nested sheet.
+/// Only makes the files: SolidCraft puts a plugin's files in the folder when its run ends, so
+/// `insert` brings them in on a run of its own.
+pub fn show(wanted: &Wanted, params: &Value, run: Run) -> Result<Picture, String> {
+    if params["layout"].as_str().unwrap_or("sheets") != "sheets" || crate::saw::wanted(params) {
+        return Ok(Picture::none("only nested sheets cut by the router can be shown"));
+    }
+    if !matches!(wanted.post, "gcode" | "biesse-cix") {
+        return Ok(Picture::none(&format!("the {} post writes no tool moves", wanted.post)));
+    }
+    if wanted.programs.is_empty() {
+        return Ok(Picture::none(&match wanted.sheet {
+            0 => "there is no sheet".to_string(),
+            n => format!("there is no sheet {n} (Sheet to show)"),
+        }));
+    }
     let measured = run("inspect.measure", json!({"bodies": wanted.parts}))?;
     let (mut lo_x, mut lo_y) = (f64::MAX, f64::MAX);
     for b in measured["bodies"].as_array().into_iter().flatten() {
@@ -707,40 +750,105 @@ pub fn show(wanted: &Wanted, params: &Value, run: Run) -> Result<Picture, String
     if lo_x == f64::MAX {
         (lo_x, lo_y) = (0.0, 0.0);
     }
-    // in the row Nest in model draws this sheet in, to the right of it
-    let [length, width, _] = cuts.stock;
     let gap = params["gap"].as_f64().unwrap_or(300.0).max(0.0);
-    let at = [lo_x + length + gap, lo_y - gap - width - sheet.saturating_sub(1) as f64 * (width + gap)];
-    let (parts, drawn) = solids(&cuts, sheet, at);
-    if parts.len() > FILES_MOST {
-        return not(format!("sheet {sheet} has too many cuts to draw"));
+    let (mut meshes, mut drawn, mut kinds, mut notes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut missing: Vec<(&str, Vec<u64>)> = Vec::new();
+    for (sheet, program) in &wanted.programs {
+        let made = program.as_ref().map_err(|why| *why).and_then(|program| {
+            let cuts = match wanted.post {
+                "gcode" => read_gcode(program),
+                _ => read_cix(program, &CixTools {
+                    v_tool: wanted.tools.v_tool.clone(),
+                    v_angle: wanted.tools.v_angle,
+                    saw_kerf: wanted.tools.saw_kerf,
+                }),
+            };
+            // in the row Nest in model draws this sheet in, to the right of it
+            let [length, width, _] = cuts.stock;
+            let at = [lo_x + length + gap, lo_y - gap - width - sheet.saturating_sub(1) as f64 * (width + gap)];
+            let (files, drew) = solids(&cuts, *sheet, at);
+            if meshes.len() + files.len() > FILES_MOST {
+                return Err(TOO_MUCH);
+            }
+            Ok((files, drew, cuts.notes))
+        });
+        match made {
+            Ok((files, drew, said)) => {
+                meshes.extend(files);
+                drawn.push(*sheet);
+                kinds.extend(drew);
+                for note in said {
+                    if !notes.contains(&note) {
+                        notes.push(note);
+                    }
+                }
+            }
+            Err(why) => match missing.iter_mut().find(|m| m.0 == why) {
+                Some(m) => m.1.push(*sheet),
+                None => missing.push((why, vec![*sheet])),
+            },
+        }
     }
-    let mut files: Vec<(String, Vec<u8>)> = parts
+    let missed: Vec<u64> = missing.iter().flat_map(|m| m.1.iter().copied()).collect();
+    let mut why_missing: Vec<String> = missing.iter().map(|(why, list)| format!("{} ({why})", sheets_named(list))).collect();
+    if missing.iter().any(|m| m.0 == TOO_MUCH) && wanted.sheet == 0 {
+        why_missing.push("put one of those numbers in Sheet to show to draw it alone".into());
+    }
+    let why_missing = why_missing.join("; ");
+    if drawn.is_empty() {
+        return Ok(Picture::none(&why_missing));
+    }
+    let mut files: Vec<(String, Vec<u8>)> = meshes
         .into_iter()
         .enumerate()
         .map(|(k, bytes)| (if k == 0 { FILE.to_string() } else { FILE.replace(".glb", &format!("_{}.glb", k + 1)) }, bytes))
         .collect();
-    let list: String = files.iter().map(|f| format!("{}\n", f.0)).collect();
+    let mut list = format!("#drawn {}\n", sheets_named(&drawn));
+    if !missed.is_empty() {
+        list.push_str(&format!("#missing {}\n", sheets_named(&missed)));
+    }
+    for f in &files {
+        list.push_str(&format!("{}\n", f.0));
+    }
     files.push((INDEX.to_string(), list.into_bytes()));
-    Ok(Picture {
-        message: format!("cut paths of sheet {sheet} made ({}): run Show cut paths to see them beside the model", drawn.join(", ")),
-        notes: cuts.notes,
-        files,
-    })
+    let kinds: Vec<&str> = KINDS.iter().map(|k| k.0).filter(|k| kinds.contains(k)).collect();
+    let only = if wanted.sheet == 0 { "" } else { " only, as Sheet to show asks" };
+    let mut message = format!(
+        "cut paths of {}{only} made ({}): run Show cut paths to see them beside the model",
+        sheets_named(&drawn),
+        kinds.join(", ")
+    );
+    if !why_missing.is_empty() {
+        message = format!("NOT DRAWN: {why_missing}. {message}");
+    }
+    Ok(Picture { message, notes, files })
 }
 
 /// Puts the last picture made into the design, from the output folder.
 pub fn insert(run: Run, read: crate::tooling::Read) -> Result<Value, String> {
     const NONE: &str = "there are no cut paths in the output folder yet: run Write machine files with Show cut paths ticked first";
     let list = read(INDEX)?.ok_or(NONE)?;
-    let names: Vec<String> = String::from_utf8_lossy(&list).lines().map(str::trim).filter(|n| !n.is_empty()).map(String::from).collect();
+    let list = String::from_utf8_lossy(&list);
+    let lines = || list.lines().map(str::trim).filter(|n| !n.is_empty());
+    let names: Vec<&str> = lines().filter(|n| !n.starts_with('#')).collect();
     if names.is_empty() {
         return Err(NONE.into());
+    }
+    // a second picture would lie on the first, or leave an older one looking current
+    let bodies = run("inspect.measure", json!({"names_only": true}))?;
+    let old = bodies["bodies"].as_array().into_iter().flatten().filter_map(|b| b["name"].as_str()).any(|n| n.starts_with(PREFIX));
+    if old {
+        return Err("cut paths are already in the design: delete the TOOLPATH components, then run Show cut paths again".into());
     }
     for name in &names {
         run("file.insert_mesh", json!({"path": format!("grant:output/{name}"), "up": "z", "name": "TOOLPATH"}))?;
     }
-    Ok(json!({"message": "cut paths put beside the model, from the last Write machine files run that had Show cut paths ticked. Delete the TOOLPATH components when done."}))
+    let said = |head: &str| lines().find_map(|l| l.strip_prefix(head));
+    let drawn = said("#drawn ").map(|s| format!(" of {s}")).unwrap_or_default();
+    let missing = said("#missing ").map(|s| format!("NOT DRAWN: {s}. ")).unwrap_or_default();
+    Ok(json!({"message": format!(
+        "{missing}cut paths{drawn} put beside the model, from the last Write machine files run that had Show cut paths ticked. Delete the TOOLPATH components when done."
+    )}))
 }
 
 /// Whether a body is one this or Nest in model made.
@@ -769,11 +877,6 @@ mod tests {
 
     fn tools() -> Tooling {
         Tooling { router_dia: 12.7, ..Tooling::default() }
-    }
-
-    /// The program without its marker lines is the program the file is written from.
-    fn unmarked(text: &str) -> String {
-        text.lines().filter(|l| !l.starts_with(MARK) && !l.starts_with(&format!("({MARK}"))).map(|l| format!("{l}\n")).collect()
     }
 
     /// The farthest and deepest a kind reaches: [min x, max x, min y, max y, depth].
@@ -897,5 +1000,68 @@ mod tests {
         }
         let (files, _) = solids(&cuts, 1, [0.0, 0.0]);
         assert!(files.len() > 2 && files.iter().all(|f| f.len() < 1024 * 1024), "{:?}", files.iter().map(Vec::len).collect::<Vec<_>>());
+    }
+
+    /// Draws the same program for each of `sheets`, with `wanted` as Sheet to show.
+    fn picture(wanted: u64, sheets: &[u64], nc: &str) -> Picture {
+        let mut w = Wanted { sheet: wanted, post: "gcode", tools: tools(), programs: Vec::new(), kept: 0, parts: vec!["Side".into()] };
+        for &k in sheets {
+            w.take(k, Some(nc));
+        }
+        let mut run = |_: &str, _: Value| Ok(json!({"bodies": [{"name": "Side", "bbox": {"min": [0, 0, 0], "max": [18, 300, 600]}}]}));
+        show(&w, &json!({}), &mut run).unwrap()
+    }
+
+    fn small_program() -> String {
+        let (s, size, panels) = sheet();
+        let marked = crate::gcode::Opts { marks: true, bit_change: crate::gcode::BitChange::Rezero, ..crate::gcode::Opts::default() };
+        crate::gcode::sheet_nc(&s, size, &panels, &tools(), &marked).unwrap().0
+    }
+
+    fn list_of(p: &Picture) -> String {
+        String::from_utf8(p.files.iter().find(|f| f.0 == INDEX).unwrap().1.clone()).unwrap()
+    }
+
+    /// The lowest y of a file's first mesh, in mm.
+    fn low_y(glb: &[u8]) -> f64 {
+        let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
+        doc["accessors"][0]["min"][1].as_f64().unwrap() * 1000.0
+    }
+
+    #[test]
+    fn every_sheet_is_drawn_in_its_own_row_and_one_can_be_picked() {
+        let nc = small_program();
+        let all = picture(0, &[1, 2, 3], &nc);
+        assert!(all.message.starts_with("cut paths of sheets 1, 2, 3 made"), "{}", all.message);
+        assert_eq!(all.files.len(), 4);
+        assert!(list_of(&all).starts_with("#drawn sheets 1, 2, 3\ncutwork_cut_paths.glb\ncutwork_cut_paths_2.glb\n"), "{}", list_of(&all));
+        // a board and a gap apart, so no two lie on each other
+        let y: Vec<f64> = all.files[..3].iter().map(|f| low_y(&f.1)).collect();
+        assert!((y[0] - y[1] - 910.0).abs() < 0.01 && (y[1] - y[2] - 910.0).abs() < 0.01, "{y:?}");
+        let one = picture(2, &[1, 2, 3], &nc);
+        assert!(one.message.starts_with("cut paths of sheet 2 only, as Sheet to show asks"), "{}", one.message);
+        assert_eq!(one.files.len(), 2);
+        assert!((low_y(&one.files[0].1) - y[1]).abs() < 0.01);
+    }
+
+    #[test]
+    fn sheets_that_do_not_fit_one_picture_are_named() {
+        let nc = small_program();
+        let sheets: Vec<u64> = (1..=43).collect();
+        let p = picture(0, &sheets, &nc);
+        assert_eq!(p.files.len(), FILES_MOST + 1);
+        assert!(p.message.starts_with("NOT DRAWN: sheets 41, 42, 43 (more than one picture can hold); put one of those numbers in Sheet to show"), "{}", p.message);
+        assert!(list_of(&p).contains("#missing sheets 41, 42, 43\n"));
+        let mut run = |cmd: &str, _: Value| Ok(if cmd == "inspect.measure" { json!({"bodies": []}) } else { json!({}) });
+        let said = insert(&mut run, &mut |_| Ok(Some(list_of(&p).into_bytes()))).unwrap();
+        assert!(said["message"].as_str().unwrap().starts_with("NOT DRAWN: sheets 41, 42, 43. cut paths of sheets 1, 2,"), "{said}");
+        // too much program text, and nothing to draw at all
+        let long = format!("{nc}{}", "(a comment)\n".repeat(PROGRAM_MOST / 24));
+        let p = picture(0, &[1, 2, 3], &long);
+        assert!(p.message.starts_with("NOT DRAWN: sheets 2, 3 (more"), "{}", p.message);
+        let none = picture(7, &[1, 2], &nc);
+        assert!(none.message.contains("there is no sheet 7"), "{}", none.message);
+        assert_eq!(list_of(&none), "");
     }
 }

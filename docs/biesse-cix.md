@@ -6,6 +6,7 @@ With `post` set to `biesse-cix`, **Write machine files** writes one Biesse CIX p
 - Bores are the Rover's own `BG` macros, routing is `ROUT`. With `pass_depth` or `peck_depth` set, the post writes the macro's own pass count (`VTR`) and lets the machine step down, rather than writing each pass itself. Stepped passes have not been cut on a machine yet: check them in bSolid.
 - With an onion skin, a skinned `ROUT` goes to the board's thickness less the skin (not 0.127 below). With the cleanup on, a second `ROUT` round each skinned path, at full depth in one pass (no `VTR`), comes once the skinned parts are cut, before the larger ones without a skin. Its feed is the tool's own. Not yet cut on a machine: check the depths in bSolid.
 - With a saw blade named, straight edge-to-edge grooves are sawn (see [how it nests and cuts](commands.md#how-it-nests-and-cuts)).
+- Tool names, `worklist` and `worklist_folder` are set in **Machine setup**.
 - `worklist`, default `bwkl`: `bwkl` writes a bSuite worklist and `wlist` the Rover's own format, each loading every CIX in order; `none` writes none.
 - `worklist_folder`, default `C:/WNC/home/d_xnc/P_P/` (bSuite's usual program folder): where the CIX files will sit on the machine's PC. Each worklist item points there.
 - Order on a sheet: every hole, then every groove for the saw or a smaller bit, then the main router's work, then V cuts, then outlines. The saw-and-head fold cuts still come first.

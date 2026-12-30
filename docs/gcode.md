@@ -1,5 +1,7 @@
 # G-code
 
+The `gcode_*` settings, `pass_depth`, `peck_depth`, the onion skin and the tools are all in **Machine setup**; set them once and **Write machine files** uses them.
+
 With `post` set to `gcode`, **Write machine files** writes one `.nc` program per sheet (or per panel) in plain G0/G1/G2/G3, written for LinuxCNC, Buildbotics (Onefinity), Masso, Mach3, Mach4 and GRBL routers. None of them has cut with it: it was written from the controllers' documentation and source code, and it has not cut parts yet: air-cut a program first (Z0 set well above the stock) and look at it in a G-code viewer.
 
 - X0 Y0 is the sheet's corner, X along its length; Z0 is the top of the stock, or the spoilboard with `gcode_z_zero` `bed`. Set **Sheet length** and **Sheet width** to what your machine can cut.

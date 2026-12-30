@@ -46,24 +46,36 @@ Install **Cutwork** from the SolidCraft Workshop, or download `cutwork-<version>
 Install plugin…**. When it asks for an **output** folder, pick where you want the machine files to go.
 
 **Coming from Layflat Nest?** This is the same plugin under a new name, and SolidCraft sees it as a new one. Remove
-Layflat Nest, install Cutwork, and choose the same output folder: your saved `tooling.json` still works. Settings you
-typed into the old forms need typing in again.
+Layflat Nest, install Cutwork, and choose the same output folder: your saved `tooling.json` still works: turn on **Use
+tooling file** in **Machine setup**. Settings you typed into the old forms need typing in again.
 
 ## From design to cut sheets
 
 Everything is in the **Cutwork** dropdown on the ribbon.
 
+![The open Cutwork menu, from Section body to Show cut paths](docs/images/menu.png)
+
 1. **Look at the nest.** Run **Nest parts onto sheets in the model** and set your sheet size, edge trim and part
    spacing. The sheets appear beside the model.
 2. **Clear it.** Undo, or delete the `NEST` bodies and sketches, before you nest again.
-3. **Write the files.** Run **Write machine files**, choose G-code, Biesse CIX or DXF, and set your router's diameter
-   and tool names. To see a sheet's cuts as coloured solids first, tick **Show cut paths**, then run **Cutwork > Show cut paths**.
-   For G-code, also choose **G-code bit changes**: without it, a program that needs a second bit is not written.
-4. **Read the review.** If anything needs a look, it stops and lists it with a short code. Type the code into
+3. **Set up your machine, once.** Run **Machine setup** (see [Set up your tools](docs/tools.md)): your router's
+   diameter (measure the bit), tool names and, for G-code, **G-code bit changes** (without it, a program that needs a second bit is not written).
+   **Save setup** remembers it on this computer.
+4. **Write the files.** Run **Write machine files** and choose G-code, Biesse CIX or DXF. To see every sheet's cuts as
+   coloured solids first, tick **Show cut paths**, then run **Cutwork > Show cut paths**.
+5. **Read the review.** If anything needs a look, it stops and lists it with a short code. Type the code into
    **Review code** to go ahead.
-5. **Check and cut.** Open `report.txt` first, then print `nest_sheets.html` and `labels.html` from a browser.
+6. **Check and cut.** Open `report.txt` first, then print `nest_sheets.html` and `labels.html` from a browser.
 
 Sheets start at 4 × 8 ft. Part spacing must be at least your router's diameter.
+
+![A cabinet, its two nested sheets, and beside them the same sheets with their cuts drawn](docs/images/cut-paths.png)
+
+*A cabinet, its parts nested on two sheets, and **Show cut paths** of the same job.*
+
+![The Machine setup form, with fields for the router, the groove routers and the V-bit](docs/images/machine-setup.png)
+
+***Machine setup** holds your tools and settings.*
 
 ## More than boxes
 
@@ -76,12 +88,12 @@ Sheets start at 4 × 8 ft. Part spacing must be at least your router's diameter.
 
 ## Signs
 
-| | |
-|---|---|
-| ![The word SHOP carved into a dark board with a V-bit](docs/images/vcarve-sign.png) | ![The word EXIT standing up from a routed background inside a border](docs/images/raised-sign.png) |
-| **V-carving:** pick a face and its lettering is cut with a V-bit. | **Raised letters:** the router pockets round them. |
+![Two signs: EXIT in raised letters on birch plywood, and SHOP V-carved into MDF](docs/images/signs.jpg)
 
-*Both signs are simulated from the G-code Cutwork wrote for test models. Neither has been cut.*
+**Raised letters** (top, plywood) are pocketed round with the router. **V-carving** (bottom, MDF) cuts the lettering
+of a face you pick with a V-bit.
+
+*Rendered in Blender from the G-code Cutwork wrote for two test signs. Neither has been cut.*
 
 ## Section body
 
@@ -95,10 +107,10 @@ shape into layers.
 [CamCraft](https://github.com/NeoTech/Camcraft) is a free, open-source CAM program. Cutwork can hand it:
 
 - **Nested sheets.** Set **Post** to `dxf` and make the tool paths in CamCraft. See [DXF](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/dxf.md).
-- **Your tools.** Turn on **Save CamCraft tool library** and import `cutwork.camtools`. Set the real tool lengths
+- **Your tools.** Turn on **Save CamCraft tool library** in **Machine setup** and import `cutwork.camtools`. Set the real tool lengths
   there before you cut. See [Tooling file](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/commands.md#tooling-file).
 - **Your tool library.** Or keep your bits in CamCraft and name its `.camtools` file under **CamCraft library to
-  read**: the router, groove router and V-bit sizes come from it.
+  read** in **Machine setup**: the router, groove router and V-bit sizes come from it.
 - **G-code to check.** With G-code drilling set to `m6`, Cutwork's programs load in CamCraft's simulator.
 - **3D parts.** Cutwork cuts flat work. For a carved or curved surface, export a STEP file and use CamCraft, no
   Cutwork needed. See [3D parts in CamCraft](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/camcraft-3d.md).

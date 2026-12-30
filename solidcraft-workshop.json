@@ -3,7 +3,7 @@
   "id": "cutwork",
   "name": "Cutwork",
   "kind": "plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "licence": "MIT",
   "min_app_version": "0.65.0",
   "summary": "Turns a cabinet design into cut sheets: flattens the boards, nests them and writes G-code, Biesse CIX or DXF, with nest sheets and labels.",
@@ -21,7 +21,11 @@
     "cut-list"
   ],
   "permissions": [
+    "files:read",
     "files:write",
+    "clock",
+    "settings",
+    "commands:file",
     "commands:inspect",
     "commands:model",
     "commands:component",
@@ -32,7 +36,7 @@
   ],
   "files": [
     {
-      "asset": "cutwork-0.13.0.zip",
+      "asset": "cutwork-0.14.0.zip",
       "role": "package"
     },
     {
@@ -72,11 +76,19 @@
       "role": "image"
     },
     {
-      "path": "docs/images/vcarve-sign.png",
+      "path": "docs/images/signs.jpg",
       "role": "image"
     },
     {
-      "path": "docs/images/raised-sign.png",
+      "path": "docs/images/menu.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/machine-setup.png",
+      "role": "image"
+    },
+    {
+      "path": "docs/images/cut-paths.png",
       "role": "image"
     },
     {

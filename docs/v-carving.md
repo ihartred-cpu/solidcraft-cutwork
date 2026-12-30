@@ -61,15 +61,15 @@ For lettering that stands up from a recessed background, such as a sign from
 [Sign Maker](https://workshop.solidcraft.io/plugin/mrgreen/sign-maker), you don't need **Faces to V-carve**:
 Cutwork pockets round the letters.
 
-![The word EXIT standing up from a routed background inside a border](images/raised-sign.png)
+![EXIT in raised letters on plywood, and SHOP V-carved into MDF](images/signs.jpg)
 
-*Simulated from the G-code, not a photo of a cut.*
+*Rendered from the G-code, not a photo of a cut.*
 
 1. **Join the text and border to the plate** so the sign is one body. Sign Maker leaves them as two; letters left
    as their own body are not read correctly.
 2. **Match your stock.** The body's full thickness, plate plus letters, is the board you cut it from. Sign Maker is
    made for 3D printing, so check its sizes.
-3. **Use a router small enough for the lettering.** On a Biesse, name it under **Groove routers**: pockets round
+3. **Use a router small enough for the lettering.** On a Biesse, add it as a groove router in **Machine setup**: pockets round
    raised shapes are cleared with the smallest one. G-code has one router for the whole job, so set **Router
    diameter** to the small one.
 4. Run **Write machine files** and check the paths before cutting. Gaps narrower than the router are left standing.
