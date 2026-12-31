@@ -11,13 +11,35 @@ If something isn't listed as cut, treat it as never cut: simulate it, air-cut it
 |---|---|
 | Biesse CIX part outlines and bores | On a Biesse Rover, from files written by an early version (0.2.1). The CIX writer has changed a lot since, including the cut order, and no file from the current version has been cut. |
 
+## Simulated in bSolid, not cut
+
+Small test programs written by 0.15.1 passed tool and machine simulation in bSolid on 30 December 2026.
+None of these test programs has been cut.
+
+Nested sheets were also simulated in bSolid early in Cutwork's life. The CIX writer has changed since, and the
+new nested test sheets written by 0.15.1 have not been simulated.
+
+| Biesse CIX test | Notes |
+|---|---|
+| Grooves, routed as centreline passes | |
+| Saw blade grooves | |
+| V cut for a mitred end | |
+| Stepped passes and drill pecks (`VTR`) | |
+| Onion skin, with and without the cleanup pass | |
+| Rectangular cut-outs, and round ones routed round their edge | |
+| V-carving as `ROUT` | A sign with a flat floor and a lettered sign. |
+| Miterfold with the V-bit, and with the folding head | Saw and folding head together is not included. |
+
+This covers files from 0.15.1 and these tests only. It says nothing about files from 0.14.1 or earlier,
+whose router moves can plunge too steeply.
+
 ## Tried in SolidCraft, not cut
 
 | What | Version | Limits |
 |---|---|---|
 | Installing, **Machine setup**, writing G-code files, **Show cut paths** on every sheet | 0.14.0, app window (SolidCraft 0.77.0) | Not cut. |
 | Installing and running | 0.14.1, app window | Not cut. |
-| Writing CIX and G-code files | 0.15.1, SolidCraft's command line | The files were read back. None was simulated or cut. |
+| Writing CIX and G-code files | 0.15.1, SolidCraft's command line | The files were read back. None was cut. For the CIX tests simulated since, see above. |
 | The safety checks, passing and refusing test boards | 0.15.1, SolidCraft's command line | Not compared with a real machine's travel or tool data, or with a real job. |
 | **Tool positions**, the **V-bit** tick and the warning about too many tools | 0.17.0, SolidCraft's command line | Boxes showing and hiding was not seen in the app window. |
 
@@ -31,21 +53,16 @@ If something isn't listed as cut, treat it as never cut: simulate it, air-cut it
 
 ## Not tested
 
-Nothing below has been cut. None of the Biesse items has been recorded as simulated in bSolid either.
+Nothing below has been cut or simulated.
 
 **Biesse CIX**
-- Grooves, cut as centreline passes
-- The ramps into short cuts (round small cut-outs, short pocket passes, deep V-bit starts)
-- Saw blade grooves
-- V cuts for mitred ends
-- Stepped passes and drill pecks (`VTR`)
-- Onion skin, with and without the cleanup pass
+- The nested test sheets written by 0.15.1
+- Saw and folding head miterfold
+- Shaped cut-outs (not rectangles or circles)
 - Pockets round raised shapes
-- V-carving (`ROUT` and ISO) and engraving
-- Miterfolds: V-bit, folding head, and saw and folding head
+- V-carving as ISO, and engraving
 - Kerf bending
 - Parts turned 180° or 270° on the sheet
-- Cut-outs: rectangular, shaped, and round holes over 35 mm routed round their edge
 
 **Other output**
 - Beam saw patterns, and importing `saw_parts.csv` into a cutting optimiser

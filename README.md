@@ -35,6 +35,9 @@ flat, interlocking parts. [How to use the two together](https://github.com/ihart
 
 > **Before you cut:** the Biesse CIX has cut outlines and holes on a real Rover. The G-code, grooves, V cuts, saw
 > cuts, miterfolds, kerf bending, V-carving, engraving and the DXF and CamCraft files have **not** been run on a machine yet. Check every new kind of job in a viewer or bSolid, and air-cut it first.
+> Small CIX test programs from 0.15.1, including grooves, saw cuts, V-carving and miterfolds, have passed bSolid's
+> simulation. They have not been cut ([details](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/TESTING.md)).
+> **Release 0.14.1 and earlier can plunge too steeply in CIX files on small, curved or carved parts.**
 > [What it can't do yet](https://github.com/ihartred-cpu/solidcraft-cutwork/blob/main/docs/limits.md)
 >
 > The G-code is written for LinuxCNC, Buildbotics (Onefinity), Masso, Mach3, Mach4 and GRBL. None of them has cut
